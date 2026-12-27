@@ -3,6 +3,7 @@
 //! later part of the storage change that ADR brings adds its own scenarios here.
 
 use crate::contract::draft;
+use crate::contract::permissions::{members, revoke_through};
 use crate::contract::runner_deployment::{
     RunnerDeployment, Spec, check, definitions, land, land_checks_in, organisation, runner, text,
 };
@@ -10,17 +11,24 @@ use crate::contract::runner_deployment::{
 use app::domain::checks::check::Command;
 use app::domain::checks::job::{Job, JobResult, Outcome, Produced};
 use app::domain::checks::revert::Revert;
+use app::domain::ledger::merge::FileConflict;
 use app::domain::organisation::principal::Caller;
 use app::domain::store::address::Address;
 use app::domain::store::path::{Path, Prefix};
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::organisation::authorisation_decision::Action;
 use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::store::object_store::ObjectStore;
 use app::port::driving::checks::jobs::Jobs;
-use app::port::driving::checks::{Checks, PlanOutcome, PlannedCheck};
+use app::port::driving::checks::{
+    Checks, ChecksError, Plan, PlanError, PlanOutcome, PlannedCheck, RunReason,
+};
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::Members;
-use app::port::driving::workspaces::source_control::{LandError, SourceControlError};
+use app::port::driving::workspaces::source_control::{
+    LandError, Landing, LineCounts, MAX_DIFF_FILES, PathConflict, ProposalSummary, SourceControl,
+    SourceControlError,
+};
 use app::use_case::organisation::administration::Administration;
 use app::use_case::organisation::members::{MembersAdapters, MembersService};
 
@@ -34,7 +42,7 @@ fn result(outcome: Outcome, output: &[u8]) -> JobResult {
 
 /// Makes `name` a member of `acme` holding `access` on each of `prefixes` of its repository
 /// `app`, as `admin` grants it, and returns its caller.
-async fn member<H: RunnerDeployment>(
+pub(super) async fn member<H: RunnerDeployment>(
     harness: &H,
     admin: &Caller,
     name: &str,
@@ -227,6 +235,58 @@ pub async fn a_partial_readers_plan_names_only_what_it_may_read<H: RunnerDeploym
             ),
             ("b:secret".to_owned(), vec!["**".to_owned()]),
         ]
+    );
+}
+
+/// A plan of a draft that conflicts is refused as its landing is: naming the paths its maker may
+/// read, and saying that there are others.
+pub async fn a_plans_conflict_names_no_path_its_maker_may_not_read<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let both = |content| [("a/f", content), ("b/f", content)];
+    land(&repo, &ada, "base", &both("1\n")).await.unwrap();
+    let rae = member(&harness, &ada, "rae", &[("", Access::Write)]).await;
+    let work = draft("work");
+    repo.stage(&rae, &work, &both("rae\n")).await;
+    repo.stage(&ada, &work, &both("late\n")).await;
+    land(&repo, &ada, "first", &both("ada\n")).await.unwrap();
+    // Taken away since it staged: it reads `a` alone.
+    let members = members(&harness);
+    revoke_through(&members, &ada, &rae, Access::Write).await;
+    members
+        .add_grant(
+            &ada,
+            &organisation("acme"),
+            rae.principal().id(),
+            &"app".parse().unwrap(),
+            Prefix::from("a".parse::<Path>().unwrap()),
+            Access::Read,
+        )
+        .await
+        .unwrap();
+    let conflict = |path: &str| {
+        (
+            path.parse().unwrap(),
+            PathConflict::File(FileConflict::Lines),
+        )
+    };
+
+    let raes = harness.checks().plan(&rae, repo.id, &work).await;
+    let adas = harness.checks().plan(&ada, repo.id, &work).await;
+
+    assert_eq!(
+        raes,
+        Err(ChecksError::Plan(PlanError::Rebase(
+            LandError::UnreadableConflicts([conflict("a/f")].into())
+        )))
+    );
+    // The control: who may read both is told both.
+    assert_eq!(
+        adas,
+        Err(ChecksError::Plan(PlanError::Rebase(LandError::Conflicts(
+            [conflict("a/f"), conflict("b/f")].into()
+        ))))
     );
 }
 
@@ -758,4 +818,420 @@ pub async fn a_revert_that_would_widen_a_later_checks_scope_through_its_needs_co
             assert_eq!(repo.read(&file).await.as_deref(), Some(narrow.as_str()));
         }
     }
+}
+
+/// Points `proposal/<name>` of `repo` at a changeset of `ada`'s draft of `name` holding `files`.
+async fn proposed<H: RunnerDeployment>(
+    harness: &H,
+    repo: &crate::contract::Repo<'_, H>,
+    ada: &Caller,
+    name: &str,
+    files: &[(&str, &str)],
+) {
+    let work = draft(name);
+    repo.stage(ada, &work, files).await;
+    harness
+        .source_control()
+        .put_proposal_ref(
+            ada,
+            repo.id,
+            &name.parse().unwrap(),
+            &work,
+            None,
+            Landing {
+                message: "try".to_owned(),
+                timestamp: 7,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// A reader of folder `a` is listed every proposal, in name order and a page at a time, and each
+/// is counted, told and paged by the files under `a` alone: a proposal that changes `b` as well,
+/// even past the most files whose lines are counted, answers as its twin that does not.
+pub async fn a_partial_readers_proposals_count_only_what_it_may_read<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let hidden: Vec<String> = (0..MAX_DIFF_FILES).map(|n| format!("b/{n}")).collect();
+    let mut wide: Vec<(&str, &str)> = hidden.iter().map(|path| (&**path, "h\n")).collect();
+    wide.push(("a/x", "1\n2\n"));
+    proposed(&harness, &repo, &ada, "both", &wide).await;
+    proposed(&harness, &repo, &ada, "mine", &[("a/x", "1\n2\n")]).await;
+    proposed(&harness, &repo, &ada, "other", &[("b/y", "h\n")]).await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Read)]).await;
+    let page = async |caller: &Caller, after: Option<&ProposalSummary>, limit| {
+        harness
+            .source_control()
+            .proposals(caller, repo.id, after.map(|after| &after.name), limit)
+            .await
+            .unwrap()
+    };
+
+    let first = page(&rae, None, 2).await;
+    let [both, mine] = &first.proposals[..] else {
+        panic!("{first:?}");
+    };
+    assert_eq!(both.name.to_string(), "both");
+    assert_eq!(mine.name.to_string(), "mine");
+    assert_eq!(first.next.as_ref(), Some(&mine.name));
+    let counted = Some(LineCounts {
+        added: 2,
+        removed: 0,
+    });
+    assert_eq!((both.files, both.lines), (1, counted));
+    assert_eq!(
+        (&both.about, both.files, both.lines),
+        (&mine.about, mine.files, mine.lines)
+    );
+    assert!(both.about.is_some(), "{both:?}");
+
+    let last = page(&rae, Some(mine), 2).await;
+    let [other] = &last.proposals[..] else {
+        panic!("{last:?}");
+    };
+    assert_eq!(other.name.to_string(), "other");
+    assert_eq!(last.next, None);
+    let nothing = Some(LineCounts {
+        added: 0,
+        removed: 0,
+    });
+    assert_eq!(
+        (&other.about, other.files, other.lines),
+        (&None, 0, nothing)
+    );
+
+    // The control: who may read everything counts every file, too many to count their lines.
+    let whole = page(&ada, None, 20).await;
+    let counts: Vec<_> = whole
+        .proposals
+        .iter()
+        .map(|proposal| (proposal.files, proposal.lines.map(|lines| lines.added)))
+        .collect();
+    assert_eq!(
+        counts,
+        [(MAX_DIFF_FILES + 1, None), (1, Some(2)), (1, Some(1))]
+    );
+}
+
+/// Each check of `plan` with what would become of it, by name.
+fn outcomes(plan: &Plan) -> Vec<(String, PlanOutcome)> {
+    let mut outcomes: Vec<_> = plan
+        .checks
+        .iter()
+        .map(|planned| (planned.check.to_string(), planned.outcome.clone()))
+        .collect();
+    outcomes.sort_by(|left, right| left.0.cmp(&right.0));
+    outcomes
+}
+
+/// A reader of folder `a` is answered a proposal's plan and conflicts from the changes under `a`
+/// alone: a proposal that also changes `b`, breaks its check file and conflicts there answers as
+/// its twin that does not. What would become of a check that reads `b`, itself or through a check
+/// it needs, is not told. Who reads everything is answered as for a draft of the same changes.
+pub async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read<
+    H: RunnerDeployment,
+>() {
+    const BASE: &str = "1\n2\n3\n";
+    const OURS: &str = "ours\n2\n3\n";
+    const THEIRS: &str = "theirs\n2\n3\n";
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land_checks_in(
+        &repo,
+        &ada,
+        "checks",
+        &[
+            (
+                "a",
+                &[
+                    check("unit").reading(&["src/**"]),
+                    check("needy").needing(&["//b:secret"]),
+                    check("chain").needing(&["needy"]),
+                ],
+            ),
+            ("b", &[check("secret")]),
+        ],
+    )
+    .await;
+    land(&repo, &ada, "base", &[("a/src/x", BASE), ("b/y", BASE)])
+        .await
+        .unwrap();
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    pass_all(&harness, &bot).await;
+    let broken = format!("b/{}", harness.definitions().file());
+    harness.teach(
+        "broken",
+        Err(CheckFileError::Invalid {
+            line: 1,
+            reason: "no checks".to_owned(),
+        }),
+    );
+    proposed(&harness, &repo, &ada, "mine", &[("a/src/x", OURS)]).await;
+    proposed(
+        &harness,
+        &repo,
+        &ada,
+        "both",
+        &[("a/src/x", OURS), ("b/y", OURS), (&broken, "broken")],
+    )
+    .await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Read)]).await;
+    let plan = async |caller: &Caller, name: &str| {
+        harness
+            .checks()
+            .proposal_plan(caller, repo.id, &name.parse().unwrap())
+            .await
+    };
+    let conflicts = async |caller: &Caller| -> Vec<(String, Vec<String>)> {
+        harness
+            .source_control()
+            .proposals(caller, repo.id, None, 20)
+            .await
+            .unwrap()
+            .proposals
+            .into_iter()
+            .map(|proposal| {
+                (
+                    proposal.name.to_string(),
+                    proposal
+                        .conflicts
+                        .unwrap()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    let named = |name: &str, paths: &[&str]| -> (String, Vec<String>) {
+        let paths = paths.iter().map(|path| (*path).to_owned()).collect();
+        (name.to_owned(), paths)
+    };
+
+    let mine = plan(&rae, "mine").await.unwrap();
+    assert_eq!(plan(&rae, "both").await.unwrap(), mine);
+    assert_eq!(
+        outcomes(&mine),
+        [
+            ("a:chain".to_owned(), PlanOutcome::Withheld),
+            ("a:needy".to_owned(), PlanOutcome::Withheld),
+            (
+                "a:unit".to_owned(),
+                PlanOutcome::Run(vec![RunReason::InputsChanged])
+            ),
+        ]
+    );
+    let drafted = harness
+        .checks()
+        .plan(&ada, repo.id, &draft("mine"))
+        .await
+        .unwrap();
+    assert_eq!(plan(&ada, "mine").await.unwrap(), drafted);
+    // The control: who may read `b` meets the check file the proposal broke there.
+    assert!(plan(&ada, "both").await.is_err());
+
+    // `main` changes what only `both` changes under `b`.
+    land(&repo, &ada, "under-b", &[("b/y", THEIRS)])
+        .await
+        .unwrap();
+    assert_eq!(
+        conflicts(&rae).await,
+        [named("both", &[]), named("mine", &[])]
+    );
+    assert_eq!(
+        conflicts(&ada).await,
+        [named("both", &["b/y"]), named("mine", &[])]
+    );
+    assert_eq!(
+        plan(&rae, "both").await.unwrap(),
+        plan(&rae, "mine").await.unwrap()
+    );
+
+    land(&repo, &ada, "under-a", &[("a/src/x", THEIRS)])
+        .await
+        .unwrap();
+    assert_eq!(
+        conflicts(&rae).await,
+        [named("both", &["a/src/x"]), named("mine", &["a/src/x"])]
+    );
+    let refused = |answer: Result<Plan, ChecksError>| format!("{:?}", answer.unwrap_err());
+    assert_eq!(
+        refused(plan(&rae, "both").await),
+        refused(plan(&rae, "mine").await)
+    );
+    // A file on `main` where a proposal has a folder is a conflict too.
+    proposed(&harness, &repo, &ada, "clash", &[("a/c/x", OURS)]).await;
+    land(&repo, &ada, "a-file", &[("a/c", THEIRS)])
+        .await
+        .unwrap();
+    assert_eq!(conflicts(&rae).await[1], named("clash", &["a/c"]));
+    // Who may read `a/c/x` alone may not read the file `a/c`, so the clash is not named to them.
+    let nell = member(&harness, &ada, "nell", &[("a/c/x", Access::Read)]).await;
+    assert_eq!(
+        conflicts(&nell).await,
+        [named("both", &[]), named("clash", &[]), named("mine", &[])]
+    );
+    let missing = plan(&rae, "none").await;
+    assert!(
+        matches!(
+            missing,
+            Err(ChecksError::Plan(PlanError::MissingProposal(_)))
+        ),
+        "{missing:?}"
+    );
+}
+
+/// A proposal's conflicts answer the same whether or not `main` has a file the reader may not
+/// read where the proposal has a folder, and name the clash after it in name order either way.
+pub async fn a_hidden_file_changes_no_conflict_a_partial_reader_is_told<H: RunnerDeployment>() {
+    let mut answers = Vec::new();
+    for hidden in [false, true] {
+        let harness = H::start().await;
+        let ada = harness.caller("ada").await;
+        let repo = harness.repository(&ada, "acme").await;
+        land(&repo, &ada, "base", &[("kept", "1\n")]).await.unwrap();
+        let files = [("a/c/x", "x\n"), ("z/f/x", "x\n")];
+        proposed(&harness, &repo, &ada, "mine", &files).await;
+        land(&repo, &ada, "clash", &[("z/f", "main\n")])
+            .await
+            .unwrap();
+        if hidden {
+            land(&repo, &ada, "hidden", &[("a/c", "main\n")])
+                .await
+                .unwrap();
+        }
+        let grants = [("a/c/x", Access::Read), ("z", Access::Read)];
+        let rae = member(&harness, &ada, "rae", &grants).await;
+        let page = harness
+            .source_control()
+            .proposals(&rae, repo.id, None, 20)
+            .await
+            .unwrap();
+        let told: Vec<_> = page
+            .proposals
+            .into_iter()
+            .map(|proposal| (proposal.files, proposal.lines, proposal.conflicts))
+            .collect();
+        answers.push(told);
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0][0].2, Some(vec!["z/f".parse::<Path>().unwrap()]));
+}
+
+/// Conflicts are worked out for as many readable changed files as lines are counted for, and for
+/// one more are not, which is not the empty list. A file the reader may not read is not counted.
+pub async fn conflicts_are_not_worked_out_past_the_most_files<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("a/0", "1\n")]).await.unwrap();
+    let paths: Vec<String> = (0..=MAX_DIFF_FILES).map(|n| format!("a/{n}")).collect();
+    let over: Vec<(&str, &str)> = paths.iter().map(|path| (&**path, "mine\n")).collect();
+    let mut at = over[..MAX_DIFF_FILES].to_vec();
+    at.push(("b/0", "mine\n"));
+    proposed(&harness, &repo, &ada, "at", &at).await;
+    proposed(&harness, &repo, &ada, "over", &over).await;
+    land(&repo, &ada, "clash", &[("a/0", "main\n")])
+        .await
+        .unwrap();
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Read)]).await;
+    let page = harness
+        .source_control()
+        .proposals(&rae, repo.id, None, 20)
+        .await
+        .unwrap();
+    let told: Vec<_> = page
+        .proposals
+        .into_iter()
+        .map(|proposal| (proposal.files, proposal.conflicts))
+        .collect();
+    let clash = vec!["a/0".parse::<Path>().unwrap()];
+    assert_eq!(
+        told,
+        [(MAX_DIFF_FILES, Some(clash)), (MAX_DIFF_FILES + 1, None)]
+    );
+}
+
+/// Listing and planning a proposal, and planning a draft, whose file `main` also changed, on
+/// other lines, merge the two to answer, and leave the object store holding what it held.
+pub async fn reading_a_proposal_that_merges_stores_nothing<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("a/x", "1\n2\n3\n")])
+        .await
+        .unwrap();
+    proposed(&harness, &repo, &ada, "mine", &[("a/x", "1\n2\nmine\n")]).await;
+    repo.stage(&ada, &draft("open"), &[("a/x", "1\n2\nopen\n")])
+        .await;
+    land(&repo, &ada, "first", &[("a/x", "main\n2\n3\n")])
+        .await
+        .unwrap();
+    let held = async || {
+        harness
+            .objects()
+            .written(repo.id, None, 1000)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|written| written.address)
+            .collect::<Vec<_>>()
+    };
+    let before = held().await;
+
+    let listed = harness
+        .source_control()
+        .proposals(&ada, repo.id, None, 20)
+        .await
+        .unwrap();
+    harness
+        .checks()
+        .proposal_plan(&ada, repo.id, &"mine".parse().unwrap())
+        .await
+        .unwrap();
+    harness
+        .checks()
+        .plan(&ada, repo.id, &draft("open"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed.proposals[0].conflicts,
+        Some(Vec::new()),
+        "{listed:?}"
+    );
+    assert_eq!(held().await, before);
+}
+
+/// The job that stands for a folder's unreadable definitions is shown to who may read that folder,
+/// and to no one who may not.
+pub async fn unreadable_definitions_are_shown_to_who_may_read_their_folder<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let broken = "not a check file";
+    harness.teach(
+        broken,
+        Err(CheckFileError::Syntax {
+            line: 1,
+            description: broken.to_owned(),
+        }),
+    );
+    let file = harness.definitions().file().to_string();
+    let svc = member(&harness, &ada, "svc-reader", &[("svc", Access::Read)]).await;
+    let docs = member(&harness, &ada, "docs-reader", &[("docs", Access::Read)]).await;
+    let name = draft("broken");
+    repo.stage(&ada, &name, &[(&format!("svc/{file}"), broken)])
+        .await;
+    let landed = repo.land(&ada, &name, "broken").await.unwrap();
+    harness.follow().await;
+
+    let checks = harness.checks();
+    let shown = checks.jobs_of(&svc, repo.id, landed, 0).await.unwrap();
+    assert_eq!(shown.len(), 1);
+    let hidden = checks.jobs_of(&docs, repo.id, landed, 0).await.unwrap();
+    assert_eq!(hidden, []);
 }

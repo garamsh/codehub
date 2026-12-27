@@ -1,6 +1,6 @@
 # Operations
 
-How the server is run in production: what bounds a process under load, what it reports about itself, how the chart deploys its roles, and how the claim that no acknowledged landing is lost is tested. Roles and PostgreSQL modes are `ADR 0052` and `ADR 0054`; this file holds what an operator and a reviewer of the deployment need to know now.
+How the server is run in production: what bounds a process under load, what it reports about itself, how the chart deploys its roles, and how the claim that no acknowledged landing is lost is tested. Roles and PostgreSQL modes are `ADR 0052` and `ADR 0054`; this file holds what an operator and a reviewer of the deployment need to know now, and when the pipeline runs its checks.
 
 ## Current decisions
 
@@ -15,6 +15,7 @@ How the server is run in production: what bounds a process under load, what it r
 - **Calls a process makes** carry timeouts taken from the adapter's constructor: identity 10 s, decision point 10 s (at most 14), object store connect 3 s and read 10 s. A timeout is a 5xx, never a refusal of the caller.
 - **Shutdown:** on SIGTERM the process answers `/readyz` with 503, goes on serving for a fifth of the deadline (at most 5 s), then stops accepting and finishes what is in flight until 25 s. The chart's grace period of each role exceeds that and the chart does not render where it does not.
 - **PostgreSQL** pool, acquire and statement timeouts are ADR 0054's and are not repeated here.
+- **A pool asks a connection whether it is alive when it is returned, and before use only where it was idle for more than a second**, for the primary and the read replica alike (`crates/adapter-postgres/src/database.rs`). One made before the pool last moved to another primary is closed whatever its idle time. A connection cut within that second is found out by the request that takes it: a read or a repeatable write runs again on another (ADR 0054), and a write that is not run again answers that request with an error.
 
 ### What the server reports
 
@@ -42,7 +43,7 @@ How the server is run in production: what bounds a process under load, what it r
   - **One runner Deployment per pool.** A job more than one pool admits is counted in each of them, and a pool whose registrations offer different labels, or whose least isolation is above what that Deployment's runner states, counts jobs the Deployment's runners cannot claim, which scales it up for nothing. A pool scaled by one Deployment whose runners all register the same labels and state at least the pool's isolation counts only what they take.
 - **The chart is released with the tag:** the release tag sets its `version` and `appVersion`, and it is pushed to `codehub/charts/codehub` in `registry.garam.sh`, which refuses to overwrite a tag, where aurora pins it by digest (ADR 0061, ADR 0110).
 - **`web`** deploys the web role (ADR 0127), off by default: a Deployment and a Service, the sealing key file from a Secret or the ServiceAccount's token for Transit, and the built app from the server image; while it is off the chart renders as before, and with it on an empty `metrics.port` fails the render. Its pods fetch file content at `s3.publicEndpoint` where that is given, since `/v1`'s download URLs are signed for it.
-- **`login`** deploys the login role (ADR 0108), off by default: a Deployment and a Service on its own port, with the same probes and `/metrics` as the other serving roles, a database URL and a signing key of its own from Secrets, none of the core's configuration, and the migrate Job given `CODEHUB_LOGIN_ISSUER` so that it migrates schema `login` too. The routes do not carry it; the cluster routes the issuer's URL to its Service.
+- **`login`** deploys the login role (ADR 0108), off by default: a Deployment and a Service on its own port, with the same probes and `/metrics` as the other serving roles, a database URL and a signing key of its own from Secrets, none of the core's configuration, and the migrate Job given `CODEHUB_LOGIN_ISSUER` so that it migrates schema `login` too. An issuer that is more than an https origin fails the render, and `login.trustedProxies` names the proxies in front, without which everyone behind them counts as one address. The routes do not carry it; the cluster routes the issuer's URL to its Service.
 - **`make helm-check`** lints and renders every set of values in `ci/` and is part of `make ci`.
 
 ### Fault runs
@@ -54,8 +55,21 @@ How the server is run in production: what bounds a process under load, what it r
 - **The limits are sums of their parts** derived from the settings in force, and are raised only with the part that explains it. The runs lift the rate limit (a test setting, not a bound) and set `synchronous` replication, without which a failover loses acknowledged landings.
 - **A run fails with evidence:** the disk, the events, the pods' state and every pod's logs are printed and written to files before its cluster is deleted, a file that holds a credential the run made emptied first, and the workflow uploads them as an artifact; every step prints the free disk; and it refuses to start where a cluster of its name exists.
 
+### The checks of a change
+
+- **Three workflows check a change:** `ci` (the targets of `make ci`), `images` (`make images`) and `garam-e2e` (`make e2e-garam`), each on a pull request and on a push to `main` or a `goal/**` branch; a new run of a pull request cancels the one before it, and a run of a push is not cancelled once under way, the newest one waiting replacing any other that waits, so merges made meanwhile are checked together.
+- **A pull request owes the whole set or the checks of what it changed** (`make checks-selected`, `checks-selected.yml`): the whole set where a changed path is in one of the Makefile's `WHOLE_` rules or in no rule, or it carries the label `full-checks`; otherwise format, lint, the web app's and the chart's checks where those changed, and the tests of the changed packages and their dependents. A push owes the whole set.
+- **A release publishes only a commit whose push runs of all three succeeded** (`release.yml`).
+- **`ci` is jobs that run at once:** `lint`, the shards of `test` (three, or one where a pull request owes less than the whole set and changes no package most tests depend on), `e2e` and `loadtest`, each building what it needs and naming the Makefile targets it runs. The last job, also named `ci`, is the check a merge looks at: it fails where a job failed or was cancelled, where a target this run owes was run by none, or where the shards ran other than as many tests as nextest lists without a partition.
+- **The jobs share one cache of the Rust dependencies,** which `lint` alone saves, on `main` alone; `garam-e2e` restores it too.
+- **A draft pull request runs none of them:** each job is skipped, and marking the pull request ready runs them. GitHub reports a skipped job as successful and does not merge a draft.
+- **`ci` and `images` run on every pull request that is ready.** Where the pull request owes less than the whole set, the jobs that build the images and `garam-e2e`'s are skipped.
+- **`images` builds each image in a job of its own,** and the last job, also named `images`, fails unless every job this run owes succeeded and, in the whole set, every image of `make images` was built by one of them.
+- **Dependabot groups the minor and patch versions of each ecosystem** into one pull request and leaves a major version its own (`.github/dependabot.yml`).
+
 ## Built
 
+- **The checks of a change**: `.github/workflows/ci.yml`, `images.yml` and `garam-e2e.yml`, and the groups in `.github/dependabot.yml`.
 - **The bounds**: `crates/codehub/src/overload.rs` and `crates/adapter-http/src/overload.rs`, and the rate across replicas in `crates/adapter-postgres/src/organisation/rate_allowance.rs`.
 - **Reporting**: metrics and traces in `crates/codehub/src/telemetry.rs`, the runner's spans in `crates/codehub-runner/src/telemetry.rs`, and the OTLP export in `crates/otlp-export`.
 - **The metrics address** `--metrics-listen` in `listen_and_serve` (`crates/codehub/src/lib.rs`), asserted per role by `crates/codehub/tests/roles.rs`.
@@ -64,7 +78,7 @@ How the server is run in production: what bounds a process under load, what it r
 - **The `worker`'s backups** (ADR 0071) where `--backup-destination` is set, `backup.destination` in the chart (`tenancy.md`).
 - **The `worker`'s collection** of unreferenced objects (ADR 0083), `collection` in the chart (`source-control.md`).
 - **The `login` role** (ADR 0108): its own listening address and database connection, schema `login` migrated by `migrate` and `all` where `--login-issuer` is given, `/readyz` 503 while that schema is older than the binary (`crates/codehub/src/login_role.rs`), and a chart Deployment and Service of its own, off by default (`templates/login.yaml`, `login` in the values); the privileges that keep its database user to schema `login` are the operator's to set (`docs/guide/deployment.md` §PostgreSQL; issue #470, lead decision of 2026-12-22).
-- **The `web` role in the chart** (ADR 0127): a Deployment and a Service of its own, off by default, with its probes on `metrics.port`, which the render refuses to go without, and `/`, `/assets`, `/auth` and `/web/api` in the `HTTPRoute` (`templates/web.yaml`, `crates/codehub/tests/chart.rs`); the server image holds the app built in a stage of `deploy/server.Dockerfile` at `/usr/share/codehub/web`.
+- **The `web` role in the chart** (ADR 0127): a Deployment and a Service of its own, off by default, with its probes on `metrics.port`, which the render refuses to go without, and `/`, `/assets`, `/auth` and `/web/api` in the `HTTPRoute`; `web.clientAuth` and the values beside it give it `private_key_jwt`, its key file from a Secret or its Transit key under the ServiceAccount's token, and leave the render as before while empty (`templates/web.yaml`, `crates/codehub/tests/chart.rs`); the server image holds the app built in a stage of `deploy/server.Dockerfile` at `/usr/share/codehub/web`.
 - **The fault runs**: `make kind-faults` runs `deploy/helm/tests/kind-faults.sh`, dispatched by `.github/workflows/kind-faults.yml`, which first removes from the runner what the run does not use and drops the Docker build cache once the server image is built.
 
 ## Decided, not built

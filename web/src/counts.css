@@ -1,0 +1,19 @@
+.counts {
+	display: flex;
+	gap: 6px;
+}
+
+/* The drawing's green is too light for text on the light theme. */
+.counts .added {
+	color: oklch(0.48 0.13 150);
+}
+
+@media (prefers-color-scheme: dark) {
+	.counts .added {
+		color: var(--ok);
+	}
+}
+
+.counts .removed {
+	color: var(--danger);
+}

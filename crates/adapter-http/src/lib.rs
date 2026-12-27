@@ -2,6 +2,7 @@
 //! and their answers back. It holds no subject matter, binds no socket and reads no
 //! configuration.
 
+mod changesets;
 mod checks;
 mod dpop;
 mod extract;
@@ -39,6 +40,7 @@ use app::port::driving::organisation::authentication::Authentication;
 use app::port::driving::organisation::members::Members;
 use app::port::driving::organisation::repositories::Repositories;
 use app::port::driving::registry::registry_token::RegistryToken;
+use app::port::driving::workspaces::repository_list::RepositoryList;
 use app::port::driving::workspaces::source_control::SourceControl;
 use async_trait::async_trait;
 use axum::Router;
@@ -51,7 +53,7 @@ use jwt_signer::Signer;
 use crate::problem::Problem;
 
 pub use crate::extract::Workload;
-pub use crate::jwks::JobKeys;
+pub use crate::jwks::{JobKeys, published_keys};
 pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{AcceptRate, Admission, InFlight, Limits, registration_body_bytes};
 
@@ -103,8 +105,10 @@ pub struct RunnerSettings {
 pub struct ApiState {
     /// Identifies the caller of every route but the probes.
     pub authentication: Arc<dyn Authentication>,
-    /// Finds the repositories, and creates them and the organisations.
+    /// Finds, describes and lists the repositories and the organisations, and creates them.
     pub repositories: Arc<dyn Repositories>,
+    /// Lists an organisation's repositories with where each one's `main` points.
+    pub repository_list: Arc<dyn RepositoryList>,
     /// Administers members and their grants.
     pub members: Arc<dyn Members>,
     /// Serves the drafts, the landing and the reads of source control.
@@ -163,21 +167,24 @@ routes! {
     ROUTES, routed, Arc<ApiState>;
     "/v1/openapi.json" => get(openapi);
     "/v1/principal" => get(principal::own);
-    "/v1/orgs" => post(repositories::create_organisation);
+    "/v1/orgs" => post(repositories::create_organisation), get(repositories::organisations);
     "/v1/orgs/{org}" => delete(repositories::delete_organisation);
     "/v1/orgs/{org}/undelete" => post(repositories::undelete_organisation);
-    "/v1/orgs/{org}/repos" => post(repositories::create_repository);
+    "/v1/orgs/{org}/repos" =>
+        post(repositories::create_repository), get(repositories::list_repositories);
     "/v1/orgs/{org}/repos/{repo}" =>
-        get(repositories::repository), delete(repositories::delete_repository);
+        get(repositories::repository), patch(repositories::describe_repository),
+        delete(repositories::delete_repository);
     "/v1/orgs/{org}/repos/{repo}/undelete" => post(repositories::undelete_repository);
     "/v1/orgs/{org}/members" =>
-        put(members::add_member), delete(members::remove_member);
+        get(members::list_members), put(members::add_member), delete(members::remove_member);
     "/v1/orgs/{org}/repos/{repo}/grants" =>
-        put(members::add_grant), delete(members::remove_grant);
+        get(members::list_grants), put(members::add_grant), delete(members::remove_grant);
+    "/v1/orgs/{org}/teams" => get(members::list_teams);
     "/v1/orgs/{org}/teams/{team}" =>
         put(members::create_team), delete(members::delete_team);
     "/v1/orgs/{org}/teams/{team}/members" =>
-        put(members::add_team_member), delete(members::remove_team_member);
+        get(members::list_team_members), put(members::add_team_member), delete(members::remove_team_member);
     "/v1/orgs/{org}/repos/{repo}/teams/{team}/grants" =>
         put(members::add_team_grant), delete(members::remove_team_grant);
     "/v1/orgs/{org}/repos/{repo}/public" =>
@@ -197,6 +204,10 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/diff" => get(workspace::diff);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/land" => post(source_control::land);
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/files" => get(workspace::list_files);
+    "/v1/orgs/{org}/repos/{repo}/changesets" => get(changesets::list);
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}" => get(changesets::get);
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/tree" => get(changesets::tree);
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/diff" => get(changesets::diff);
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/blame/{*path}" => get(source_control::blame);
     "/v1/orgs/{org}/repos/{repo}/files/{*path}" => get(source_control::read_file);
     "/v1/orgs/{org}/repos/{repo}/history/{*path}" => get(source_control::history);
@@ -212,6 +223,8 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/refs/last-green/{*path}" => get(checks::folder_reference);
     "/v1/orgs/{org}/repos/{repo}/refs/release/{*name}" =>
         put(releases::put), delete(releases::delete);
+    "/v1/orgs/{org}/repos/{repo}/proposals" => get(proposals::list);
+    "/v1/orgs/{org}/repos/{repo}/proposals/plan" => get(checks::proposal_plan);
     "/v1/orgs/{org}/repos/{repo}/refs/proposal/{*name}" =>
         put(proposals::put), delete(proposals::delete);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/checks/plan" => get(checks::plan);

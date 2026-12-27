@@ -25,6 +25,14 @@
 - `tsconfig.json` is `strict`, with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`; `tsc --noEmit` checks every file under `src` and `e2e` and the two configuration files.
 - JSON from the server is `unknown` until a function checks its shape and returns a typed value or throws naming what is missing. No `as` cast of a response body to its type.
 
+## Addresses
+
+- A screen's content is named by its address: another file, folder, changeset (`?at=`), view (`?view=`), tab, settings panel or page of a list gets an address and a history entry, and Back, reload and a shared link show the same screen.
+- A selected line, a sort, a filter and a search term are kept in the address with `replaceState`, adding no entry. A dialog, a menu, an open folder of a tree, a notice and a form being written leave the address as it is.
+- Whatever moves to another screen is an `<a href>`; `navigation.ts` moves within the app without loading the page.
+- A screen opened again draws what it last read from memory (`useLoad`) and reads it anew. A 401, 403 or 404 and signing out drop it; none of it goes to browser storage.
+- Back restores the scroll position, and each screen sets its own `document.title`.
+
 ## Comments and docs
 
 - `/** ... */` above every exported function, type and component; `//` inside a body.
@@ -37,7 +45,8 @@
 ## Testing
 
 - **Unit**: Vitest in Node, files `*.test.ts` or `*.test.tsx` beside the module they test under `web/src`. A component is rendered with `react-dom/server`'s `renderToStaticMarkup` and asserted on its markup; behaviour that needs events is a browser test.
-- **E2E**: Playwright with Chromium, files `*.spec.ts` under `web/e2e`, run by a test of the repository's `e2e` package that starts the built server against the check services and runs `npm run e2e` (`e2e/tests/web.rs`).
+- **E2E**: Playwright with Chromium, files `*.spec.ts` under `web/e2e` that sign in at Dex and take the built server's answers, run by a test of the repository's `e2e` package that starts that server against the check services and runs `npm run e2e` (`e2e/tests/web.rs`).
+- **Integration**: the `web/e2e` file that answers `/web/api/` and `/web/content/` with test data (`screens.spec.ts`) is an integration test, run by the same command.
 - A test reads a setting from the environment through one function that fails naming the variable and the command that sets it.
 
 ## Verification commands

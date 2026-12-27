@@ -1,9 +1,18 @@
 //! The post-land checks of a landing on `main` (ADR 0035): queuing its checks, expiring jobs,
 //! settling an ended job and reverting the changeset of a blocking failure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
+
+use ledger::domain::body::{Permissions, Used};
+use ledger::domain::digest::CommitName;
+use ledger::domain::field::{Count, Text};
+use ledger::domain::landing::{Grounds, MAIN};
+use ledger::domain::record::RefPosition;
+use ledger::domain::who::{CODEHUB, Who};
+use ledger::port::driven::landings::Landings;
 
 use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{Job, JobState, Needs, NewJob, Resolution};
@@ -12,30 +21,62 @@ use crate::domain::ledger::changeset::{Change, Changeset};
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
 use crate::domain::store::file::File;
-use crate::domain::store::path::Path;
+use crate::domain::store::path::{Path, Prefix};
 use crate::domain::workspaces::draft::{Draft, Instance};
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
+use crate::port::driven::checks::check_positions::CheckPositions;
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
 use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::ledger::changeset_log::ChangesetLog;
 use crate::port::driven::ledger::changeset_log::ChangesetLogError;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::store::commits::Commits;
+use crate::port::driven::store::content_holds::ContentHolds;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driving::checks::jobs::JobsError;
 use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
+use crate::port::driving::organisation::AccessError;
 use crate::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::checks::last_green::move_refs;
 use crate::use_case::checks::tree_checks::{
-    DefinitionsError, Files, Resolved, Unreadable, definitions_by_folder, read_definitions,
-    resolve, tree_files,
+    DefinitionsError, Files, Resolved, definitions_by_folder, read_definitions, resolve,
+    tree_files, unreadable_folders,
 };
 use crate::use_case::checks::visibility::declaring_file;
 use crate::use_case::index::read_file::file_at;
-use crate::use_case::ledger::land::{LandingJudge, land_judged};
+use crate::use_case::ledger::land::{
+    self, Allowed, LandingJudge, LandingPorts, Request, WholeFiles,
+};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
-use crate::use_case::workspaces::source_control::{AfterLanding, AfterLandingError};
+
+/// Why the checks of a changeset were not planned.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PlanningError {
+    /// The checks were not queued.
+    Queue(QueueChecksError),
+    /// Its definitions could not be read and it was not reverted.
+    Revert(RevertError),
+}
+
+impl fmt::Display for PlanningError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Queue(error) => write!(f, "{error}"),
+            Self::Revert(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanningError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Queue(error) => Some(error),
+            Self::Revert(error) => Some(error),
+        }
+    }
+}
 
 /// Why an ended job was not settled.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -190,8 +231,14 @@ impl From<ProgressError> for RevertError {
 pub struct PostLandChecksAdapters {
     /// Stores blobs.
     pub objects: Arc<dyn ObjectStore>,
+    /// Keeps the SHA-256 of the files stored as chunks.
+    pub holds: Arc<dyn ContentHolds>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
+    /// Stores each commit with its folders.
+    pub commits: Arc<dyn Commits>,
+    /// Records each landing and moves `main` with it.
+    pub landings: Arc<dyn Landings>,
     /// Stores changesets and the refs.
     pub log: Arc<dyn ChangesetLog>,
     /// Finds a repository's organisation.
@@ -204,6 +251,8 @@ pub struct PostLandChecksAdapters {
     pub definitions: Arc<dyn CheckDefinitions>,
     /// Holds the entries of the checks landings owe.
     pub owed: Arc<dyn OwedChecks>,
+    /// Holds how far along `main` each repository is planned.
+    pub positions: Arc<dyn CheckPositions>,
 }
 
 /// The post-land checks over the driven ports a landing and the queuing of its checks use, with
@@ -220,53 +269,27 @@ impl PostLandChecks {
     }
 }
 
-impl AfterLanding for PostLandChecks {
-    /// Records the checks `landed` defines in `repository` and queues those that need nothing,
-    /// unless their key passed already, or moves `last-green` to it where none blocks. Where its
-    /// definitions cannot be read, the failure is recorded as a failed blocking
-    /// job and `landed` is reverted, with `timestamp` as the revert's time. The landing's
-    /// owed-checks entry is deleted once this is done.
-    ///
-    /// # Errors
-    ///
-    /// [`AfterLandingError::Queue`] where the checks were not queued, and
-    /// [`AfterLandingError::Revert`] where the revert failed.
-    async fn after_landing(
-        &self,
-        repository: RepositoryId,
-        landed: Address,
-        timestamp: i64,
-    ) -> Result<(), AfterLandingError> {
-        let owed = OwedCheck {
-            repository,
-            changeset: landed,
-        };
-        self.queue_owed(owed, timestamp).await
-    }
-}
-
 impl PostLandChecks {
-    /// Does what [`AfterLanding::after_landing`] does for the landing `owed` names, and then
-    /// deletes its entry. It may be done more than once: a check that has a job gets no other, and
-    /// a changeset is reverted at most once. The entry stays where this fails.
+    /// Records the checks `owed` names the changeset to define and queues those that need
+    /// nothing, unless their key passed already, or moves `last-green` to it where none blocks,
+    /// and then deletes its entry. Where its definitions cannot be read, the failure is recorded
+    /// as a failed blocking job and the changeset is reverted, with `timestamp` as the revert's
+    /// time. It may be done more than once: a check that has a job gets no other, and a changeset
+    /// is reverted at most once. The entry stays where this fails.
     ///
     /// # Errors
     ///
-    /// [`AfterLandingError::Queue`] where the checks were not queued, and
-    /// [`AfterLandingError::Revert`] where the revert failed.
-    pub async fn queue_owed(
-        &self,
-        owed: OwedCheck,
-        timestamp: i64,
-    ) -> Result<(), AfterLandingError> {
+    /// [`PlanningError::Queue`] where the checks were not queued, and [`PlanningError::Revert`]
+    /// where the revert failed.
+    pub async fn queue_owed(&self, owed: OwedCheck, timestamp: i64) -> Result<(), PlanningError> {
         let unreadable = self
             .queue(owed.repository, owed.changeset)
             .await
-            .map_err(AfterLandingError::Queue)?;
+            .map_err(PlanningError::Queue)?;
         if let Some(failed) = unreadable {
             self.revert_on_blocking_failure(&failed, timestamp)
                 .await
-                .map_err(AfterLandingError::Revert)?;
+                .map_err(PlanningError::Revert)?;
         }
         self.delete_entry(owed).await;
         Ok(())
@@ -413,8 +436,10 @@ impl PostLandChecks {
         ))
     }
 
-    /// Records the checks `landed` defines as waiting and resolves them. Returns the failed job recorded where the definitions could not be read, which the caller is to
-    /// revert for; `None` otherwise.
+    /// Records the checks `landed` defines as waiting and resolves them. Where definitions cannot
+    /// be read, records instead a failed job for each folder at fault, and returns that of a folder
+    /// whose definitions `landed`'s first parent could read or did not have, which the caller is to
+    /// revert for; `None` otherwise, as where the fault was there before `landed`.
     async fn queue(
         &self,
         repository: RepositoryId,
@@ -433,7 +458,6 @@ impl PostLandChecks {
             check,
         };
 
-        let file = adapters.definitions.file();
         let root = adapters.derived.root(repository, landed).await?;
         let files = tree_files(&*adapters.derived, repository, root).await?;
         let definitions = match read_definitions(
@@ -446,13 +470,28 @@ impl PostLandChecks {
         {
             Ok(definitions) => definitions,
             Err(DefinitionsError::Objects(error)) => return Err(error.into()),
-            Err(DefinitionsError::Unreadable(Unreadable { folder, reason })) => {
-                let unreadable = job(CheckDefinition::unreadable(&folder, file));
-                let failed = adapters
-                    .planning
-                    .record_failed(unreadable, reason.into_bytes())
-                    .await?;
-                return Ok(Some(failed));
+            Err(DefinitionsError::Unreadable(_)) => {
+                let faults = unreadable_folders(
+                    &*adapters.objects,
+                    &*adapters.definitions,
+                    repository,
+                    &files,
+                )
+                .await?;
+                let before = self.unreadable_before(repository, landed).await?;
+                let file = adapters.definitions.file();
+                let mut broken = None;
+                for (folder, reason) in faults {
+                    let unreadable = job(CheckDefinition::unreadable(&folder, file));
+                    let failed = adapters
+                        .planning
+                        .record_failed(unreadable, reason.into_bytes())
+                        .await?;
+                    if !before.contains_key(&folder) {
+                        broken.get_or_insert(failed);
+                    }
+                }
+                return Ok(broken);
             }
         };
 
@@ -464,6 +503,29 @@ impl PostLandChecks {
         Ok(None)
     }
 
+    /// The folders whose check definitions the first parent of `landed` could not read either,
+    /// none where it has no parent.
+    async fn unreadable_before(
+        &self,
+        repository: RepositoryId,
+        landed: Address,
+    ) -> Result<BTreeMap<Prefix, String>, QueueChecksError> {
+        let adapters = &self.adapters;
+        let changeset = adapters.log.get(repository, landed).await?;
+        let Some(parent) = changeset.parents.first() else {
+            return Ok(BTreeMap::new());
+        };
+        let root = adapters.derived.root(repository, *parent).await?;
+        let files = tree_files(&*adapters.derived, repository, root).await?;
+        Ok(unreadable_folders(
+            &*adapters.objects,
+            &*adapters.definitions,
+            repository,
+            &files,
+        )
+        .await?)
+    }
+
     /// Where the blocking check `job` has failed or timed out, reverts its changeset on `main`:
     /// lands a changeset authored by the server that undoes what the changeset changed against its
     /// first parent, through the landing merge, with `timestamp` as its time. It is called wherever
@@ -473,8 +535,8 @@ impl PostLandChecks {
     /// where the revert then fails, so a changeset is reverted at most once. It is recorded with
     /// `job`: as landed, or as conflicting with later changes, which lands nothing, or as failed
     /// with the reason where reading or landing it fails, after which the error is returned, or
-    /// [`RevertError::Unrecorded`] with both where recording the failure fails too. A
-    /// landed revert has its own checks queued. Nothing is reverted where another job of the
+    /// [`RevertError::Unrecorded`] with both where recording the failure fails too. A landed
+    /// revert moved `main`, so its own checks are planned as any landing's. Nothing is reverted where another job of the
     /// changeset holds the reservation, where the changeset is itself a revert the server made, or
     /// where `job` did not fail or time out.
     async fn revert_on_blocking_failure(
@@ -511,22 +573,7 @@ impl PostLandChecks {
             }
         };
 
-        adapters
-            .planning
-            .record_revert(job.id, recorded.clone())
-            .await?;
-        if let Revert::Landed(landed) = recorded {
-            // The revert is never reverted in its turn, so a failed unreadable-definitions job it
-            // leaves behind needs no further action.
-            self.queue(repository, landed)
-                .await
-                .map_err(RevertError::ChecksNotQueued)?;
-            self.delete_entry(OwedCheck {
-                repository,
-                changeset: landed,
-            })
-            .await;
-        }
+        adapters.planning.record_revert(job.id, recorded).await?;
         Ok(())
     }
 
@@ -569,27 +616,62 @@ impl PostLandChecks {
             actor: None,
         };
         let landing = Landing { message, timestamp };
+        let refused = |error: LandError| RevertError::Land(error);
+        let (organisation, _) = adapters
+            .directory
+            .names_of(repository)
+            .await
+            .map_err(|error| refused(AccessError::from(error).into()))?
+            .ok_or_else(|| refused(AccessError::RepositoryNotFound(repository).into()))?;
+        let of = Count::new(repository.value()).map_err(|error| refused(error.into()))?;
+        let undone = CommitName::Stored(*job.changeset.digest());
+        let position = adapters
+            .landings
+            .arrived_at(of, &undone)
+            .await
+            .map_err(|error| refused(error.into()))?;
+        let request = Request {
+            repository,
+            organisation: &organisation,
+            who: Who::principal(CODEHUB),
+            author: AUTHOR.to_owned(),
+            attempt: land::new_attempt(timestamp).map_err(refused)?,
+            draft: None,
+            // None for a landing of a server that recorded none.
+            undoes: position.map(|position| RefPosition {
+                reference: Text::from(MAIN),
+                position,
+            }),
+        };
         let judge = RevertedChecks {
             objects: &*adapters.objects,
             derived: &*adapters.derived,
             definitions: &*adapters.definitions,
+            directory: &*adapters.directory,
             repository,
             parent: parent_root,
         };
-        match land_judged(
-            &*adapters.objects,
-            &*adapters.log,
-            &*adapters.derived,
-            repository,
-            AUTHOR,
-            staged,
-            landing,
+        let ports = LandingPorts {
+            objects: &*adapters.objects,
+            holds: &*adapters.holds,
+            log: &*adapters.log,
+            derived: &*adapters.derived,
+            commits: &*adapters.commits,
+            landings: &*adapters.landings,
+        };
+        let landed = land::land(
+            ports,
+            &request,
+            &staged,
+            &landing,
             self.attempts,
+            &WholeFiles::default(),
             &judge,
         )
         .await
-        {
-            Ok(landed) => Ok(Revert::Landed(landed)),
+        .and_then(|recorded| land::landed(&recorded, request.attempt));
+        match landed {
+            Ok(landed) => Ok(Revert::Landed(landed.changeset)),
             Err(LandError::Conflicts(conflicts)) => {
                 Ok(Revert::Conflicted(conflicts.into_keys().collect()))
             }
@@ -610,6 +692,7 @@ struct RevertedChecks<'a> {
     objects: &'a dyn ObjectStore,
     derived: &'a dyn DerivedData,
     definitions: &'a dyn CheckDefinitions,
+    directory: &'a dyn RepositoryDirectory,
     repository: RepositoryId,
     /// The root of the reverted changeset's first parent, none where it has none.
     parent: Option<Address>,
@@ -646,6 +729,38 @@ fn judged_in(check: &CheckDefinition, scope: &CheckScope, definitions: &[CheckDe
 }
 
 impl LandingJudge for RevertedChecks<'_> {
+    /// Nobody's permission: codehub reverts by itself what a check failed (ADR 0128).
+    async fn allow(
+        &self,
+        _grounds: &Grounds,
+        _read: Instant,
+        paths: &BTreeSet<&Path>,
+    ) -> Result<Allowed, LandError> {
+        Ok(Allowed {
+            used: Used {
+                paths: paths
+                    .iter()
+                    .map(|path| Text::new(path.to_bytes()))
+                    .collect(),
+                permissions: Permissions::Nobodys,
+            },
+            answers_until: None,
+        })
+    }
+
+    /// A revert lands whatever `main` holds.
+    fn tells_unchanged(&self) -> bool {
+        false
+    }
+
+    async fn forget(&self) -> Result<(), LandError> {
+        let here = self.directory.names_of(self.repository).await;
+        match here.map_err(AccessError::from)? {
+            Some(_) => Ok(()),
+            None => Err(AccessError::RepositoryNotFound(self.repository).into()),
+        }
+    }
+
     /// Refuses with [`LandError::Conflicts`], each [`PathConflict::UnjudgedCheck`], the check file
     /// of each check of the merged tree that neither `main` nor the reverted changeset's parent
     /// defines as it is with a scope covering the one it has in the merged tree.

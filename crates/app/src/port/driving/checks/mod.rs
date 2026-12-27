@@ -15,12 +15,16 @@ use std::fmt;
 
 use crate::domain::checks::check::{CheckId, Pattern};
 use crate::domain::checks::job::{Job, JobId};
+use crate::domain::checks::summary::ChecksSummary;
+use crate::domain::ledger::proposal::ProposalName;
 use crate::domain::organisation::name::DraftName;
 use crate::domain::organisation::principal::Caller;
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
 use crate::port::driven::checks::check_planning::CheckPlanningError;
+use crate::port::driven::checks::check_positions::CheckPositionsError;
 use crate::port::driven::checks::job_queue::JobQueueError;
+use crate::port::driven::checks::owed_checks::OwedChecksError;
 use crate::port::driven::index::derived_data::DerivedDataError;
 use crate::port::driven::ledger::changeset_log::{ChangesetLogError, Ref};
 use crate::port::driven::store::object_store::ObjectStoreError;
@@ -28,6 +32,16 @@ use crate::port::driven::workspaces::draft_store::DraftStoreError;
 use crate::port::driving::checks::revert::RevertError;
 use crate::port::driving::organisation::AccessError;
 use crate::port::driving::workspaces::source_control::LandError;
+
+/// The checks of a changeset, as one reader of its repository sees them.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChangesetChecks {
+    /// `false` while `changeset` is on `main` and its checks are still to be queued, so that
+    /// `jobs` is not yet all of them. It is the same for every reader of the repository.
+    pub planned: bool,
+    /// The jobs the reader may see, oldest first.
+    pub jobs: Vec<Job>,
+}
 
 /// What the outside asks of a repository's checks.
 #[async_trait::async_trait]
@@ -45,6 +59,35 @@ pub trait Checks: Send + Sync {
         changeset: Address,
         now: i64,
     ) -> Result<Vec<Job>, ChecksError>;
+
+    /// The jobs of `changeset`, as [`Checks::jobs_of`] lists them, and whether they are all it
+    /// will have.
+    ///
+    /// # Errors
+    ///
+    /// As [`Checks::jobs_of`].
+    async fn checks_of(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        changeset: Address,
+        now: i64,
+    ) -> Result<ChangesetChecks, ChecksError>;
+
+    /// Where the checks of each of `changesets` in `repository` stand together, in order, as they
+    /// stand at `now` in seconds since 1970-01-01T00:00:00Z. The state is told to every reader of
+    /// the repository, whichever checks it may read (ADR 0112).
+    ///
+    /// # Errors
+    ///
+    /// [`ChecksError::Access`] where `repository` does not exist or `caller` holds no read on it.
+    async fn summaries(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        changesets: &[Address],
+        now: i64,
+    ) -> Result<Vec<ChecksSummary>, ChecksError>;
 
     /// The changeset the ref `name` points at; `None` where it is not set.
     ///
@@ -73,6 +116,19 @@ pub trait Checks: Send + Sync {
         repository: RepositoryId,
         job: JobId,
     ) -> Result<Job, ChecksError>;
+
+    /// The plan of the proposal `proposal`, of the changes to the paths `caller` may read and no
+    /// other; what would become of a check is told only where `caller` may read its whole scope.
+    ///
+    /// # Errors
+    ///
+    /// As [`Checks::plan`], with [`PlanError::MissingProposal`] where there is no such proposal.
+    async fn proposal_plan(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        proposal: &ProposalName,
+    ) -> Result<Plan, ChecksError>;
 
     /// The plan of the caller's draft `draft` in `repository`: every check its tree would define,
     /// in `needs` order, each either run or taken from the cache, with keys computed against the
@@ -116,6 +172,9 @@ pub struct PlannedCheck {
 pub enum PlanOutcome {
     /// A run of the check's key has passed; the check takes that result.
     Cached,
+    /// Not told: the caller may not read the whole of what the check reads. Only a proposal's
+    /// plan answers this.
+    Withheld,
     /// The check would run, for each of these reasons.
     Run(Vec<RunReason>),
 }
@@ -138,6 +197,8 @@ pub enum PlanError {
     Rebase(LandError),
     /// The draft store holds no such draft, or failed.
     Drafts(DraftStoreError),
+    /// The repository has no proposal of this name.
+    MissingProposal(ProposalName),
     /// Derived data failed.
     Derived(DerivedDataError),
     /// The object store failed.
@@ -164,6 +225,7 @@ impl fmt::Display for PlanError {
         match self {
             Self::Rebase(error) => write!(f, "{error}"),
             Self::Drafts(error) => write!(f, "{error}"),
+            Self::MissingProposal(name) => write!(f, "there is no proposal/{name}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
             Self::Planning(error) => write!(f, "{error}"),
@@ -231,6 +293,10 @@ pub enum ChecksError {
     Plan(PlanError),
     /// Derived data failed while the tree a listing is of was read.
     Derived(DerivedDataError),
+    /// The positions checks are planned to failed.
+    Positions(CheckPositionsError),
+    /// The checks landings owe failed.
+    Owed(OwedChecksError),
 }
 
 impl fmt::Display for ChecksError {
@@ -243,6 +309,8 @@ impl fmt::Display for ChecksError {
             Self::Revert(error) => write!(f, "{error}"),
             Self::Plan(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
+            Self::Positions(error) => write!(f, "{error}"),
+            Self::Owed(error) => write!(f, "{error}"),
         }
     }
 }
@@ -257,7 +325,21 @@ impl std::error::Error for ChecksError {
             Self::Revert(error) => Some(error),
             Self::Plan(error) => Some(error),
             Self::Derived(error) => Some(error),
+            Self::Positions(error) => Some(error),
+            Self::Owed(error) => Some(error),
         }
+    }
+}
+
+impl From<CheckPositionsError> for ChecksError {
+    fn from(error: CheckPositionsError) -> Self {
+        Self::Positions(error)
+    }
+}
+
+impl From<OwedChecksError> for ChecksError {
+    fn from(error: OwedChecksError) -> Self {
+        Self::Owed(error)
     }
 }
 

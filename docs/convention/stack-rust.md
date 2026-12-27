@@ -262,7 +262,8 @@ are `assert!`, `assert_eq!` and `assert_ne!`. A test may return
   package, `e2e/src/main.rs`. A load harness, which no package ships
   and which drives the built binaries as the e2e package does, is the
   package `loadtest` beside it at the root, added to `members` the same
-  way. Every
+  way, and so is `replay`, the tool that replays a Git branch into
+  codehub to compare the two (issue #515). Every
   entry point still selects `--workspace`: a narrower selection (`-p`,
   `--exclude`) resolves other features, so cargo compiles the shared
   crates again. The nextest profiles in `.config/nextest.toml` choose

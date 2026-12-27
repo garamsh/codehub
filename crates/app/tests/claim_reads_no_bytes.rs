@@ -165,12 +165,16 @@ fn jobs_over(harness: &Harness, objects: Arc<CountingObjects>) -> JobsService {
         PostLandChecksAdapters {
             objects: objects.clone(),
             derived: harness.derived.clone(),
+            commits: harness.commits.clone(),
+            holds: harness.holds.clone(),
+            landings: harness.landings(),
             log: harness.log.clone(),
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),
             planning: harness.planning.clone(),
             definitions: harness.definitions.clone(),
             owed: harness.owed.clone(),
+            positions: harness.positions.clone(),
         },
         LandingAttempts::default(),
     ));

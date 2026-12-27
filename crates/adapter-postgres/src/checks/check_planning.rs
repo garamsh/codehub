@@ -4,9 +4,10 @@ use app::domain::checks::revert::Revert;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
+use app::port::driven::checks::unstated_jobs::{UnstatedJobs, UnstatedJobsError};
 use sqlx::{PgConnection, PgPool};
 
-use crate::checks::job_rows::{JobRow, job_columns, jobs};
+use crate::checks::job_rows::{JobRow, job_columns, jobs, now_seconds};
 use crate::conversion;
 use crate::database::Database;
 use crate::retry;
@@ -35,6 +36,10 @@ fn backend(error: impl ToString) -> CheckPlanningError {
     CheckPlanningError::Backend(error.to_string())
 }
 
+fn unstated(error: impl ToString) -> UnstatedJobsError {
+    UnstatedJobsError::Backend(error.to_string())
+}
+
 fn number(id: JobId) -> Result<i64, CheckPlanningError> {
     conversion::number_column(id.value(), "job").map_err(backend)
 }
@@ -54,8 +59,11 @@ async fn insert(
         .query_as::<JobRow>(concat!(
             "insert into jobs (organisation, repository, changeset, check_name, command, \
          check_labels, blocking, timeout_seconds, folder, inputs, needs, outputs, caches, \
-         state, output) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+         state, output, ended_at) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+         case when $14 = 'failed' then ",
+            now_seconds!(),
+            " end) \
          on conflict (repository, changeset, folder, check_name) \
          do update set check_name = excluded.check_name returning ",
             job_columns!()
@@ -78,6 +86,48 @@ async fn insert(
         .fetch_one(connection)
         .await
         .map_err(backend)
+}
+
+#[async_trait::async_trait]
+impl UnstatedJobs for PostgresCheckPlanning {
+    async fn unstated(
+        &self,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<Job>, UnstatedJobsError> {
+        // The states are written out, as the partial index names them.
+        let rows = self
+            .statements
+            .query_as::<JobRow>(concat!(
+                "select ",
+                job_columns!(),
+                " from jobs where not stated \
+                     and state in ('passed', 'failed', 'timed_out', 'cancelled', 'cached') \
+                     and id > $1 order by id limit $2"
+            ))
+            .bind(
+                after
+                    .map(number)
+                    .transpose()
+                    .map_err(unstated)?
+                    .unwrap_or(0),
+            )
+            .bind(i64::try_from(limit).map_err(unstated)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(unstated)?;
+        jobs::<CheckPlanningError>(rows).map_err(unstated)
+    }
+
+    async fn stated(&self, job: JobId) -> Result<(), UnstatedJobsError> {
+        self.statements
+            .query("update jobs set stated = true where id = $1")
+            .bind(number(job).map_err(unstated)?)
+            .execute(&self.pool)
+            .await
+            .map_err(unstated)?;
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -121,10 +171,14 @@ impl CheckPlanning for PostgresCheckPlanning {
         };
         let resolved = self
             .statements
-            .query(
-                "update jobs set state = $2, check_key = $3, output_tree = $4, updated_at = now() \
-             where id = $1 and state = 'waiting'",
-            )
+            .query(concat!(
+                "update jobs set state = $2, check_key = $3, output_tree = $4, updated_at = now(), \
+             queued_at = case when $2 = 'queued' then ",
+                now_seconds!(),
+                " end, ended_at = case when $2 <> 'queued' then ",
+                now_seconds!(),
+                " end where id = $1 and state = 'waiting'"
+            ))
             .bind(id)
             .bind(conversion::state_column(state))
             .bind(key)

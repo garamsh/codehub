@@ -1,7 +1,9 @@
 //! A TCP proxy in front of PostgreSQL that closes a connection at one statement, so a test can
-//! fail a connection at a known point of the protocol and not at a point of its timing.
+//! fail a connection at a known point of the protocol and not at a point of its timing. It counts
+//! the round trips of each connection.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,6 +19,8 @@ pub enum Fault {
     /// At the first message from the server that holds these bytes, which the client never gets.
     /// The server has sent it only after it ran the statement and committed.
     Reply(&'static [u8]),
+    /// Like `Reply`, but in place of the message the client gets one that is not of the protocol.
+    Garbled(&'static [u8]),
     /// Like `Request`, but the server gets the message, and the connection stays open until
     /// [`Proxy::release`], so the test can see the server run the statement first.
     HeldRequest(&'static [u8]),
@@ -30,6 +34,8 @@ enum Hit {
     Missed,
     /// The connection is closed at once, the message not forwarded.
     Closed,
+    /// Another message is forwarded in its place.
+    Garbled,
     /// The message is forwarded where the fault says so, and the connection is closed on release.
     Held {
         forward: bool,
@@ -41,6 +47,26 @@ struct Shared {
     armed: Mutex<Option<Fault>>,
     fired: Notify,
     released: Notify,
+    /// Whether the next fault is the last of the client.
+    last: AtomicBool,
+    /// Whether the client is dead, so that no connection of it forwards anything.
+    dead: AtomicBool,
+    /// The round trips of each connection, in the order they were opened.
+    round_trips: Mutex<Vec<Arc<AtomicU64>>>,
+    /// The pool's pings, on every connection.
+    pings: AtomicU64,
+}
+
+/// The message the pool sends alone to ask whether a connection it hands out still lives: `Sync`.
+const PING: &[u8] = b"S\0\0\0\x04";
+
+/// A message of a type PostgreSQL has not.
+const UNREADABLE: &[u8] = b"\x01\0\0\0\x04";
+
+/// One connection's round trips: a message of the client that follows an answer begins one.
+struct Trips {
+    count: Arc<AtomicU64>,
+    answered: AtomicBool,
 }
 
 /// A proxy to one PostgreSQL server that closes the connection once, at the armed fault.
@@ -63,6 +89,10 @@ impl Proxy {
             armed: Mutex::new(None),
             fired: Notify::new(),
             released: Notify::new(),
+            last: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
+            round_trips: Mutex::default(),
+            pings: AtomicU64::new(0),
         });
         let faults = shared.clone();
         tokio::spawn(async move {
@@ -90,9 +120,33 @@ impl Proxy {
         format!("{proxied}?sslmode=disable")
     }
 
+    /// The round trips each connection has made so far, but for the pool's pings, in the order the
+    /// connections were opened.
+    pub fn round_trips(&self) -> Vec<u64> {
+        self.shared
+            .round_trips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|count| count.load(Ordering::SeqCst))
+            .collect()
+    }
+
+    /// The pool's pings so far, on every connection.
+    pub fn pings(&self) -> u64 {
+        self.shared.pings.load(Ordering::SeqCst)
+    }
+
     /// Closes the next connection at `fault`.
     pub fn arm(&self, fault: Fault) {
         *lock(&self.shared.armed) = Some(fault);
+    }
+
+    /// Kills the client at `fault`: that connection is closed, and no other forwards anything from
+    /// then on, as where the server that held them stopped.
+    pub fn kill_at(&self, fault: Fault) {
+        self.shared.last.store(true, Ordering::SeqCst);
+        self.arm(fault);
     }
 
     /// Whether the armed fault has closed a connection or holds one.
@@ -120,22 +174,57 @@ fn lock(armed: &Mutex<Option<Fault>>) -> std::sync::MutexGuard<'_, Option<Fault>
 async fn forward(client: TcpStream, server: TcpStream, shared: Arc<Shared>) {
     let (from_client, to_client) = client.into_split();
     let (from_server, to_server) = server.into_split();
+    let trips = Trips {
+        count: Arc::default(),
+        answered: AtomicBool::new(true),
+    };
+    shared
+        .round_trips
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(Arc::clone(&trips.count));
     tokio::select! {
-        () = pump(from_client, to_server, &shared, true) => {}
-        () = pump(from_server, to_client, &shared, false) => {}
+        () = pump(from_client, to_server, &shared, &trips, true) => {}
+        () = pump(from_server, to_client, &shared, &trips, false) => {}
     }
 }
 
-async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, shared: &Shared, request: bool) {
+async fn pump(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    shared: &Shared,
+    trips: &Trips,
+    request: bool,
+) {
     let mut buffer = [0u8; 16 * 1024];
     while let Ok(read) = from.read(&mut buffer).await {
         if read == 0 {
             return;
         }
         let message = &buffer[..read];
-        match fires(&shared.armed, message, request) {
+        if !request {
+            trips.answered.store(true, Ordering::SeqCst);
+        } else if message == PING {
+            shared.pings.fetch_add(1, Ordering::SeqCst);
+        } else if trips.answered.swap(false, Ordering::SeqCst) {
+            trips.count.fetch_add(1, Ordering::SeqCst);
+        }
+        let hit = fires(&shared.armed, message, request);
+        if shared.dead.load(Ordering::SeqCst) {
+            return;
+        }
+        if !matches!(hit, Hit::Missed) && shared.last.load(Ordering::SeqCst) {
+            shared.dead.store(true, Ordering::SeqCst);
+        }
+        match hit {
             Hit::Missed => {}
             Hit::Closed => return,
+            Hit::Garbled => {
+                if to.write_all(UNREADABLE).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             Hit::Held { forward } => {
                 if forward && to.write_all(message).await.is_err() {
                     return;
@@ -157,6 +246,7 @@ fn fires(armed: &Mutex<Option<Fault>>, message: &[u8], request: bool) -> Hit {
     let hit = match *fault {
         Some(Fault::Request(bytes)) if request && contains(message, bytes) => Hit::Closed,
         Some(Fault::Reply(bytes)) if !request && contains(message, bytes) => Hit::Closed,
+        Some(Fault::Garbled(bytes)) if !request && contains(message, bytes) => Hit::Garbled,
         Some(Fault::HeldRequest(bytes)) if request && contains(message, bytes) => {
             Hit::Held { forward: true }
         }

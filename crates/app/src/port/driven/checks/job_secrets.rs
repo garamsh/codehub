@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::domain::checks::secret::{
-    REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
+    ListedSecret, REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
 };
 use crate::domain::organisation::repository::RepositoryId;
 
@@ -13,7 +13,8 @@ use crate::domain::organisation::repository::RepositoryId;
 pub trait JobSecrets: Send + Sync {
     /// Keeps `sealed` as `repository`'s secret `name`, replacing the one held under that name,
     /// with `size`, the bytes its value takes in a command's environment
-    /// ([`crate::domain::checks::secret::environment_size`]). Concurrent calls for one repository
+    /// ([`crate::domain::checks::secret::environment_size`]), and the time by the store's own
+    /// clock as when it was set. Concurrent calls for one repository
     /// are judged one after the other, so that together they pass no limit.
     ///
     /// # Errors
@@ -50,12 +51,12 @@ pub trait JobSecrets: Send + Sync {
         repository: RepositoryId,
     ) -> Result<Vec<(SecretName, Sealed)>, JobSecretsError>;
 
-    /// The names of `repository`'s secrets, in name order.
+    /// `repository`'s secrets without their values, in name order.
     ///
     /// # Errors
     ///
     /// [`JobSecretsError::Backend`].
-    async fn names(&self, repository: RepositoryId) -> Result<Vec<SecretName>, JobSecretsError>;
+    async fn listed(&self, repository: RepositoryId) -> Result<Vec<ListedSecret>, JobSecretsError>;
 }
 
 /// Why the job secrets did not answer.

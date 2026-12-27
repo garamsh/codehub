@@ -6,6 +6,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,10 +35,12 @@ use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use app::port::driving::organisation::authentication::Authentication;
 use app::port::driving::organisation::members::Members;
 use app::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
+use app::use_case::assembly::check_follower;
+use app::use_case::checks::check_follower::{CheckFollower, Pass};
 use app::use_case::store::large_files::LargeFileNaming;
 use app::use_case::store::upload::UploadPorts;
 use serde_json::json;
-use test_support::contract::{Deployment, RealTime};
+use test_support::contract::{At, Deployment, RealTime};
 use test_support::{MemoryDeployment, Taught};
 
 pub use test_support::{ChUser, Run, env, unique};
@@ -84,6 +87,7 @@ pub struct Server {
     stores: Arc<Stores>,
     uploads: Uploads,
     requests: Requests,
+    following: Following,
 }
 
 /// The addresses upload grants were asked for.
@@ -188,9 +192,20 @@ async fn bind(
     });
     assembly.identity = identity;
     assembly.max_upload_size = MAX_UPLOAD_SIZE;
+    // Over the assembly the server runs on, whose object store holds what lands.
+    let following = Following {
+        follower: Arc::new(check_follower(
+            assembly.post_land_checks_adapters(),
+            assembly.marks.clone(),
+            assembly.attempts,
+            Arc::new(At(0)),
+        )),
+        stalled: Arc::new(AtomicBool::new(false)),
+    };
     let router = adapter_http::router(ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
+        repository_list: Arc::new(assembly.repository_list()),
         members: Arc::new(assembly.members()),
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
@@ -223,6 +238,7 @@ async fn bind(
         npm: None,
         public_url: None,
     });
+    let router = router.layer(middleware::from_fn_with_state(following.clone(), follow));
     let uploads = Uploads::default();
     let router = router.layer(middleware::from_fn_with_state(uploads.clone(), record));
     let requests = Requests::default();
@@ -235,7 +251,33 @@ async fn bind(
         stores,
         uploads,
         requests,
+        following,
     }
+}
+
+/// The planning of what lands, which [`Server::stall`] stops.
+#[derive(Clone)]
+struct Following {
+    follower: Arc<CheckFollower<At>>,
+    stalled: Arc<AtomicBool>,
+}
+
+impl Following {
+    /// Plans everything that has landed, as the `worker` of a deployment does.
+    async fn plan(&self) {
+        while matches!(self.follower.pass().await, Pass::Planned | Pass::Failed) {}
+    }
+}
+
+/// Plans the checks of what a request moved `main` to before it is answered, as the `worker` of a
+/// deployment does shortly after.
+async fn follow(State(following): State<Following>, request: Request, next: Next) -> Response {
+    let landing = request.uri().path().ends_with("/land");
+    let response = next.run(request).await;
+    if landing && response.status().is_success() && !following.stalled.load(Ordering::SeqCst) {
+        following.plan().await;
+    }
+    response
 }
 
 async fn seen(State(requests): State<Requests>, request: Request, next: Next) -> Response {
@@ -270,6 +312,16 @@ fn pause(duration: Duration) -> Pause {
 }
 
 impl Server {
+    /// From now on what lands is not planned, as while no `worker` runs.
+    pub fn stall(&self) {
+        self.following.stalled.store(true, Ordering::SeqCst);
+    }
+
+    /// Plans what has landed and is not planned yet.
+    pub async fn catch_up(&self) {
+        self.following.plan().await;
+    }
+
     /// The issuer the server's users have.
     pub const ISSUER: &'static str = "https://id.test";
 
@@ -492,6 +544,22 @@ impl Server {
     /// definitions do not parse from a format of their own.
     pub fn teach_checks(&self, text: &str, definitions: Vec<CheckDefinition>) {
         self.stores.definitions.teach(text, Ok(definitions));
+    }
+
+    /// Creates the repositories `names` in `org` straight in the server's directory.
+    ///
+    /// # Panics
+    ///
+    /// Panics when one is not created.
+    pub async fn create_repositories(&self, org: &str, names: &[String]) {
+        let organisation: OrganisationName = org.parse().unwrap();
+        for name in names {
+            self.stores
+                .directory
+                .create_repository(&organisation, &name.parse().unwrap())
+                .await
+                .unwrap();
+        }
     }
 
     /// The message of the changeset `id` of `<org>/app`, as the server's log holds it.

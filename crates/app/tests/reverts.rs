@@ -62,6 +62,21 @@ async fn a_landing_with_unreadable_definitions_is_reverted() {
 }
 
 #[tokio::test]
+async fn only_the_landing_that_broke_a_check_file_is_reverted() {
+    reverts::only_the_landing_that_broke_a_check_file_is_reverted::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_need_into_an_unreadable_folder_is_no_second_fault() {
+    reverts::a_need_into_an_unreadable_folder_is_no_second_fault::<Harness>().await;
+}
+
+#[tokio::test]
+async fn each_landing_that_broke_a_folders_check_file_is_reverted() {
+    reverts::each_landing_that_broke_a_folders_check_file_is_reverted::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_runner_reported_timeout_reverts_its_changeset() {
     reverts::a_runner_reported_timeout_reverts_its_changeset::<Harness>().await;
 }
@@ -102,4 +117,9 @@ async fn a_revert_that_fails_after_its_reservation_is_recorded_as_failed() {
 #[tokio::test]
 async fn a_second_failing_blocking_check_does_not_try_a_failed_revert_again() {
     reverts::a_second_failing_blocking_check_does_not_try_a_failed_revert_again::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_revert_records_what_it_undoes_and_that_no_one_permitted_it() {
+    reverts::a_revert_records_what_it_undoes_and_that_no_one_permitted_it::<Harness>().await;
 }

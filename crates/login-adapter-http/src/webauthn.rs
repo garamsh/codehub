@@ -5,6 +5,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use login::domain::passkey::ceremony::{AssertionResponse, RegistrationResponse};
+use login::domain::passkey::credential::CredentialId;
 use login::port::driving::passkey::ceremonies::{CreationOptions, RequestOptions};
 use serde_json::{Value, json};
 
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 pub(crate) const RESPONSE_LIMIT: usize = 32 * 1024;
 
 /// `bytes` in base64url without padding.
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -73,6 +74,11 @@ fn member(body: &Value, name: &str) -> Result<Vec<u8>, Unreadable> {
         .and_then(Value::as_str)
         .and_then(|written| URL_SAFE_NO_PAD.decode(written).ok())
         .ok_or(Unreadable)
+}
+
+/// The credential id [`text`] wrote as `written`.
+pub(crate) fn credential_id(written: &str) -> Option<CredentialId> {
+    CredentialId::try_from(URL_SAFE_NO_PAD.decode(written).ok()?).ok()
 }
 
 /// The text of the member `name` of `body`, empty where it is absent.

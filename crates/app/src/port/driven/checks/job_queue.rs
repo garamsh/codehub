@@ -3,8 +3,9 @@
 //! is the check planning's to record (`check_planning.rs`).
 //!
 //! Every operation that depends on time takes `now` in seconds since 1970-01-01T00:00:00Z. The
-//! queue never reads a clock, and it never moves a job on its own: a lapsed lease or a passed
-//! deadline is acted on where [`JobQueue::expire`] is called.
+//! queue decides nothing on a clock of its own, and it never moves a job on its own: a lapsed
+//! lease or a passed deadline is acted on where [`JobQueue::expire`] is called. When a job was
+//! queued, started and ended (`Job::times`) is read off the store's clock, to be shown only.
 
 use std::fmt;
 

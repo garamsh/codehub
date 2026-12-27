@@ -6,30 +6,55 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    # Minor and patch versions arrive as one pull request; a major version keeps its own.
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    # Minor and patch versions arrive as one pull request; a major version keeps its own.
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: "npm"
     directory: "/web"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    # Minor and patch versions arrive as one pull request; a major version keeps its own.
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: "rust-toolchain"
     directory: "/"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    # Minor and patch versions arrive as one pull request; a major version keeps its own.
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    # Minor and patch versions arrive as one pull request; a major version keeps its own.
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     # The pins test the minimum major (ADR 0022) and the one garam runs.
     ignore:
       - dependency-name: "postgres"

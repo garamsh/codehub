@@ -99,6 +99,8 @@ pub async fn a_second_blame_query_computes_nothing_new<H: Deployment>() {
             holds: assembly.holds,
             log: assembly.log,
             derived: recorded.clone(),
+            commits: assembly.commits,
+            landings: assembly.landings,
             drafts: assembly.drafts,
             cache_refs: assembly.cache_refs,
             queue: assembly.queue,

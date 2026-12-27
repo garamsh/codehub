@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aws_lc_rs::encoding::AsDer as _;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Form, Path, State};
@@ -52,9 +55,13 @@ struct Issuer {
     refresh_calls: AtomicUsize,
     /// How long it takes to answer a refresh.
     refresh_delay: Mutex<Duration>,
+    /// The status it refuses the client with, by `invalid_client`, none where it takes it.
+    refuses_client: Mutex<Option<StatusCode>>,
     minted: AtomicUsize,
     /// Every token and code it gave out.
     secrets: Mutex<Vec<String>>,
+    /// The form of each request to its token and revocation endpoints, in order.
+    forms: Mutex<Vec<HashMap<String, String>>>,
 }
 
 impl Issuer {
@@ -84,8 +91,10 @@ impl Issuer {
             token_calls: AtomicUsize::new(0),
             refresh_calls: AtomicUsize::new(0),
             refresh_delay: Mutex::new(Duration::ZERO),
+            refuses_client: Mutex::new(None),
             minted: AtomicUsize::new(0),
             secrets: Mutex::default(),
+            forms: Mutex::default(),
         })
     }
 
@@ -170,6 +179,10 @@ async fn token(
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
     issuer.token_calls.fetch_add(1, Ordering::SeqCst);
+    locked(&issuer.forms).push(form.clone());
+    if let Some(status) = *locked(&issuer.refuses_client) {
+        return (status, axum::Json(json!({ "error": "invalid_client" }))).into_response();
+    }
     if form.get("client_id").map(String::as_str) != Some(CLIENT) {
         return invalid_grant();
     }
@@ -208,6 +221,7 @@ async fn revoke(
     State(issuer): State<Arc<Issuer>>,
     Form(form): Form<HashMap<String, String>>,
 ) -> StatusCode {
+    locked(&issuer.forms).push(form.clone());
     if let Some(token) = form.get("token") {
         locked(&issuer.refresh_tokens).remove(token);
         locked(&issuer.revoked).push(token.clone());
@@ -279,6 +293,7 @@ async fn api(
             file["chunked"] = json!(true);
             axum::Json(file).into_response()
         }
+        "/v1/orgs/o/repos/r/cached" => ([("cache-control", "max-age=60")], "{}").into_response(),
         _ => (
             StatusCode::OK,
             [
@@ -399,10 +414,19 @@ impl Harness {
     }
 
     async fn with_key(key: &str) -> Self {
-        Self::sealing(Sealer::from_key_text(key).unwrap()).await
+        Self::build(Sealer::from_key_text(key).unwrap(), None).await
     }
 
     async fn sealing(sealer: Sealer) -> Self {
+        Self::build(sealer, None).await
+    }
+
+    /// The role authenticating to the issuer by assertions `signer` signs.
+    async fn signing(signer: Arc<dyn jwt_signer::Signer>) -> Self {
+        Self::build(Sealer::from_key_text(&key_text()).unwrap(), Some(signer)).await
+    }
+
+    async fn build(sealer: Sealer, signer: Option<Arc<dyn jwt_signer::Signer>>) -> Self {
         let issuer = Issuer::new();
         let issuer_url = serve(
             Router::new()
@@ -436,6 +460,7 @@ impl Harness {
                 scope: "openid offline_access".to_owned(),
                 resource: Some("https://codehub.test/v1".to_owned()),
                 audience: AUDIENCE.to_owned(),
+                signer,
             },
         ));
         client.read().await.unwrap();
@@ -876,6 +901,22 @@ async fn does_not_forward_the_routes_it_keeps_back_or_a_path_not_in_normal_form(
     assert_eq!(forwarded.uri, "/v1/orgs/o/repos?limit=5");
 }
 
+#[tokio::test]
+async fn forwards_a_query_value_that_holds_an_encoded_slash() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    let received = harness.api.received();
+    let path = "orgs/o/repos/r/proposals/plan?name=fix%2Fone";
+    let answer = harness
+        .get(&format!("/web/api/{path}"), Some(&cookie))
+        .await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        locked(&harness.api.received)[received].uri,
+        format!("/v1/{path}")
+    );
+}
+
 #[test]
 fn builds_no_api_url_that_parsing_moves_off_the_path_it_was_given() {
     let api = "http://api.test:8080/base";
@@ -914,6 +955,11 @@ async fn forwards_the_token_and_the_named_headers_and_hands_back_only_the_named_
     for absent in ["set-cookie", "www-authenticate", "x-other"] {
         assert!(answer.headers().get(absent).is_none(), "{absent}");
     }
+    assert_eq!(header(&answer, "cache-control"), "no-store");
+    let cached = harness
+        .get("/web/api/orgs/o/repos/r/cached", Some(&cookie))
+        .await;
+    assert_eq!(header(&cached, "cache-control"), "max-age=60");
     let forwarded = &locked(&harness.api.received)[received];
     assert_eq!(forwarded.method, Method::PATCH);
     assert_eq!(forwarded.body.as_ref(), b"{\"name\":\"r\"}");
@@ -967,6 +1013,43 @@ async fn refreshes_only_near_expiry_and_makes_two_tabs_refreshing_at_once_one_re
 }
 
 #[tokio::test]
+async fn a_refresh_the_issuer_refuses_the_client_of_keeps_the_cookie_and_warns() {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer({
+            let captured = captured.clone();
+            move || captured.clone()
+        })
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    harness.ahead.store(250, Ordering::SeqCst);
+    for status in [StatusCode::BAD_REQUEST, StatusCode::UNAUTHORIZED] {
+        *locked(&harness.issuer.refuses_client) = Some(status);
+        let answer = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+        assert_eq!(answer.status(), StatusCode::BAD_GATEWAY, "{status}");
+        assert_eq!(set_cookie(&answer, "__Host-codehub"), None, "{status}");
+    }
+    let logs = String::from_utf8(locked(&captured.0).clone()).unwrap();
+    assert!(logs.contains("WARN"), "{logs}");
+    assert!(logs.contains("invalid_client"), "{logs}");
+    // Once the issuer takes the client again, the same cookie refreshes.
+    *locked(&harness.issuer.refuses_client) = None;
+    let answer = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    // The control: a grant the issuer refuses signs the person out.
+    let other = harness.sign_in().await;
+    locked(&harness.issuer.refresh_tokens).clear();
+    harness.ahead.store(500, Ordering::SeqCst);
+    let refused = harness.post("/auth/refresh", &other, ORIGIN).await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(clears(&refused, "__Host-codehub"));
+}
+
+#[tokio::test]
 async fn a_refresh_and_a_logout_that_overlap_leave_no_session() {
     let harness = Harness::start().await;
     let cookie = harness.sign_in().await;
@@ -1017,6 +1100,17 @@ async fn hands_on_a_files_content_as_plain_text_up_to_two_mebibytes() {
     assert_eq!(header(&small, "x-content-type-options"), "nosniff");
     assert_eq!(header(&small, "cache-control"), "private, no-store");
     assert_eq!(small.text().await.unwrap(), "<b>hello</b>\n");
+    let dated = harness
+        .get(
+            "/web/content/orgs/o/repos/r/files/small.txt?at=4b825dc6",
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(dated.status(), StatusCode::OK);
+    assert_eq!(
+        locked(&harness.api.received).last().unwrap().uri,
+        "/v1/orgs/o/repos/r/files/small.txt?at=4b825dc6"
+    );
     for path in ["large.txt", "chunked.bin"] {
         let answer = harness
             .get(
@@ -1180,6 +1274,84 @@ async fn writes_no_token_cookie_or_code_to_an_answer_a_log_or_a_url() {
 }
 
 #[tokio::test]
+async fn authenticates_the_code_refresh_and_revocation_requests_by_a_new_assertion_each() {
+    let pkcs8 = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
+        &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &aws_lc_rs::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(pkcs8.as_ref())
+    );
+    let signer: Arc<dyn jwt_signer::Signer> =
+        Arc::new(jwt_signer::FileSigner::new(pem.as_bytes(), None).unwrap());
+    // The control: a public client sends its client id and no assertion.
+    for signs in [false, true] {
+        let harness = if signs {
+            Harness::signing(Arc::clone(&signer)).await
+        } else {
+            Harness::start().await
+        };
+        let cookie = harness.sign_in().await;
+        harness.ahead.store(250, Ordering::SeqCst);
+        let refreshed = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+        let cookie = set_cookie(&refreshed, "__Host-codehub").unwrap();
+        let out = harness.post("/auth/logout", &cookie, ORIGIN).await;
+        assert_eq!(out.status(), StatusCode::NO_CONTENT);
+
+        let forms = locked(&harness.issuer.forms).clone();
+        let kinds: Vec<_> = forms
+            .iter()
+            .map(|form| {
+                form.get("grant_type")
+                    .or(form.get("token_type_hint"))
+                    .unwrap()
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["authorization_code", "refresh_token", "refresh_token"]
+        );
+        let mut ids = HashSet::new();
+        for form in &forms {
+            assert_eq!(form["client_id"], CLIENT);
+            if !signs {
+                assert!(!form.contains_key("client_assertion"), "{form:?}");
+                assert!(!form.contains_key("client_assertion_type"), "{form:?}");
+                continue;
+            }
+            assert_eq!(
+                form["client_assertion_type"],
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+            );
+            let assertion = &form["client_assertion"];
+            let header = jsonwebtoken::decode_header(assertion).unwrap();
+            assert_eq!(header.typ.as_deref(), Some("client-authentication+jwt"));
+            let keys = signer.public_keys().await.unwrap();
+            let jwk: jsonwebtoken::jwk::Jwk =
+                serde_json::from_value(serde_json::to_value(&keys.keys[0]).unwrap()).unwrap();
+            let key = jsonwebtoken::DecodingKey::from_jwk(&jwk).unwrap();
+            let mut validation = jsonwebtoken::Validation::new(header.alg);
+            validation.set_audience(&[harness.issuer.url()]);
+            let claims: Value = jsonwebtoken::decode(assertion, &key, &validation)
+                .unwrap()
+                .claims;
+            assert_eq!(claims["iss"], CLIENT);
+            assert_eq!(claims["sub"], CLIENT);
+            assert_eq!(claims["aud"], harness.issuer.url());
+            assert_eq!(
+                claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+                30
+            );
+            ids.insert(claims["jti"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(ids.len(), if signs { 3 } else { 0 });
+    }
+}
+
+#[tokio::test]
 async fn signing_out_forgets_what_a_refresh_gave_so_the_cookie_it_replaced_is_refused() {
     let harness = Harness::start().await;
     let first = harness.sign_in().await;
@@ -1274,6 +1446,11 @@ async fn openbao(decrypting: Arc<Mutex<Decrypting>>) -> Arc<jwt_signer::Transit>
             .with_state(decrypting),
     )
     .await;
+    transit_of(url)
+}
+
+/// The Transit client over the stand-in OpenBao at `url`.
+fn transit_of(url: String) -> Arc<jwt_signer::Transit> {
     let token_file = std::env::temp_dir().join(format!(
         "codehub-web-openbao-{}-{}",
         std::process::id(),
@@ -1320,4 +1497,137 @@ async fn a_cookie_transit_refuses_is_no_session_and_one_it_cannot_reach_keeps_it
     let answer = harness.get("/auth/session", Some(&unreached)).await;
     assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!clears(&answer, "__Host-codehub"));
+}
+
+/// The assertion of the sign-in verifies with the key of `document` its header names; answers
+/// that `kid`.
+fn verifies_the_assertion(harness: &Harness, document: &Value) -> String {
+    let forms = locked(&harness.issuer.forms).clone();
+    let assertion = &forms.last().unwrap()["client_assertion"];
+    let header = jsonwebtoken::decode_header(assertion).unwrap();
+    let kid = header.kid.unwrap();
+    let jwk = document["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|key| key["kid"] == kid.as_str())
+        .unwrap_or_else(|| panic!("{document} has no key {kid}"));
+    let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwk.clone()).unwrap();
+    let key = jsonwebtoken::DecodingKey::from_jwk(&jwk).unwrap();
+    let mut validation = jsonwebtoken::Validation::new(header.alg);
+    validation.set_audience(&[harness.issuer.url()]);
+    jsonwebtoken::decode::<Value>(assertion, &key, &validation).unwrap();
+    kid
+}
+
+/// The client's published keys, checked for their cache header and for holding nothing private.
+async fn published_client_keys(harness: &Harness) -> Value {
+    let answer = harness.get("/auth/jwks.json", None).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(header(&answer, "cache-control"), "public, max-age=300");
+    let document: Value = answer.json().await.unwrap();
+    for key in document["keys"].as_array().unwrap() {
+        for member in ["d", "p", "q", "dp", "dq", "qi", "k"] {
+            assert!(key.get(member).is_none(), "{key} holds {member}");
+        }
+    }
+    document
+}
+
+/// A stand-in OpenBao holding the client's Transit key in the versions of `pairs`, oldest first,
+/// each with when it was made, and signing with the version asked for.
+async fn openbao_signing(pairs: Vec<(EcdsaKeyPair, &'static str)>) -> Arc<dyn jwt_signer::Signer> {
+    type Versions = Arc<Vec<(EcdsaKeyPair, &'static str)>>;
+    async fn login() -> axum::Json<Value> {
+        axum::Json(json!({ "auth": { "client_token": "t", "lease_duration": 3600 } }))
+    }
+    async fn read(State(versions): State<Versions>) -> axum::Json<Value> {
+        let keys: serde_json::Map<String, Value> = versions
+            .iter()
+            .zip(1..)
+            .map(|((pair, made), number): (_, u64)| {
+                let der = pair.public_key().as_der().unwrap();
+                let pem = format!(
+                    "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+                    STANDARD.encode(der.as_ref())
+                );
+                let version = json!({ "creation_time": made, "public_key": pem });
+                (number.to_string(), version)
+            })
+            .collect();
+        axum::Json(json!({ "data": { "keys": keys } }))
+    }
+    async fn sign(
+        State(versions): State<Versions>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        let number = usize::try_from(body["key_version"].as_u64().unwrap()).unwrap();
+        let input = STANDARD.decode(body["input"].as_str().unwrap()).unwrap();
+        let signature = versions[number - 1]
+            .0
+            .sign(&SystemRandom::new(), &input)
+            .unwrap();
+        let signature = format!("vault:v{number}:{}", URL_SAFE_NO_PAD.encode(signature));
+        axum::Json(json!({ "data": { "signature": signature } }))
+    }
+    let url = serve(
+        Router::new()
+            .route("/v1/auth/kubernetes/login", post(login))
+            .route("/v1/transit/keys/codehub-web-client", get(read))
+            .route("/v1/transit/sign/codehub-web-client", post(sign))
+            .with_state(Arc::new(pairs)),
+    )
+    .await;
+    Arc::new(jwt_signer::TransitSigner::new(
+        transit_of(url),
+        "codehub-web-client",
+    ))
+}
+
+fn es_pair() -> EcdsaKeyPair {
+    EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap()
+}
+
+#[tokio::test]
+async fn publishes_the_key_that_verifies_the_clients_assertions_of_a_file_or_transit_signer() {
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(es_pair().to_pkcs8v1().unwrap().as_ref())
+    );
+    let file: Arc<dyn jwt_signer::Signer> =
+        Arc::new(jwt_signer::FileSigner::new(pem.as_bytes(), None).unwrap());
+    let transit = openbao_signing(vec![(es_pair(), "2020-01-01T00:00:00Z")]).await;
+    for signer in [file, transit] {
+        let harness = Harness::signing(signer).await;
+        harness.sign_in().await;
+        let document = published_client_keys(&harness).await;
+        verifies_the_assertion(&harness, &document);
+    }
+}
+
+#[tokio::test]
+async fn publishes_a_rotated_transit_key_before_signing_with_it() {
+    // The second version is younger than any delay before a version signs.
+    let signer = openbao_signing(vec![
+        (es_pair(), "2020-01-01T00:00:00Z"),
+        (es_pair(), "2999-01-01T00:00:00Z"),
+    ])
+    .await;
+    let harness = Harness::signing(signer).await;
+    harness.sign_in().await;
+    let document = published_client_keys(&harness).await;
+    let keys = document["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2, "{document}");
+    // Newest first: the assertion is signed with the older one.
+    assert_eq!(
+        verifies_the_assertion(&harness, &document),
+        keys[1]["kid"].as_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_public_client_publishes_no_keys() {
+    let harness = Harness::start().await;
+    let answer = harness.get("/auth/jwks.json", None).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }

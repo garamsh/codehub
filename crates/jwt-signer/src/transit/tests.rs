@@ -82,6 +82,8 @@ struct Fake {
     signed: Vec<u64>,
     /// Whether reading the key fails.
     keys_down: bool,
+    /// How many times the key was asked for.
+    reads: usize,
     /// Whether signatures are made with a key the stand-in does not publish.
     forge: bool,
     /// The signing options of the last sign request.
@@ -118,10 +120,11 @@ async fn keys(
     State(fake): State<Shared>,
     headers: HeaderMap,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let fake = fake.lock().unwrap();
+    let mut fake = fake.lock().unwrap();
     if !authorised(&fake, &headers) {
         return (StatusCode::FORBIDDEN, Json(json!({})));
     }
+    fake.reads += 1;
     if fake.keys_down {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
     }
@@ -387,8 +390,43 @@ async fn keeps_the_last_keys_read_while_openbao_fails() {
 }
 
 #[tokio::test]
+async fn asks_openbao_once_while_a_failed_read_is_remembered() {
+    let (fake, mut signer) = start(vec![held(1, OLD, Pair::es())]).await;
+    signer.failure_memory = Duration::from_secs(3600);
+    fake.lock().unwrap().keys_down = true;
+
+    for _ in 0..3 {
+        assert!(signer.public_keys().await.is_err());
+    }
+    assert!(signer.sign("at+jwt", &json!({ "sub": "a" })).await.is_err());
+    assert_eq!(fake.lock().unwrap().reads, 1);
+
+    // Once the failure is forgotten, OpenBao is asked again, and its answer taken.
+    fake.lock().unwrap().keys_down = false;
+    signer.failure_memory = Duration::ZERO;
+    assert_eq!(signer.public_keys().await.unwrap().keys.len(), 1);
+    assert_eq!(fake.lock().unwrap().reads, 2);
+}
+
+#[tokio::test]
+async fn signs_with_the_keys_it_holds_while_a_failed_read_is_remembered() {
+    let (fake, mut signer) = start(vec![held(1, OLD, Pair::es())]).await;
+    signer.refresh = Duration::ZERO;
+    let published = signer.public_keys().await.unwrap();
+    fake.lock().unwrap().keys_down = true;
+
+    for _ in 0..3 {
+        signer.sign("at+jwt", &json!({ "sub": "a" })).await.unwrap();
+        assert_eq!(signer.public_keys().await.unwrap(), published);
+    }
+    // The one read that succeeded and the one that failed.
+    assert_eq!(fake.lock().unwrap().reads, 2);
+}
+
+#[tokio::test]
 async fn publishes_nothing_before_a_first_read() {
-    let (fake, signer) = start(vec![held(1, OLD, Pair::es())]).await;
+    let (fake, mut signer) = start(vec![held(1, OLD, Pair::es())]).await;
+    signer.failure_memory = Duration::ZERO;
     fake.lock().unwrap().keys_down = true;
 
     assert!(signer.public_keys().await.is_err());

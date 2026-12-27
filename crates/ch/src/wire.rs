@@ -33,6 +33,31 @@ pub struct Repository {
     pub id: u64,
 }
 
+/// A repository as a listing shows it: its name, its identity, its description, whether it is
+/// public (`None` where an outside decision point decides) and where its `main` points.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ListedRepository {
+    /// The name.
+    pub name: String,
+    /// The repository's identity.
+    pub id: u64,
+    /// Its description, empty where none is set.
+    pub description: String,
+    /// Whether every principal may read it; `None` where an outside decision point decides.
+    pub public: Option<bool>,
+    /// The changeset its `main` points at; `None` before anything has landed.
+    pub main: Option<String>,
+}
+
+/// A page of an organisation's repositories, and the cursor of the next where there is one.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RepositoryPage {
+    /// The repositories.
+    pub repos: Vec<ListedRepository>,
+    /// The cursor of the next page; `None` where this one is the last.
+    pub next: Option<String>,
+}
+
 /// The caller's principal: its id, the identity the server verified the token as, and the bot
 /// acting for it where the token names one.
 #[derive(Debug, Serialize, Deserialize)]
@@ -312,11 +337,13 @@ pub struct PathEntry {
     pub content: String,
 }
 
-/// The message a draft lands with.
+/// The message a draft lands with, and the attempt it is.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Landing {
     /// The message.
     pub message: String,
+    /// The id of the attempt, a UUIDv7, which says what became of it where it is asked again.
+    pub attempt: String,
 }
 
 /// The changeset a landing made.
@@ -324,6 +351,30 @@ pub struct Landing {
 pub struct Landed {
     /// The changeset's address.
     pub changeset: String,
+    /// The position of the move among the moves of `main`; absent from a server older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u64>,
+    /// The number of the change that arrived; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<u64>,
+    /// The version of the change that arrived; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    /// The id of the attempt; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    /// What of the workspace landed; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<LandedWorkspace>,
+}
+
+/// What of a workspace landed.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LandedWorkspace {
+    /// Which opening of the workspace.
+    pub instance: u64,
+    /// The version of it.
+    pub version: u64,
 }
 
 /// A file at the head of the repository.
@@ -357,6 +408,13 @@ pub struct Version {
     pub content: String,
     /// The changesets this version follows.
     pub previous: Vec<String>,
+    /// Who made the changeset; empty from a server that does not answer it.
+    #[serde(default)]
+    pub author: String,
+    /// When the changeset was made, in seconds since 1970-01-01T00:00:00Z; 0 from a server that
+    /// does not answer it.
+    #[serde(default)]
+    pub timestamp: i64,
     /// Why the changeset landed.
     pub message: String,
 }
@@ -407,6 +465,12 @@ pub struct Problem {
     /// The paths a 403 or a 409 is about.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// What a landing was answered with; absent from every other problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// The attempt a landing whose outcome is not known is asked again with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
 }
 
 /// A principal, or a workload's SPIFFE ID, to register as a runner: exactly one of the two.
@@ -617,11 +681,29 @@ pub struct Check {
     pub deadline: Option<i64>,
     /// What came of a revert, where one was attempted.
     pub revert: Option<Revert>,
+    /// When the job was last queued, in seconds since the epoch.
+    #[serde(default)]
+    pub queued_at: Option<i64>,
+    /// When a runner took it, in seconds since the epoch.
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    /// When it ended, in seconds since the epoch.
+    #[serde(default)]
+    pub ended_at: Option<i64>,
+}
+
+/// What a server that does not say whether it has queued the checks means.
+const fn queued() -> bool {
+    true
 }
 
 /// The checks of a changeset.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Checks {
+    /// `false` while the server is still to queue the checks of the changeset, so that `checks`
+    /// is not yet all of them. A server that does not say has queued them.
+    #[serde(default = "queued")]
+    pub planned: bool,
     /// The checks.
     pub checks: Vec<Check>,
 }

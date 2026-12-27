@@ -26,6 +26,8 @@ struct State {
     registrations: BTreeMap<(RepositoryId, HeldBy, Address), Registering>,
     /// The chunk list whose registration keeps each upload from the sweep, by the upload.
     kept: BTreeMap<(RepositoryId, UploadId), Address>,
+    /// The SHA-256 of each whole file stored as chunks, by its chunk list's address.
+    file_sha256: BTreeMap<(RepositoryId, Address), [u8; 32]>,
 }
 
 impl State {
@@ -66,6 +68,16 @@ fn key(claimed: &ClaimedRegistration) -> (RepositoryId, HeldBy, Address) {
         claimed.registration.held_by.clone(),
         claimed.registration.address(),
     )
+}
+
+impl MemoryContentHolds {
+    /// Forgets the SHA-256 of every file of `repository`, as for files that were named before any
+    /// was kept.
+    pub fn forget_file_sha256(&self, repository: RepositoryId) {
+        lock(&self.state)
+            .file_sha256
+            .retain(|(of, _), _| *of != repository);
+    }
 }
 
 #[async_trait::async_trait]
@@ -265,7 +277,13 @@ impl ContentHolds for MemoryContentHolds {
         let answer = (registering.registration.id, registering.state.clone());
         if answer.1 == Registered::Pending {
             for upload in kept {
-                state.kept.insert((repository, *upload), list);
+                let own = state
+                    .grants
+                    .get(&(repository, *upload))
+                    .is_some_and(|grant| grant.held_by == registration.held_by);
+                if own {
+                    state.kept.insert((repository, *upload), list);
+                }
             }
         }
         Ok(answer)
@@ -339,6 +357,29 @@ impl ContentHolds for MemoryContentHolds {
             }
             Some(_) | None => false,
         })
+    }
+
+    async fn keep_file_sha256(
+        &self,
+        repository: RepositoryId,
+        list: Address,
+        sha256: [u8; 32],
+    ) -> Result<(), ContentHoldsError> {
+        let mut state = lock(&self.state);
+        state
+            .file_sha256
+            .entry((repository, list))
+            .or_insert(sha256);
+        Ok(())
+    }
+
+    async fn file_sha256(
+        &self,
+        repository: RepositoryId,
+        list: Address,
+    ) -> Result<Option<[u8; 32]>, ContentHoldsError> {
+        let state = lock(&self.state);
+        Ok(state.file_sha256.get(&(repository, list)).copied())
     }
 
     async fn finish_registration(

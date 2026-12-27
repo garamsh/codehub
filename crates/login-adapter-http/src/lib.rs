@@ -1,10 +1,11 @@
 //! The login module over HTTP (ADR 0108), on the `login` role's own listening address: its
-//! OpenID Connect provider (step 1), with discovery and the JWKS, the device authorization and
-//! token endpoints and introspection; the pages where people sign in, accept an invitation,
-//! register a passkey, approve a device and where admins invite and suspend people (step 2); and
-//! the probes.
+//! OpenID Connect provider (step 1), with discovery and the JWKS, the authorization, device
+//! authorization and token endpoints and introspection; the pages where people sign in, accept an
+//! invitation, register a passkey, approve a client or a device and where admins invite and
+//! suspend people (step 2); and the probes.
 
 mod account;
+mod authorization;
 mod bound;
 mod device;
 mod discovery;
@@ -31,7 +32,9 @@ use jwt_signer::Signer;
 use login::domain::passkey::relying_party::RelyingParty;
 use login::domain::provider::issuer::Issuer;
 use login::port::driving::passkey::ceremonies::Ceremonies;
+use login::port::driving::passkey::own_passkeys::OwnPasskeys;
 use login::port::driving::people::accounts::People;
+use login::port::driving::provider::authorization_flow::AuthorizationFlow;
 use login::port::driving::provider::device_flow::DeviceFlow;
 use login::port::driving::provider::introspection::Introspection;
 use login::port::driving::provider::tokens::Tokens;
@@ -46,14 +49,23 @@ pub const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
 /// Where the public keys are, as the core publishes its own (ADR 0068).
 pub const JWKS_PATH: &str = "/.well-known/jwks.json";
 
+/// The authorization endpoint (RFC 6749, section 3.1), a page.
+pub const AUTHORIZATION_PATH: &str = "/authorize";
+
 /// The token endpoint (RFC 6749, section 3.2).
 pub const TOKEN_PATH: &str = "/oauth/token";
 
 /// The device authorization endpoint (RFC 8628, section 3.1).
 pub const DEVICE_AUTHORIZATION_PATH: &str = "/oauth/device_authorization";
 
+/// The revocation endpoint (RFC 7009, section 2).
+pub const REVOCATION_PATH: &str = "/oauth/revoke";
+
 /// The introspection endpoint (RFC 7662, section 2).
 pub const INTROSPECTION_PATH: &str = "/oauth/introspect";
+
+/// Where the link of an invitation goes, followed by its token.
+pub const INVITATION_PATH: &str = "/invitation";
 
 /// Where a person types a user code, the device authorization's `verification_uri`.
 pub const DEVICE_VERIFICATION_PATH: &str = "/device";
@@ -68,9 +80,11 @@ pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub struct LoginRoutes {
     /// The issuer identifier, under which every endpoint is.
     pub issuer: Issuer,
+    /// The authorization code flow, behind its page.
+    pub authorization: Arc<dyn AuthorizationFlow>,
     /// The device flow.
     pub device: Arc<dyn DeviceFlow>,
-    /// The token endpoint's use case.
+    /// The token and revocation endpoints' use case.
     pub tokens: Arc<dyn Tokens>,
     /// Introspection.
     pub introspection: Arc<dyn Introspection>,
@@ -78,6 +92,8 @@ pub struct LoginRoutes {
     pub people: Arc<dyn People>,
     /// The passkey ceremonies, behind the pages.
     pub passkeys: Arc<dyn Ceremonies>,
+    /// A person's own passkeys, behind the account page.
+    pub own_passkeys: Arc<dyn OwnPasskeys>,
     /// The relying party of the passkeys, whose origin alone may post to the pages.
     pub relying_party: RelyingParty,
     /// The proxies whose `X-Forwarded-For` names where a request came from.
@@ -103,22 +119,29 @@ pub fn router(routes: LoginRoutes) -> Router {
         .route(JWKS_PATH, get(discovery::keys))
         .route(TOKEN_PATH, post(token::exchange))
         .route(DEVICE_AUTHORIZATION_PATH, post(device::start))
+        .route(REVOCATION_PATH, post(token::revoke))
         .route(INTROSPECTION_PATH, post(introspection::introspect))
         .layer(DefaultBodyLimit::max(BODY_LIMIT));
     let pages = Router::new()
         .route("/", get(account::home))
+        .route(
+            AUTHORIZATION_PATH,
+            get(authorization::show).post(authorization::decide),
+        )
         .route(sign_in::SIGN_IN_PATH, get(sign_in::show))
         .route("/sign-in/recovery", post(sign_in::recover))
         .route("/sign-in/passkey/options", post(sign_in::begin_passkey))
         .route("/sign-in/passkey", post(sign_in::finish_passkey))
         .route("/sign-out", post(sign_in::sign_out))
         .route(
-            invitation::INVITATION_PATH,
+            INVITATION_PATH,
             get(invitation::show).post(invitation::accept),
         )
         .route(sign_in::ACCOUNT_PATH, get(account::show))
         .route("/account/passkeys/options", post(account::begin_passkey))
         .route("/account/passkeys", post(account::finish_passkey))
+        .route("/account/passkeys/rename", post(account::rename_passkey))
+        .route("/account/passkeys/delete", post(account::delete_passkey))
         .route(
             "/account/recovery-codes",
             post(account::replace_recovery_codes),

@@ -270,6 +270,8 @@ async fn prints_json_for_land_read_log_and_create() {
     );
 
     let log: Value = serde_json::from_str(&ada.ok(&["log", "tool.sh", "--json"]).await).unwrap();
+    // The landing's time is the server's clock.
+    assert!(log[0]["timestamp"].as_i64().is_some_and(|time| time > 0));
     assert_eq!(
         log,
         json!([{
@@ -279,6 +281,8 @@ async fn prints_json_for_land_read_log_and_create() {
             "chunked": false,
             "content": address("#!/bin/sh\n"),
             "previous": [],
+            "author": "https://id.test ada",
+            "timestamp": log[0]["timestamp"],
             "message": "tool",
         }])
     );
@@ -353,6 +357,39 @@ async fn prints_a_repositorys_identity_to_a_reader_and_hides_it_from_others() {
 }
 
 #[tokio::test]
+async fn lists_every_repository_a_reader_may_read_across_pages() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    let bob = server.user("bob");
+    let org = unique("org");
+    ada.ok(&["org", "create", &org]).await;
+    ada.ok(&["repo", "create", &format!("{org}/app")]).await;
+    let more: Vec<String> = (0..120).map(|index| format!("r{index:03}")).collect();
+    server.create_repositories(&org, &more).await;
+
+    let listed = ada.ok(&["repo", "list", &org]).await;
+    let json: Value =
+        serde_json::from_str(&ada.ok(&["repo", "list", &org, "--json"]).await).unwrap();
+    let hidden = bob.ok(&["repo", "list", &org]).await;
+
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.len(), 121, "{listed}");
+    let first: Vec<&str> = lines.first().unwrap().split(' ').collect();
+    assert_eq!(first.first().copied(), Some(format!("{org}/app").as_str()));
+    assert_eq!(first.get(2..), Some(["private", "-"].as_slice()));
+    assert!(lines.last().unwrap().starts_with(&format!("{org}/r119 ")));
+    let names: Vec<&str> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|repository| repository["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 121);
+    assert_eq!(names.get(1), Some(&"r000"));
+    assert_eq!(hidden, "");
+}
+
+#[tokio::test]
 async fn deletes_and_undeletes_a_repository_and_an_organisation() {
     let server = serve().await;
     let ada = server.user("ada");
@@ -403,4 +440,30 @@ async fn asks_for_a_selected_repository_before_acting_on_one() {
     let run = ada.ch(&["put", "a.txt", &file(b"x\n")]).await;
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("ch use"));
+}
+
+#[tokio::test]
+async fn says_what_of_a_landing_changes_nothing_and_exits_4() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    repository(&ada).await;
+    put(&ada, "default", "a.txt", "one\n").await;
+    ada.ok(&["land", "-m", "add"]).await;
+
+    // A file put and deleted again, which `main` never had.
+    put(&ada, "never", "b.txt", "new\n").await;
+    ada.ok(&["put", "--delete", "b.txt", "--draft", "never"])
+        .await;
+    let never = ada.ch(&["land", "-m", "never", "--draft", "never"]).await;
+    assert_eq!(never.code, Some(4), "{}", never.stderr);
+    assert_eq!(never.stderr, "ch: the draft changes nothing\n");
+
+    // Two drafts of one change: the later finds it on `main`.
+    put(&ada, "first", "a.txt", "two\n").await;
+    put(&ada, "late", "a.txt", "two\n").await;
+    ada.ok(&["land", "-m", "first", "--draft", "first"]).await;
+    let late = ada.ch(&["land", "-m", "late", "--draft", "late"]).await;
+    assert_eq!(late.code, Some(4), "{}", late.stderr);
+    assert_eq!(late.stderr, "ch: main already has these changes\n");
+    assert!(late.stdout.is_empty());
 }

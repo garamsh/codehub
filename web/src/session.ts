@@ -11,6 +11,9 @@ export interface Session {
 	expiresAt: number;
 	/** The garam link of the top bar, where the role is given one. */
 	garamUrl: string | null;
+	/** Where permissions are managed for an installation an outside decides, where the role
+	 * is given it. */
+	permissionsUrl?: string | null;
 }
 
 /** The request function the app calls the role with: `fetch`, or a substitute in the tests. */
@@ -59,15 +62,20 @@ export async function readSession(fetch: Fetch): Promise<Session | null> {
 	return parseSession(await answer.json());
 }
 
+/** `value` where it is an address of the web, else null: it becomes a link. */
+function webAddress(value: unknown): string | null {
+	return typeof value === "string" && /^https?:\/\//i.test(value)
+		? value
+		: null;
+}
+
 /** `body` as a session, or an error naming what is missing. */
 function parseSession(body: unknown): Session {
 	if (typeof body !== "object" || body === null) {
 		throw new Error("GET /auth/session answered no object");
 	}
-	const { name, ends_at, expires_at, garam_url } = body as Record<
-		string,
-		unknown
-	>;
+	const { name, ends_at, expires_at, garam_url, permissions_url } =
+		body as Record<string, unknown>;
 	if (
 		typeof name !== "string" ||
 		typeof ends_at !== "number" ||
@@ -78,7 +86,13 @@ function parseSession(body: unknown): Session {
 			"GET /auth/session answered no name, ends_at, expires_at or garam_url",
 		);
 	}
-	return { name, endsAt: ends_at, expiresAt: expires_at, garamUrl: garam_url };
+	return {
+		name,
+		endsAt: ends_at,
+		expiresAt: expires_at,
+		garamUrl: garam_url,
+		permissionsUrl: webAddress(permissions_url),
+	};
 }
 
 /** Refreshes the session under the lock: true where a session is held afterwards, false where
@@ -106,16 +120,25 @@ export function logout(locks: Locks, fetch: Fetch): Promise<void> {
 	});
 }
 
-/** Sends a request to `/web/api/<path>`; on a 401 it refreshes and, where a session is held
- * afterwards, sends it once more. A 401 it answers means the person is signed out. `init`'s
- * body is sent twice, so it is not a stream. */
-export async function callApi(
+/** Sends a request to `/web/api/<path>`, as `callRole` does. */
+export function callApi(
 	path: string,
 	init: RequestInit,
 	locks: Locks,
 	fetch: Fetch,
 ): Promise<Response> {
-	const url = `/web/api/${path}`;
+	return callRole(`/web/api/${path}`, init, locks, fetch);
+}
+
+/** Sends a request to the web role at `url`; on a 401 it refreshes and, where a session is held
+ * afterwards, sends it once more. A 401 it answers means the person is signed out. `init`'s
+ * body is sent twice, so it is not a stream. */
+export async function callRole(
+	url: string,
+	init: RequestInit,
+	locks: Locks,
+	fetch: Fetch,
+): Promise<Response> {
 	const first = await fetch(url, init);
 	if (first.status !== 401 || !(await refresh(locks, fetch))) {
 		return first;

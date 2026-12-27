@@ -155,6 +155,8 @@ mod tests {
             status,
             detail: "refused".to_owned(),
             paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            answer: None,
+            attempt: None,
         }
     }
 

@@ -18,6 +18,7 @@ use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use app::port::driven::store::object_store::ObjectStore;
 use app::use_case::organisation::ownership::{Claimed, NotOwned, Ownership};
 use metrics_exporter_prometheus::PrometheusBuilder;
+use test_support::contract::someone;
 
 /// One installation's directory over `objects`.
 #[cfg(test)]
@@ -32,7 +33,10 @@ fn installation(directory: &MemoryRepositoryDirectory, objects: &MemoryObjectSto
 async fn create(directory: &MemoryRepositoryDirectory, organisation: &str) -> RepositoryId {
     let organisation: OrganisationName = organisation.parse().unwrap();
     let name: RepositoryName = "app".parse().unwrap();
-    directory.create_organisation(&organisation).await.unwrap();
+    directory
+        .create_organisation(&organisation, &someone())
+        .await
+        .unwrap();
     directory
         .create_repository(&organisation, &name)
         .await

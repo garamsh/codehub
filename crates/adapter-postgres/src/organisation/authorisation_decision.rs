@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 use app::domain::organisation::name::OrganisationName;
 use app::domain::organisation::principal::{Caller, Principal};
@@ -177,63 +176,79 @@ fn verdict(held: &Held, action: Action, resource: &Resource) -> Decision {
     }
 }
 
+/// A row of what a principal holds: the pair it is of, by its place in the question, whether the
+/// repository is public, the role, and one grant.
+type HeldRow = (i64, bool, Option<String>, Option<Vec<u8>>, Option<String>);
+
 impl PostgresAuthorisationDecision {
-    /// Whether `repository` is public, and the role `subject`, by its id, holds in
-    /// `organisation` with its grants and its teams' in `repository`.
+    /// For each of `scopes`, an organisation and the stored identifier of a repository in it,
+    /// whether the repository is public and the role `subject`, by its id, holds in the
+    /// organisation with its grants and its teams' in the repository; in the order of `scopes`,
+    /// read in one query however many there are.
     async fn held(
         &self,
         subject: &Principal,
-        organisation: &OrganisationName,
-        repository: Option<i64>,
-    ) -> Result<Held, AuthorisationError> {
+        scopes: &[(&OrganisationName, Option<i64>)],
+    ) -> Result<Vec<Held>, AuthorisationError> {
+        let organisations: Vec<&str> = scopes.iter().map(|(name, _)| name.as_str()).collect();
+        let repositories: Vec<Option<i64>> =
+            scopes.iter().map(|(_, repository)| *repository).collect();
         // One statement reads the publicity, the role and the grants from one snapshot. It yields
-        // one row at least: a principal that is no member has a null role, and a member with no
-        // grants there yields its role alone, with null grant columns.
+        // one row at least for each scope: a principal that is no member has a null role, and a
+        // member with no grants there yields its role alone, with null grant columns.
         let rows = self
             .statements
-            .query_as::<(bool, Option<String>, Option<Vec<u8>>, Option<String>)>(
-                "select exists (select 1 from public_repositories where repository = $3), \
+            .query_as::<HeldRow>(
+                "select k.place, \
+                 exists (select 1 from public_repositories p where p.repository = k.repository), \
                  m.role, g.prefix, g.access \
-             from (select 1) one \
-             left join members m on m.organisation = $1 and m.principal = $2::uuid \
+             from unnest($1::text[], $2::bigint[]) with ordinality \
+                 as k(organisation, repository, place) \
+             left join members m on m.organisation = k.organisation and m.principal = $3::uuid \
              left join lateral ( \
                  select prefix, access from grants \
                  where organisation = m.organisation and principal = m.principal \
-                 and repository = $3 \
+                 and repository = k.repository \
                  union all \
                  select tg.prefix, tg.access from team_grants tg \
                  join team_members tm on tm.organisation = tg.organisation and tm.team = tg.team \
                  where tm.organisation = m.organisation and tm.principal = m.principal \
-                 and tg.repository = $3 \
+                 and tg.repository = k.repository \
              ) g on true",
             )
-            .bind(organisation.as_str())
+            .bind(&organisations)
+            .bind(&repositories)
             .bind(conversion::principal_column(subject.id()))
-            .bind(repository)
             .fetch_all(&self.pool)
             .await
             .map_err(backend)?;
-        let public = rows.first().is_some_and(|(public, ..)| *public);
-        let Some((_, Some(role), ..)) = rows.first() else {
-            return Ok(Held {
-                public,
+        let mut held: Vec<Held> = scopes
+            .iter()
+            .map(|_| Held {
+                public: false,
                 member: None,
-            });
-        };
-        let role = conversion::role(role).map_err(AuthorisationError::Backend)?;
-        let mut grants = Grants::new();
-        for (_, _, prefix, access) in &rows {
+            })
+            .collect();
+        for (place, public, role, prefix, access) in rows {
+            // `with ordinality` counts from one.
+            let of = usize::try_from(place - 1)
+                .ok()
+                .and_then(|index| held.get_mut(index))
+                .ok_or_else(|| backend(format!("a row of no scope asked, at {place}")))?;
+            of.public = public;
+            let Some(role) = role else {
+                continue;
+            };
+            let role = conversion::role(&role).map_err(AuthorisationError::Backend)?;
+            let member = of.member.get_or_insert_with(|| (role, Grants::new()));
             if let (Some(prefix), Some(access)) = (prefix, access) {
-                grants.push((
-                    conversion::prefix(prefix).map_err(AuthorisationError::Backend)?,
-                    conversion::access(access).map_err(AuthorisationError::Backend)?,
+                member.1.push((
+                    conversion::prefix(&prefix).map_err(AuthorisationError::Backend)?,
+                    conversion::access(&access).map_err(AuthorisationError::Backend)?,
                 ));
             }
         }
-        Ok(Held {
-            public,
-            member: Some((role, grants)),
-        })
+        Ok(held)
     }
 }
 
@@ -245,42 +260,55 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
         action: Action,
         resource: &Resource,
     ) -> Result<Decision, AuthorisationError> {
-        if let Some(decision) = unconditional(action, resource) {
-            return Ok(decision);
-        }
-        let (organisation, repository) = scope(resource);
-        let held = self
-            .held(subject.principal(), organisation, repository)
-            .await?;
-        Ok(verdict(&held, action, resource))
+        self.decide_all(subject, action, std::slice::from_ref(resource))
+            .await?
+            .pop()
+            .ok_or_else(|| backend("no decision for a resource"))
     }
 
-    /// Reads what the member holds once for each repository the resources are in, so a batch in
-    /// one repository costs one query however many paths it carries.
+    /// Reads what the member holds in every repository the resources are in with one query, so a
+    /// batch costs one query however many repositories and paths it carries.
     async fn decide_all(
         &self,
         subject: &Caller,
         action: Action,
         resources: &[Resource],
     ) -> Result<Vec<Decision>, AuthorisationError> {
-        let mut read: HashMap<(&str, Option<i64>), Held> = HashMap::new();
-        let mut decisions = Vec::with_capacity(resources.len());
+        let mut places: HashMap<(&str, Option<i64>), usize> = HashMap::new();
+        let mut scopes = Vec::new();
         for resource in resources {
-            if let Some(decision) = unconditional(action, resource) {
-                decisions.push(decision);
-                continue;
+            if unconditional(action, resource).is_none() {
+                let (organisation, repository) = scope(resource);
+                places
+                    .entry((organisation.as_str(), repository))
+                    .or_insert_with(|| {
+                        scopes.push((organisation, repository));
+                        scopes.len() - 1
+                    });
             }
-            let (organisation, repository) = scope(resource);
-            let key = (organisation.as_str(), repository);
-            let held = match read.entry(key) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(
-                    self.held(subject.principal(), organisation, repository)
-                        .await?,
-                ),
-            };
-            decisions.push(verdict(held, action, resource));
         }
-        Ok(decisions)
+        let held = if scopes.is_empty() {
+            Vec::new()
+        } else {
+            self.held(subject.principal(), &scopes).await?
+        };
+        resources
+            .iter()
+            .map(|resource| {
+                if let Some(decision) = unconditional(action, resource) {
+                    return Ok(decision);
+                }
+                let (organisation, repository) = scope(resource);
+                places
+                    .get(&(organisation.as_str(), repository))
+                    .and_then(|place| held.get(*place))
+                    .map(|held| verdict(held, action, resource))
+                    .ok_or_else(|| backend("nothing read for a resource"))
+            })
+            .collect()
+    }
+
+    fn decides_by_grants(&self) -> bool {
+        true
     }
 }

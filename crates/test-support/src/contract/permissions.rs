@@ -49,7 +49,7 @@ fn prefix(path: &str) -> Prefix {
 }
 
 /// The members port over the harness's adapters.
-fn members<H: Deployment>(harness: &H) -> MembersService {
+pub(crate) fn members<H: Deployment>(harness: &H) -> MembersService {
     MembersService::new(
         MembersAdapters {
             directory: harness.directory().clone(),
@@ -62,7 +62,7 @@ fn members<H: Deployment>(harness: &H) -> MembersService {
 }
 
 /// Makes `member` a member of `acme` with no grant, as `admin`.
-async fn add_member<H: Deployment>(harness: &H, admin: &Caller, member: &Caller) {
+pub(crate) async fn add_member<H: Deployment>(harness: &H, admin: &Caller, member: &Caller) {
     members(harness)
         .add_member(admin, &acme(), member.principal().id(), Role::Member)
         .await
@@ -70,9 +70,44 @@ async fn add_member<H: Deployment>(harness: &H, admin: &Caller, member: &Caller)
 }
 
 /// Gives `member` `access` on the whole of `app`, as `admin`.
-async fn grant<H: Deployment>(harness: &H, admin: &Caller, member: &Caller, access: Access) {
+pub(crate) async fn grant<H: Deployment>(
+    harness: &H,
+    admin: &Caller,
+    member: &Caller,
+    access: Access,
+) {
     members(harness)
         .add_grant(
+            admin,
+            &acme(),
+            member.principal().id(),
+            &"app".parse().unwrap(),
+            Prefix::whole(),
+            access,
+        )
+        .await
+        .unwrap();
+}
+
+/// Takes from `member` `access` on the whole of `app`, as `admin`.
+pub(crate) async fn revoke<H: Deployment>(
+    harness: &H,
+    admin: &Caller,
+    member: &Caller,
+    access: Access,
+) {
+    revoke_through(&members(harness), admin, member, access).await;
+}
+
+/// The same through `members`.
+pub(crate) async fn revoke_through(
+    members: &MembersService,
+    admin: &Caller,
+    member: &Caller,
+    access: Access,
+) {
+    members
+        .remove_grant(
             admin,
             &acme(),
             member.principal().id(),
@@ -347,7 +382,10 @@ pub async fn every_principal_reads_a_public_repository_and_writes_none_of_it<H: 
     let not_found = SourceControlError::Access(AccessError::RepositoryNotFound(repo.id));
     // Control: a principal that is no member reads nothing of a private repository.
     assert_eq!(
-        source_control.read_file(&eve, repo.id, &path).await.err(),
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .err(),
         Some(not_found.clone())
     );
 
@@ -356,7 +394,12 @@ pub async fn every_principal_reads_a_public_repository_and_writes_none_of_it<H: 
         .await
         .unwrap();
 
-    assert!(source_control.read_file(&eve, repo.id, &path).await.is_ok());
+    assert!(
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .is_ok()
+    );
     assert_eq!(
         harness
             .repositories()
@@ -384,7 +427,10 @@ pub async fn every_principal_reads_a_public_repository_and_writes_none_of_it<H: 
         .await
         .unwrap();
     assert_eq!(
-        source_control.read_file(&eve, repo.id, &path).await.err(),
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .err(),
         Some(not_found)
     );
 }
@@ -670,6 +716,8 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
         holds: assembly.holds.clone(),
         log: assembly.log.clone(),
         derived: assembly.derived.clone(),
+        commits: assembly.commits.clone(),
+        landings: assembly.landings.clone(),
         drafts: assembly.drafts.clone(),
         cache_refs: assembly.cache_refs.clone(),
         queue: assembly.queue.clone(),

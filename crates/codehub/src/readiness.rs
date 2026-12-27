@@ -92,8 +92,10 @@ impl Readiness for Probe {
 mod tests {
     use super::*;
     use app::domain::organisation::deletion::Deletion;
+    use app::domain::organisation::description::Description;
     use app::domain::organisation::name::{OrganisationName, RepositoryName};
-    use app::port::driven::organisation::repository_directory::DirectoryError;
+    use app::domain::organisation::principal::ChangedBy;
+    use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryEntry};
     use app::port::driven::store::object_store::{Grant, Holder, ObjectStoreError, Written};
 
     /// How a stand-in answers.
@@ -116,14 +118,28 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RepositoryDirectory for Directory {
-        async fn create_organisation(&self, _: &OrganisationName) -> Result<(), DirectoryError> {
+        async fn create_organisation(
+            &self,
+            _: &OrganisationName,
+            _: &ChangedBy,
+        ) -> Result<(), DirectoryError> {
             Ok(())
         }
 
-        async fn create_repository(
+        async fn create_described_repository(
             &self,
             _: &OrganisationName,
             _: &RepositoryName,
+            _: &Description,
+        ) -> Result<RepositoryId, DirectoryError> {
+            Ok(RepositoryId::new(1))
+        }
+
+        async fn describe_repository(
+            &self,
+            _: &OrganisationName,
+            _: &RepositoryName,
+            _: &Description,
         ) -> Result<RepositoryId, DirectoryError> {
             Ok(RepositoryId::new(1))
         }
@@ -159,6 +175,42 @@ mod tests {
             Ok(Vec::new())
         }
 
+        async fn repository_entry(
+            &self,
+            _: &OrganisationName,
+            name: &RepositoryName,
+        ) -> Result<RepositoryEntry, DirectoryError> {
+            Ok(RepositoryEntry {
+                name: name.clone(),
+                id: RepositoryId::new(1),
+                description: Description::default(),
+            })
+        }
+
+        async fn repository_entries(
+            &self,
+            _: &OrganisationName,
+            _: Option<&RepositoryName>,
+            _: usize,
+        ) -> Result<Vec<RepositoryEntry>, DirectoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn organisations(
+            &self,
+            _: Option<&OrganisationName>,
+            _: usize,
+        ) -> Result<Vec<OrganisationName>, DirectoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn live_organisations(
+            &self,
+            _: &[OrganisationName],
+        ) -> Result<Vec<OrganisationName>, DirectoryError> {
+            Ok(Vec::new())
+        }
+
         async fn names_of(
             &self,
             _: RepositoryId,
@@ -190,6 +242,7 @@ mod tests {
             &self,
             _: &OrganisationName,
             _: &RepositoryName,
+            _: &ChangedBy,
         ) -> Result<RepositoryId, DirectoryError> {
             Ok(RepositoryId::new(1))
         }
@@ -205,6 +258,7 @@ mod tests {
         async fn undelete_organisation(
             &self,
             _: &OrganisationName,
+            _: &ChangedBy,
         ) -> Result<Vec<RepositoryId>, DirectoryError> {
             Ok(Vec::new())
         }

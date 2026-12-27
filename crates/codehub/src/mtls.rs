@@ -3,6 +3,7 @@
 //! request, and the SVID read again from its files while the process runs.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,13 +13,13 @@ use axum::extract::{ConnectInfo, Request};
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::serve::{IncomingStream, Listener};
+use clap::Args;
 use spiffe_tls::{Svid, SvidFiles};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use crate::settings::RunnerMtlsOptions;
 use crate::{Background, Error};
 
 /// How long a connection has to finish its TLS handshake before it is dropped.
@@ -216,6 +217,61 @@ impl Listener for MtlsListener {
     }
 }
 
+/// The runner API over SPIFFE mTLS (ADR 0093, issue #436): a listener of its own that answers only
+/// `/v1/runner/`, to runners presenting an X.509-SVID of one trust domain, and the files the
+/// deployment writes this process's own SVID to. Off unless its listener is given.
+#[derive(Args, Debug, Default)]
+pub struct RunnerMtlsOptions {
+    /// The address of the runner API's mTLS listener, which answers only `/v1/runner/`, to a
+    /// runner presenting an X.509-SVID of `--spiffe-trust-domain`; none where absent.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_LISTEN",
+        requires_all = ["spiffe_trust_domain", "spiffe_certificate", "spiffe_key", "spiffe_bundle"]
+    )]
+    pub runner_mtls_listen: Option<SocketAddr>,
+    /// Refuses a runner's bearer token on the HTTP listener, so that a runner calls over the mTLS
+    /// listener alone. The job API's routes still take a job token there.
+    #[arg(
+        long,
+        env = "CODEHUB_RUNNER_MTLS_ONLY",
+        requires = "runner_mtls_listen"
+    )]
+    pub runner_mtls_only: bool,
+    /// The SPIFFE trust domain whose runners the mTLS listener takes, as `example.org`.
+    #[arg(long, env = "CODEHUB_SPIFFE_TRUST_DOMAIN", value_parser = trust_domain)]
+    pub spiffe_trust_domain: Option<String>,
+    #[command(flatten)]
+    /// The SVID the listener presents.
+    pub spiffe: SpiffeOptions,
+}
+
+/// This process's X.509-SVID (ADR 0093), which it presents to the peers it calls or serves over
+/// SPIFFE mTLS: the runner API's mTLS listener, and the purge's calls to zot.
+#[derive(Args, Clone, Debug, Default)]
+pub struct SpiffeOptions {
+    /// The file holding this process's X.509-SVID and any intermediates, PEM, leaf first; read
+    /// again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_CERTIFICATE")]
+    pub spiffe_certificate: Option<PathBuf>,
+    /// The file holding the X.509-SVID's private key, PEM; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_KEY")]
+    pub spiffe_key: Option<PathBuf>,
+    /// The file holding the trust domain's bundle, its CA certificates, PEM, which the SVIDs of
+    /// the peers chain to; read again when it changes.
+    #[arg(long, env = "CODEHUB_SPIFFE_BUNDLE")]
+    pub spiffe_bundle: Option<PathBuf>,
+}
+
+/// Parses a SPIFFE trust domain: lowercase letters, digits, `.`, `-` and `_` (SPIFFE-ID §2.1).
+fn trust_domain(text: &str) -> Result<String, String> {
+    if spiffe_tls::trust_domain(&format!("spiffe://{text}")) == Some(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("a trust domain holds only lowercase letters, digits, '.', '-' and '_'".to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -226,7 +282,6 @@ mod tests {
     use test_support::tls::Authority;
 
     use super::*;
-    use crate::settings::SpiffeOptions;
 
     const SERVER: &str = "spiffe://example.org/codehub/runner-api";
 

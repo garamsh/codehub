@@ -7,6 +7,7 @@ pub mod digest;
 pub mod edits;
 pub mod field;
 pub mod in_force;
+pub mod landing;
 pub mod lock;
 pub mod record;
 pub mod who;

@@ -13,8 +13,9 @@ use serde_json::json;
 use tokio::task::JoinSet;
 
 use crate::Failure;
-use crate::api::{Api, Session};
+use crate::api::{Api, Session, Token};
 use crate::cpu::{PostgresCpu, Sampler};
+use crate::logs::{Sink, Tally};
 use crate::proxy::{Proxy, Relay};
 use crate::services::{self, Bucket, Database, Replica};
 use crate::stats::{
@@ -115,6 +116,15 @@ pub struct Plan {
     pub files: u64,
 }
 
+/// The server the scenarios start.
+#[derive(Clone, Copy)]
+pub struct Server<'a> {
+    /// The built `codehub`.
+    pub binary: &'a Path,
+    /// Where the replicas' logs and metrics go; none are kept without it.
+    pub logs: Option<&'a Path>,
+}
+
 /// One measurement of `landing-rate`.
 #[derive(Clone, Copy)]
 pub struct Pace {
@@ -173,11 +183,10 @@ struct Context {
 
 impl Context {
     fn session(&self, agent: usize) -> Session<'_> {
-        let token = pick(
-            &self.tokens.read().unwrap_or_else(PoisonError::into_inner),
-            agent,
-        )
-        .to_owned();
+        let token = Token::Latest {
+            tokens: &self.tokens,
+            of: agent,
+        };
         self.api
             .session(pick(&self.bases, agent), token, ORGANISATION, REPOSITORY)
     }
@@ -224,7 +233,7 @@ pub async fn run(
     scenario: Scenario,
     plan: Plan,
     paces: &[Pace],
-    binary: &Path,
+    server: Server<'_>,
     each: impl FnMut(Report) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let database = Database::create().await?;
@@ -235,7 +244,7 @@ pub async fn run(
             return Err(error);
         }
     };
-    let outcome = measure(scenario, plan, paces, binary, &database, &bucket, each).await;
+    let outcome = measure(scenario, plan, paces, server, &database, &bucket, each).await;
     let bucket_removed = bucket.remove().await;
     let database_removed = database.remove().await;
     outcome?;
@@ -310,7 +319,7 @@ async fn measure(
     scenario: Scenario,
     plan: Plan,
     paces: &[Pace],
-    binary: &Path,
+    server: Server<'_>,
     database: &Database,
     bucket: &Bucket,
     mut each: impl FnMut(Report) -> Result<(), Failure>,
@@ -343,8 +352,16 @@ async fn measure(
     };
     let database_url = database.url(relay.as_ref().map(|relay| relay.address.as_str()))?;
     let mut replicas = Vec::new();
-    for _ in 0..REPLICAS {
-        replicas.push(Replica::start(binary, &database_url, bucket, &settings).await?);
+    let tally = Tally::default();
+    for number in 0..REPLICAS {
+        let sink = match server.logs {
+            Some(folder) => {
+                let name = format!("{}-replica-{number}.log", scenario.name());
+                Some(Sink::create(&folder.join(name), tally.clone())?)
+            }
+            None => None,
+        };
+        replicas.push(Replica::start(server.binary, &database_url, bucket, &settings, sink).await?);
     }
     let bases: Vec<String> = replicas
         .iter()
@@ -365,6 +382,10 @@ async fn measure(
 
     if let Some(relay) = &relay {
         seed_repository(&context).await?;
+        if server.logs.is_some() {
+            eprint!("loadtest: the seed\n{}", tally.take().lines());
+        }
+        save_metrics(server.logs, &context, "seeded").await?;
         let mut first = 0;
         for (round, pace) in (0..).zip(paces) {
             relay.set_delay(pace.database_delay);
@@ -389,6 +410,8 @@ async fn measure(
                     landed,
                 ),
             });
+            report.server_log = server.logs.map(|_| tally.take());
+            save_metrics(server.logs, &context, &format!("measurement-{round}")).await?;
             each(report)?;
         }
     } else {
@@ -416,10 +439,31 @@ async fn measure(
                 introspection.count() - introspection_before,
             ));
         }
+        report.server_log = server.logs.map(|_| tally.take());
+        save_metrics(server.logs, &context, "end").await?;
         each(report)?;
     }
     for replica in replicas {
         replica.stop().await;
+    }
+    Ok(())
+}
+
+/// Writes what each replica's `/metrics` answers now to `<scenario>-<when>-replica-<n>.metrics`
+/// in `folder`, where one is given: the figures count from the replica's start.
+async fn save_metrics(folder: Option<&Path>, context: &Context, when: &str) -> Result<(), Failure> {
+    let Some(folder) = folder else {
+        return Ok(());
+    };
+    let http = crate::api::client();
+    for (number, base) in context.bases.iter().enumerate() {
+        let answer = http.get(format!("{base}/metrics")).send().await?;
+        let text = answer.error_for_status()?.text().await?;
+        let name = format!(
+            "{}-{when}-replica-{number}.metrics",
+            context.scenario.name()
+        );
+        std::fs::write(folder.join(name), text)?;
     }
     Ok(())
 }

@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::checks::job::{
-    Heartbeat, Job, JobId, JobResult, JobState, NewJob, StopReason, release_wait,
+    Heartbeat, Job, JobId, JobResult, JobState, JobTimes, NewJob, StopReason, release_wait,
 };
 use app::domain::checks::job_token::JobTokenHash;
 use app::domain::checks::pool::{InstanceName, InstanceRecord, RunnerStatement};
@@ -26,6 +27,8 @@ use crate::runner_registry::{MemoryRunnerRegistry, Registrations};
 pub(crate) struct Jobs {
     issued: u64,
     pub(crate) held: BTreeMap<JobId, Job>,
+    /// The jobs the ledger has been told of.
+    pub(crate) stated: BTreeSet<JobId>,
     instances: BTreeMap<(RegistrationId, InstanceName), i64>,
     assigned: BTreeMap<JobId, InstanceName>,
     runs: BTreeMap<RunId, Run>,
@@ -102,6 +105,10 @@ impl Jobs {
             exit_code: None,
             output,
             revert: None,
+            times: JobTimes {
+                ended_at: state.is_finished().then(wall_clock),
+                ..JobTimes::default()
+            },
         };
         self.held.insert(job.id, job.clone());
         job
@@ -128,6 +135,7 @@ impl Cancellation {
         for job in held.held.values_mut() {
             if repositories.contains(&job.repository) && !job.state.is_finished() {
                 job.state = JobState::Cancelled;
+                job.times.ended_at = Some(wall_clock());
             }
         }
         for run in held.runs.values_mut() {
@@ -178,6 +186,13 @@ fn assign(assigned: &mut BTreeMap<JobId, InstanceName>, job: JobId, runner: &Run
     };
 }
 
+/// Now in seconds since 1970, which the times of a job are read from.
+pub(crate) fn wall_clock() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| seconds(since.as_secs()))
+}
+
 fn seconds(timeout: u64) -> i64 {
     i64::try_from(timeout).unwrap_or(i64::MAX)
 }
@@ -222,6 +237,7 @@ impl JobQueue for MemoryJobQueue {
                 deadline: now.saturating_add(seconds(job.check.timeout.seconds())),
             };
             job.runner = Some(registration.id);
+            job.times.started_at = Some(wall_clock());
             tokens.insert(job.id.value(), token);
             *attempts.entry(job.id).or_default() += 1;
             assign(assigned, job.id, runner);
@@ -303,6 +319,7 @@ impl JobQueue for MemoryJobQueue {
         found.output_tree = Some(output_tree);
         found.exit_code = result.exit_code;
         found.output = result.output;
+        found.times.ended_at = Some(wall_clock());
         let ended = found.clone();
         held.ended_by(job.value(), reporter);
         Ok(ended)
@@ -323,6 +340,7 @@ impl JobQueue for MemoryJobQueue {
             return Err(JobQueueError::Finished(job));
         }
         found.state = JobState::Cancelled;
+        found.times.ended_at = Some(wall_clock());
         Ok(found.clone())
     }
 
@@ -661,6 +679,8 @@ impl JobQueue for MemoryJobQueue {
         {
             found.state = JobState::Queued;
             found.runner = None;
+            found.times.queued_at = Some(wall_clock());
+            found.times.started_at = None;
             let (releases, claimable) = held.released.entry(job).or_default();
             *releases = releases.saturating_add(1);
             *claimable = now.saturating_add(release_wait(*releases));
@@ -745,10 +765,13 @@ impl JobQueue for MemoryJobQueue {
             };
             if deadline <= now {
                 job.state = JobState::TimedOut;
+                job.times.ended_at = Some(wall_clock());
                 timed_out.push(job.clone());
             } else if lease_expires_at <= now {
                 job.state = JobState::Queued;
                 job.runner = None;
+                job.times.queued_at = Some(wall_clock());
+                job.times.started_at = None;
             }
         }
         Ok(timed_out)

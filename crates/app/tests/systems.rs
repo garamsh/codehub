@@ -16,7 +16,8 @@ use std::fs;
 use std::path::Path;
 
 /// The systems that have a module in each ring of `app`. The ledger's own code is the `ledger`
-/// crate; the module of that name holds what `app` still does for it until #508 moves it there.
+/// crate; the module of that name holds what `app` still does for it until commits and
+/// folders are Git objects (#497).
 const SYSTEMS: [&str; 7] = [
     "checks",
     "index",
@@ -96,8 +97,8 @@ const SPANNING: [(&str, &[&str]); 8] = [
 ];
 
 /// The crossings that exist now: the file, the system it names, and the slice that removes the
-/// crossing. #497 moves folders and their reading into the store as Git objects, #508 moves the
-/// landing into the `ledger` crate, #471 seals a proposal there, #509 has checks follow `main` by
+/// crossing. #497 moves folders and their reading into the store as Git objects, and what a landing
+/// computes from them with it, #471 seals a proposal there, #509 has checks follow `main` by
 /// position, #513 writes history and blame after the landing, and #615 removes the rest.
 const CROSSINGS: [(&str, &str, &str); 50] = [
     ("domain/store/derivation.rs", "index", "#497"),
@@ -116,17 +117,16 @@ const CROSSINGS: [(&str, &str, &str); 50] = [
     ),
     ("port/driving/workspaces/source_control.rs", "index", "#615"),
     ("use_case/checks/cache_refs.rs", "index", "#509"),
+    ("use_case/checks/check_follower.rs", "ledger", "#497"),
     ("use_case/checks/first_parent.rs", "index", "#509"),
     ("use_case/checks/jobs.rs", "index", "#497"),
     ("use_case/checks/jobs.rs", "store", "#615"),
     ("use_case/checks/last_green.rs", "index", "#509"),
     ("use_case/checks/mod.rs", "index", "#497"),
-    ("use_case/checks/owed_checks_relay.rs", "ledger", "#509"),
     ("use_case/checks/plan.rs", "index", "#497"),
-    ("use_case/checks/plan.rs", "ledger", "#508"),
+    ("use_case/checks/plan.rs", "ledger", "#497"),
     ("use_case/checks/post_land_checks.rs", "index", "#509"),
     ("use_case/checks/post_land_checks.rs", "ledger", "#509"),
-    ("use_case/checks/post_land_checks.rs", "workspaces", "#509"),
     ("use_case/checks/run_jobs.rs", "index", "#497"),
     ("use_case/checks/run_jobs.rs", "store", "#615"),
     ("use_case/checks/runs.rs", "index", "#497"),
@@ -136,12 +136,13 @@ const CROSSINGS: [(&str, &str, &str); 50] = [
     ("use_case/index/history.rs", "workspaces", "#513"),
     ("use_case/index/read_file.rs", "store", "#615"),
     ("use_case/index/read_file.rs", "workspaces", "#615"),
-    ("use_case/ledger/land.rs", "index", "#508"),
-    ("use_case/ledger/land.rs", "workspaces", "#508"),
+    ("use_case/ledger/land.rs", "index", "#497"),
+    ("use_case/ledger/land.rs", "workspaces", "#497"),
+    ("use_case/ledger/overlap.rs", "index", "#497"),
     ("use_case/ledger/proposal_refs.rs", "index", "#471"),
     ("use_case/ledger/proposal_refs.rs", "workspaces", "#471"),
-    ("use_case/ledger/release_refs.rs", "index", "#508"),
-    ("use_case/ledger/release_refs.rs", "workspaces", "#508"),
+    ("use_case/ledger/release_refs.rs", "index", "#497"),
+    ("use_case/ledger/release_refs.rs", "workspaces", "#615"),
     ("use_case/organisation/import_bundle.rs", "index", "#497"),
     (
         "use_case/organisation/import_bundle.rs",
@@ -154,7 +155,7 @@ const CROSSINGS: [(&str, &str, &str); 50] = [
     ("use_case/workspaces/expiry.rs", "checks", "#615"),
     ("use_case/workspaces/source_control.rs", "checks", "#615"),
     ("use_case/workspaces/source_control.rs", "index", "#615"),
-    ("use_case/workspaces/source_control.rs", "ledger", "#508"),
+    ("use_case/workspaces/source_control.rs", "ledger", "#615"),
     ("use_case/workspaces/source_control.rs", "store", "#615"),
     ("use_case/workspaces/workspace.rs", "index", "#497"),
     ("use_case/workspaces/workspace.rs", "store", "#615"),

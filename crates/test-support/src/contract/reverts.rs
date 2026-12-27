@@ -1,10 +1,11 @@
 //! A changeset whose blocking check failed or timed out is reverted by a new changeset on `main`.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::contract::landings::Refusing;
 use crate::contract::runner_deployment::{
-    LEASE, RunnerDeployment, Spec, check, land, land_checks, organisation, runner, text,
+    LEASE, RunnerDeployment, Spec, check, land, land_checks, land_checks_in, organisation, runner,
+    text,
 };
 use crate::contract::{Repo, draft};
 use app::domain::checks::job::{
@@ -15,15 +16,13 @@ use app::domain::checks::pool::RunnerStatement;
 use app::domain::checks::revert::Revert;
 use app::domain::checks::runner::RegistrationId;
 use app::domain::ledger::changeset::Changeset;
-use app::domain::ledger::proposal::ProposalName;
 use app::domain::organisation::principal::Caller;
-use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
-use app::domain::store::path::Path;
+use app::domain::store::path::{Path, Prefix};
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
-use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
 use app::port::driving::checks::Checks;
 use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::revert::RevertError;
@@ -31,100 +30,17 @@ use app::port::driving::workspaces::source_control::LandError;
 use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use app::use_case::ledger::landing_attempts::LandingAttempts;
+use ledger::domain::body::{Permissions, Used};
+use ledger::domain::field::{Count, Text};
+use ledger::domain::landing::MAIN;
+use ledger::domain::record::RefPosition;
+use ledger::domain::who::{CODEHUB, Who};
+use ledger::port::driven::ledger::{BodyState, LedgerError};
 
-/// What the log that fails every move of `main` says.
-const BACKEND_DOWN: &str = "log down";
+/// What the ledger that fails every move of `main` says.
+const BACKEND_DOWN: &str = "ledger down";
 
-/// A log that fails every move of `main` as its backend failing, and otherwise is the one it wraps.
-struct FailsMainSwap(Arc<dyn ChangesetLog>);
-
-#[async_trait::async_trait]
-impl ChangesetLog for FailsMainSwap {
-    async fn append(
-        &self,
-        repository: RepositoryId,
-        changeset: Changeset,
-    ) -> Result<Address, ChangesetLogError> {
-        self.0.append(repository, changeset).await
-    }
-
-    async fn get(
-        &self,
-        repository: RepositoryId,
-        id: Address,
-    ) -> Result<Changeset, ChangesetLogError> {
-        self.0.get(repository, id).await
-    }
-
-    async fn first_parent_chain(
-        &self,
-        repository: RepositoryId,
-        head: Option<Address>,
-        base: Option<Address>,
-        limit: usize,
-    ) -> Result<Option<Vec<Changeset>>, ChangesetLogError> {
-        self.0
-            .first_parent_chain(repository, head, base, limit)
-            .await
-    }
-
-    async fn read_ref(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-    ) -> Result<Option<Address>, ChangesetLogError> {
-        self.0.read_ref(repository, name).await
-    }
-
-    async fn compare_and_swap(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Option<Address>,
-        new: Address,
-    ) -> Result<(), ChangesetLogError> {
-        if name == Ref::Main {
-            return Err(ChangesetLogError::Backend(BACKEND_DOWN.to_owned()));
-        }
-        self.0
-            .compare_and_swap(repository, name, expected, new)
-            .await
-    }
-
-    async fn delete_ref(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Address,
-    ) -> Result<(), ChangesetLogError> {
-        self.0.delete_ref(repository, name, expected).await
-    }
-
-    async fn folder_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
-        self.0.folder_refs(repository).await
-    }
-
-    async fn proposal_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
-        self.0.proposal_refs(repository).await
-    }
-
-    async fn changesets(
-        &self,
-        repository: RepositoryId,
-        after: Option<Address>,
-        limit: usize,
-    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
-        self.0.changesets(repository, after, limit).await
-    }
-}
-
-/// Claims the next job as `bot` at `now` and reports it as `result` to a jobs service whose log
+/// Claims the next job as `bot` at `now` and reports it as `result` to a jobs service whose ledger
 /// cannot move `main`, returning the job and the answer.
 async fn report_with_main_failing<H: RunnerDeployment>(
     harness: &H,
@@ -133,17 +49,23 @@ async fn report_with_main_failing<H: RunnerDeployment>(
     now: i64,
 ) -> (Job, Result<(), JobsError>) {
     let claimed = harness.jobs().claim(bot, now).await.unwrap().unwrap().job;
-    let log = Arc::new(FailsMainSwap(harness.log().clone()));
+    let failing = Refusing::new(harness.landings(), u32::MAX, |_| {
+        Err(LedgerError::Backend(BACKEND_DOWN.to_owned()))
+    });
     let checks = Arc::new(PostLandChecks::new(
         PostLandChecksAdapters {
             objects: harness.objects().clone(),
             derived: harness.derived().clone(),
-            log: log.clone(),
+            commits: harness.commits().clone(),
+            holds: harness.holds().clone(),
+            landings: failing,
+            log: harness.log().clone(),
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),
             planning: harness.planning().clone(),
             definitions: harness.definitions().clone(),
             owed: harness.owed().clone(),
+            positions: harness.positions().clone(),
         },
         LandingAttempts::default(),
     ));
@@ -157,7 +79,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             incoming: harness.objects().clone(),
             holds: harness.holds().clone(),
             derived: harness.derived().clone(),
-            log: log.clone(),
+            log: harness.log().clone(),
             drafts: harness.drafts().clone(),
             authorisation: harness.authorisation().clone(),
             directory: harness.directory().clone(),
@@ -174,7 +96,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
 
 /// The reason a revert that failed to move `main` is recorded with.
 fn main_failure_reason() -> String {
-    RevertError::Land(LandError::Log(ChangesetLogError::Backend(
+    RevertError::Land(LandError::Ledger(LedgerError::Backend(
         BACKEND_DOWN.to_owned(),
     )))
     .to_string()
@@ -258,6 +180,7 @@ async fn report<H: RunnerDeployment>(
         .report(bot, claimed.id, result, Produced::default(), now)
         .await
         .unwrap();
+    harness.follow().await;
     claimed
 }
 
@@ -335,6 +258,52 @@ pub async fn a_failing_blocking_check_reverts_its_changeset_as_a_new_changeset<
     assert_eq!(job.id, ended.id);
     assert_eq!(job.state, JobState::Failed);
     assert_eq!(job.revert, Some(Revert::Landed(reverted)));
+}
+
+/// The record of a revert codehub makes says which landing it undoes, that it is codehub's, and
+/// that no one's permission was used for it.
+pub async fn a_revert_records_what_it_undoes_and_that_no_one_permitted_it<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    land(&repo, &ada, "base", &[("a", BASE)]).await.unwrap();
+    land_with_checks(&repo, &ada, "bad", &[check("unit")], &[("a", "x\n")]).await;
+    land_plain(&repo, &ada, "after", &[("b", "b\n")]).await;
+
+    report(&harness, &bot, failed(), 7).await;
+
+    let of = Count::new(repo.id.value()).unwrap();
+    let main = Text::from(MAIN);
+    let ledger = harness.ledger();
+    let moves = ledger.moves(of, &main, Count::ZERO).await.unwrap();
+    assert_eq!(moves.len(), 4);
+    let revert = &moves[3].record.given;
+    assert_eq!(revert.header.who, Who::principal(CODEHUB));
+    let undone = RefPosition {
+        reference: main,
+        position: Count::new(2).unwrap(),
+    };
+    assert_eq!(revert.undoes, Some(undone));
+    let used = ledger.body(of, revert.used.unwrap()).await.unwrap();
+    let Some(BodyState::Kept(used)) = used else {
+        panic!("{used:?}");
+    };
+    let nobodys = Used {
+        paths: [
+            Text::from("a"),
+            Text::from(repo.harness.definitions().file().to_string().as_str()),
+        ]
+        .into(),
+        permissions: Permissions::Nobodys,
+    };
+    assert_eq!(used.bytes(), nobodys.bytes());
+    // The control: what a person landed names what permitted it.
+    let landed = ledger.body(of, moves[1].record.given.used.unwrap()).await;
+    let Ok(Some(BodyState::Kept(landed))) = landed else {
+        panic!("{landed:?}");
+    };
+    assert!(landed.bytes().windows(5).any(|bytes| bytes == b"admin"));
 }
 
 /// A blocking check that times out reverts its changeset too, and says so in the message.
@@ -675,6 +644,120 @@ pub async fn a_landing_with_unreadable_definitions_is_reverted<H: RunnerDeployme
     assert_eq!(job.revert, Some(Revert::Landed(reverted)));
 }
 
+/// Teaches the harness a check file that cannot be parsed, and returns its body.
+fn broken_check_file<H: RunnerDeployment>(harness: &H) -> &'static str {
+    let broken = "[[check]\nthis is not a check file\n";
+    harness.teach(
+        broken,
+        Err(CheckFileError::Syntax {
+            line: 1,
+            description: "not a check file".to_owned(),
+        }),
+    );
+    broken
+}
+
+/// The paths of the check files of each of `folders`, the whole repository for the empty one.
+fn check_files<H: RunnerDeployment>(harness: &H, folders: [&str; 2]) -> [String; 2] {
+    let file = harness.definitions().file().to_string();
+    folders.map(|folder| format!("{folder}/{file}"))
+}
+
+/// The one job of `jobs` for the folder `folder`.
+fn of_folder<'a>(jobs: &'a [Job], folder: &str) -> &'a Job {
+    let folder = Prefix::from(folder.parse::<Path>().unwrap());
+    jobs.iter().find(|job| job.check.folder == folder).unwrap()
+}
+
+/// What lands on a check file that cannot be read, before the checks have followed `main` to it,
+/// broke nothing and is not reverted.
+pub async fn only_the_landing_that_broke_a_check_file_is_reverted<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("a", BASE)]).await.unwrap();
+    let file = harness.definitions().file().to_string();
+    let broken = broken_check_file(&harness);
+    let bad = land_plain(&repo, &ada, "broken", &[(&file, broken)]).await;
+    let one = land_plain(&repo, &ada, "one", &[("b", "b\n")]).await;
+    let two = land_plain(&repo, &ada, "two", &[("c", "c\n")]).await;
+
+    harness.follow().await;
+
+    let reverted = repo.main().await.unwrap();
+    let landed = changeset(&repo, reverted).await;
+    assert_eq!(landed.parents, [two]);
+    assert_eq!(landed.message, format!("Revert {bad}"));
+    assert_eq!(repo.read(&file).await, None);
+    assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
+    assert_eq!(repo.read("c").await.as_deref(), Some("c\n"));
+    let job = job_of(&repo, &ada, bad, "checks-file").await;
+    assert_eq!(job.revert, Some(Revert::Landed(reverted)));
+    for innocent in [one, two] {
+        let job = job_of(&repo, &ada, innocent, "checks-file").await;
+        assert_eq!(job.state, JobState::Failed);
+        assert_eq!(job.revert, None);
+    }
+}
+
+/// Each landing that breaks the check file of a folder is reverted, though another's was broken
+/// already, and what lands on both is not.
+pub async fn each_landing_that_broke_a_folders_check_file_is_reverted<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("a", BASE)]).await.unwrap();
+    let broken = broken_check_file(&harness);
+    let [left, right] = check_files(&harness, ["left", "right"]);
+    let first = land_plain(&repo, &ada, "left", &[(&left, broken)]).await;
+    let second = land_plain(&repo, &ada, "right", &[(&right, broken)]).await;
+    let innocent = land_plain(&repo, &ada, "innocent", &[("b", "b\n")]).await;
+
+    harness.follow().await;
+
+    assert_eq!(repo.read(&left).await, None);
+    assert_eq!(repo.read(&right).await, None);
+    assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
+    let firsts = jobs(&repo, &ada, first).await;
+    assert_eq!(firsts.len(), 1);
+    assert!(matches!(
+        of_folder(&firsts, "left").revert,
+        Some(Revert::Landed(_))
+    ));
+    let seconds = jobs(&repo, &ada, second).await;
+    assert_eq!(of_folder(&seconds, "left").revert, None);
+    assert!(matches!(
+        of_folder(&seconds, "right").revert,
+        Some(Revert::Landed(_))
+    ));
+    let after = jobs(&repo, &ada, innocent).await;
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(|job| job.revert.is_none()));
+}
+
+/// A check that needs a check of a folder whose file cannot be read is not a second fault: one
+/// failed job stands for the file, and none for the folder that needs it.
+pub async fn a_need_into_an_unreadable_folder_is_no_second_fault<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let root: &[Spec] = &[const { check("unit").needing(&["//left:lint"]) }];
+    let left: &[Spec] = &[check("lint")];
+    land_checks_in(&repo, &ada, "base", &[("", root), ("left", left)]).await;
+    let broken = broken_check_file(&harness);
+    let [file, _] = check_files(&harness, ["left", "right"]);
+
+    let bad = land_plain(&repo, &ada, "broken", &[(&file, broken)]).await;
+    harness.follow().await;
+
+    let jobs = jobs(&repo, &ada, bad).await;
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert!(matches!(
+        of_folder(&jobs, "left").revert,
+        Some(Revert::Landed(_))
+    ));
+}
+
 /// A runner that reports it enforced the timeout, with no exit code, ends a blocking job timed out
 /// and the changeset is reverted as for a server-side timeout.
 pub async fn a_runner_reported_timeout_reverts_its_changeset<H: RunnerDeployment>() {
@@ -919,8 +1002,8 @@ pub async fn a_revert_that_fails_after_its_reservation_is_recorded_as_failed<
 
     assert_eq!(
         answer,
-        Err(JobsError::Revert(RevertError::Land(LandError::Log(
-            ChangesetLogError::Backend(BACKEND_DOWN.to_owned())
+        Err(JobsError::Revert(RevertError::Land(LandError::Ledger(
+            LedgerError::Backend(BACKEND_DOWN.to_owned())
         ))))
     );
     assert_eq!(repo.main().await, Some(bad));

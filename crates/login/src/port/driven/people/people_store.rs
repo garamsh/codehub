@@ -20,6 +20,13 @@ pub trait PeopleStore: Send + Sync {
     /// [`PeopleStoreError::Unavailable`] where the store fails.
     async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError>;
 
+    /// Every person kept, in no order that means anything.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleStoreError::Unavailable`] where the store fails.
+    async fn people(&self) -> Result<Vec<Person>, PeopleStoreError>;
+
     /// Keeps `invitation`, and forgets the invitations that expired by `now`; whether it was kept.
     /// An invitation whose inviter is not kept or is suspended is not, so that none outlives a
     /// suspension that ran beside it.
@@ -68,7 +75,8 @@ pub trait PeopleStore: Send + Sync {
     ) -> Result<Option<Subject>, PeopleStoreError>;
 
     /// Keeps `session` for the person named `subject`, and forgets the sessions that ended by
-    /// `now`; whether it was kept, which it is not where the person is not kept or is suspended.
+    /// `now`; whether it was kept, which it is not where the person is not kept or is suspended,
+    /// or where the passkey it was signed in with is no longer kept.
     ///
     /// # Errors
     ///

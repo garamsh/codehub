@@ -140,6 +140,47 @@ async fn stages_lands_reads_and_lists_the_history_of_a_file() {
     assert_eq!(file.content_type, PROBLEM);
 }
 
+/// A landing answers its position, its change's version and its attempt; asked again with the
+/// attempt it answers the same, and another workspace is refused that attempt.
+#[tokio::test]
+async fn answers_a_landing_asked_again_with_its_attempt() {
+    const ATTEMPT: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    api.stage(&ada, "acme", "x", "a.txt", "one\n").await;
+    api.stage(&ada, "acme", "y", "b.txt", "one\n").await;
+    let land = async |draft: &str, attempt: &str| {
+        let uri = format!("/v1/orgs/acme/repos/app/drafts/{draft}/land");
+        let body = json!({"message": "land", "attempt": attempt});
+        api.post(&uri, &ada, body).await
+    };
+
+    let landed = land("x", ATTEMPT).await;
+    assert_eq!(landed.status, StatusCode::OK);
+    assert_eq!(landed.body["position"], 1);
+    assert_eq!(landed.body["version"], 1);
+    assert!(landed.body["change"].is_u64());
+    assert_eq!(landed.body["attempt"], ATTEMPT);
+    let workspace = json!({"instance": 0, "version": 1});
+    assert_eq!(landed.body["workspace"], workspace);
+    let again = land("x", ATTEMPT).await;
+    assert_eq!((again.status, again.body), (StatusCode::OK, landed.body));
+
+    let reused = land("y", ATTEMPT).await;
+    assert_eq!(reused.status, StatusCode::CONFLICT);
+    assert_eq!(reused.body.get("answer"), None);
+    let malformed = land("y", "1").await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+    // The control: without an attempt the server makes one.
+    let own = api.land(&ada, "acme", "y").await;
+    assert_eq!(
+        (own.status, own.body["position"].as_u64()),
+        (StatusCode::OK, Some(2))
+    );
+    assert_ne!(own.body["attempt"], ATTEMPT);
+}
+
 #[tokio::test]
 async fn names_the_path_of_a_conflicting_landing() {
     let api = Api::new();
@@ -159,6 +200,7 @@ async fn names_the_path_of_a_conflicting_landing() {
     assert_eq!(conflict.content_type, PROBLEM);
     // Only the conflicting path is named, not every path of the draft.
     assert_eq!(conflict.body["paths"], json!(["a.txt"]));
+    assert_eq!(conflict.body["answer"], "conflict");
 
     // The control: a draft on a path `main` did not change lands.
     api.stage(&ada, "acme", "z", "c.txt", "fresh\n").await;
@@ -587,7 +629,8 @@ async fn answers_a_repositorys_identity_to_a_reader_and_404_to_others_as_for_a_m
 
     let found = api.get("/v1/orgs/acme/repos/app", &ada).await;
     assert_eq!(found.status, StatusCode::OK);
-    assert_eq!(found.body, created.body);
+    assert_eq!(found.body["name"], created.body["name"]);
+    assert_eq!(found.body["id"], created.body["id"]);
 
     let hidden = api.get("/v1/orgs/acme/repos/app", &carol).await;
     let missing = api.get("/v1/orgs/acme/repos/ghost", &carol).await;
@@ -809,6 +852,18 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
             format!("/v1/orgs/acme/repos/app/grants?principal={bob}&prefix=&access=write"),
             None,
         ),
+        (Method::GET, "/v1/orgs/acme/members".to_owned(), None),
+        (Method::GET, "/v1/orgs/acme/teams".to_owned(), None),
+        (
+            Method::GET,
+            "/v1/orgs/acme/teams/web/members".to_owned(),
+            None,
+        ),
+        (
+            Method::GET,
+            "/v1/orgs/acme/repos/app/grants".to_owned(),
+            None,
+        ),
     ];
     for (method, uri, body) in operations {
         let request = |token: Option<&str>| {
@@ -863,12 +918,45 @@ impl Repositories for Failing {
         Err(failure())
     }
 
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         _caller: &app::domain::organisation::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
+        _description: &app::domain::organisation::description::Description,
     ) -> Result<RepositoryId, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn repository(
+        &self,
+        _caller: &app::domain::organisation::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+    ) -> Result<app::port::driving::organisation::repositories::RepositoryOverview, RepositoriesError>
+    {
+        Err(failure())
+    }
+
+    async fn describe_repository(
+        &self,
+        _caller: &app::domain::organisation::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+        _description: &app::domain::organisation::description::Description,
+    ) -> Result<app::port::driving::organisation::repositories::RepositoryOverview, RepositoriesError>
+    {
+        Err(failure())
+    }
+
+    async fn organisations(
+        &self,
+        _caller: &app::domain::organisation::principal::Caller,
+        _request: &app::domain::organisation::listing::PageRequest<OrganisationName>,
+    ) -> Result<
+        app::domain::organisation::listing::Page<OrganisationName, OrganisationName>,
+        RepositoriesError,
+    > {
         Err(failure())
     }
 
@@ -1054,6 +1142,48 @@ async fn serves_the_committed_openapi_document() {
     assert_eq!(served.status, StatusCode::OK);
     assert_eq!(served.body, committed_document());
     assert_eq!(served.body["openapi"], "3.1.0");
+}
+
+/// Each holder stays exactly one of `Holder`'s shapes with a field the document does not name, so
+/// that adding one later breaks no reader that checks answers against it.
+#[test]
+fn a_holder_with_a_field_added_is_still_one_of_its_shapes() {
+    let document = committed_document();
+    let schemas = &document["components"]["schemas"];
+    let shapes = ["PrincipalHolder", "TeamHolder"];
+    for shape in shapes {
+        let mut holder = serde_json::Map::new();
+        for field in schemas[shape]["required"].as_array().unwrap() {
+            holder.insert(field.as_str().unwrap().to_owned(), Value::Null);
+        }
+        holder.insert("added_later".to_owned(), Value::Null);
+        let matched: Vec<&str> = shapes
+            .into_iter()
+            .filter(|of| {
+                let schema = &schemas[*of];
+                let required = schema["required"].as_array().unwrap();
+                let closed = schema["additionalProperties"] == Value::Bool(false);
+                required
+                    .iter()
+                    .all(|field| holder.contains_key(field.as_str().unwrap()))
+                    && (!closed
+                        || holder
+                            .keys()
+                            .all(|field| schema["properties"].get(field).is_some()))
+            })
+            .collect();
+        assert_eq!(matched, [shape]);
+    }
+    let alternatives: Vec<&str> = schemas["Holder"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["$ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        alternatives,
+        shapes.map(|shape| format!("#/components/schemas/{shape}"))
+    );
 }
 
 /// The method and path template of each operation the codehub document describes.
@@ -2973,7 +3103,12 @@ async fn sets_lists_and_removes_job_secrets_and_never_answers_a_value() {
     assert_eq!(set.body, Value::Null);
     let listed = api.get(SECRETS, &bob).await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
-    assert_eq!(listed.body, json!({"secrets": [{"name": "NPM_TOKEN"}]}));
+    let updated_at = listed.body["secrets"][0]["updated_at"].as_i64();
+    assert!(updated_at.is_some_and(|at| at > 0), "{}", listed.body);
+    assert_eq!(
+        listed.body,
+        json!({"secrets": [{"name": "NPM_TOKEN", "updated_at": updated_at}]})
+    );
 
     let bad_name = api
         .put(&format!("{SECRETS}/npm-token"), &bob, json!({"value": "v"}))

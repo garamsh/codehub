@@ -1043,12 +1043,14 @@ impl JobApi for JobsService {
     }
 }
 
-/// What a check's job ended as: passed where its command exited with 0.
+/// What a check's job ended as: passed where its command exited with 0. A command a signal ended
+/// exited with 128 plus its number, as a run's does (ADR 0129).
 fn check_result(end: End, output: Vec<u8>) -> JobResult {
     let (outcome, exit_code) = match end {
         End::Exited(0) => (Outcome::Passed, Some(0)),
         End::Exited(code) => (Outcome::Failed, Some(code)),
-        End::Signalled(_) | End::NotStarted => (Outcome::Failed, None),
+        End::Signalled(signal) => (Outcome::Failed, Some(128 + i32::from(signal))),
+        End::NotStarted => (Outcome::Failed, None),
     };
     JobResult {
         outcome,

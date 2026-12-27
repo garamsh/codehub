@@ -6,8 +6,9 @@ use app::domain::checks::revert::Revert;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
+use app::port::driven::checks::unstated_jobs::{UnstatedJobs, UnstatedJobsError};
 
-use crate::job_queue::{Jobs, MemoryJobQueue};
+use crate::job_queue::{Jobs, MemoryJobQueue, wall_clock};
 use crate::lock;
 
 /// The check planning in memory, over the job records of a [`MemoryJobQueue`]: the jobs it
@@ -23,6 +24,34 @@ impl MemoryCheckPlanning {
         Self {
             jobs: queue.records(),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl UnstatedJobs for MemoryCheckPlanning {
+    async fn unstated(
+        &self,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<Job>, UnstatedJobsError> {
+        let held = lock(&self.jobs);
+        Ok(held
+            .held
+            .values()
+            .filter(|job| {
+                after.is_none_or(|after| job.id > after)
+                    && job.state.is_finished()
+                    && job.state != JobState::Skipped
+                    && !held.stated.contains(&job.id)
+            })
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    async fn stated(&self, job: JobId) -> Result<(), UnstatedJobsError> {
+        lock(&self.jobs).stated.insert(job);
+        Ok(())
     }
 }
 
@@ -53,6 +82,7 @@ impl CheckPlanning for MemoryCheckPlanning {
             Resolution::Queue { key } => {
                 found.state = JobState::Queued;
                 found.key = Some(key);
+                found.times.queued_at = Some(wall_clock());
             }
             Resolution::Cache { key, output_tree } => {
                 found.state = JobState::Cached;
@@ -60,6 +90,9 @@ impl CheckPlanning for MemoryCheckPlanning {
                 found.output_tree = Some(output_tree);
             }
             Resolution::Skip => found.state = JobState::Skipped,
+        }
+        if found.state.is_finished() {
+            found.times.ended_at = Some(wall_clock());
         }
         Ok(true)
     }

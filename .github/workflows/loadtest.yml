@@ -1,0 +1,104 @@
+name: loadtest
+
+# The landing-rate runs of the load harness on one runner (docs/guide/scale-baseline.md): one seed,
+# then each rate at each delay. They take hours and are compared only with runs on the same runner
+# label, so they run on demand and are not part of `ci`.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit whose server is measured, by the harness of the branch run; empty for that branch's head
+        type: string
+        default: ""
+      files:
+        description: Files the repository is seeded with
+        type: string
+        default: "100000"
+      rate:
+        description: Landings a second, comma-separated
+        type: string
+        default: "3.5,35"
+      delay_ms:
+        description: Milliseconds added to each database round trip, comma-separated
+        type: string
+        default: "0,1"
+
+permissions:
+  contents: read
+
+jobs:
+  loadtest:
+    # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned
+    # label is published. Figures of two labels are not compared.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      COMMIT: ${{ inputs.commit }}
+      LOADTEST_FILES: ${{ inputs.files }}
+      LOADTEST_RATE: ${{ inputs.rate }}
+      LOADTEST_DELAY_MS: ${{ inputs.delay_ms }}
+    steps:
+      - name: Record runner image
+        run: echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The measured commit's tree, with the harness and the target that runs it of this run's.
+      - name: Check out the measured commit
+        if: inputs.commit != ''
+        run: |
+          git checkout --detach "$COMMIT"
+          git checkout "$GITHUB_SHA" -- loadtest Makefile
+      # Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+      - name: Record the machine
+        run: |
+          mkdir -p results
+          {
+            echo "server $(git rev-parse HEAD), harness $GITHUB_SHA"
+            echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+            echo "CPUs: $(nproc)"
+            lscpu | grep 'Model name'
+            free -h
+            df -h /
+          } | tee results/machine.txt
+      # The measured commit's compose.yaml leaves PostgreSQL's /dev/shm at Docker's 64 MB, which
+      # parallel queries outgrow (docs/guide/scale-baseline.md). Every measured commit gets the same.
+      - name: Give PostgreSQL 1 GiB of shared memory
+        run: |
+          printf 'services:\n  postgres:\n    shm_size: 1gb\n' >"$RUNNER_TEMP/shm.yaml"
+          echo "COMPOSE_FILE=$PWD/compose.yaml:$RUNNER_TEMP/shm.yaml" >>"$GITHUB_ENV"
+      # The harness's connections at 35 a second exceed the shell's default of 1024 open files.
+      - name: Measure
+        timeout-minutes: 300
+        shell: bash
+        run: |
+          ulimit -n 65536
+          uptime | tee -a results/machine.txt
+          vmstat -n -t 60 >results/vmstat.txt &
+          status=0
+          make loadtest-rate 2>&1 | tee results/run.log || status=$?
+          kill %1
+          uptime | tee -a results/machine.txt
+          exit "$status"
+      - name: Collect the figures and the logs
+        if: ${{ !cancelled() }}
+        run: |
+          cp -r target/loadtest-rate-* results/ || echo "no figures were written"
+      # The harness cuts them out as it writes; a match means it missed one, and nothing is uploaded.
+      - name: Refuse tokens and signed URLs in the results
+        id: secrets
+        if: ${{ !cancelled() }}
+        run: |
+          if grep -rlE 'X-Amz-(Signature|Credential)=|eyJ[A-Za-z0-9_-]{16,}\.' results; then
+            exit 1
+          fi
+      - name: Upload the results
+        if: ${{ !cancelled() && steps.secrets.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loadtest-${{ strategy.job-index }}
+          path: results

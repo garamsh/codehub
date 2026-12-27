@@ -36,10 +36,10 @@ impl Introspection for Provider {
             return Ok(Introspected::Inactive);
         }
         if self
-            .suspensions
+            .directory
             .suspended(&grant.subject)
             .await
-            .map_err(IntrospectionError::Suspensions)?
+            .map_err(IntrospectionError::Directory)?
         {
             return Ok(Introspected::Inactive);
         }

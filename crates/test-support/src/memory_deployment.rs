@@ -5,17 +5,20 @@ use std::sync::Arc;
 
 use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
-    MemoryCheckPlanning, MemoryCollectionMarks, MemoryContentHolds, MemoryDerivedData,
-    MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore, MemoryIdentityVerification,
-    MemoryJobQueue, MemoryJobSecrets, MemoryMembership, MemoryObjectStore, MemoryOwedChecks,
-    MemoryPackageIndex, MemoryPackageTarballs, MemoryPrincipalDirectory, MemoryReleaseRefs,
-    MemoryRepositoryDirectory, MemoryRunnerRegistry,
+    MemoryCheckPlanning, MemoryCheckPositions, MemoryCollectionMarks, MemoryCommits,
+    MemoryContentHolds, MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox,
+    MemoryDraftStore, MemoryIdentityVerification, MemoryJobQueue, MemoryJobSecrets, MemoryLandings,
+    MemoryLedger, MemoryMembership, MemoryObjectStore, MemoryOwedChecks, MemoryPackageIndex,
+    MemoryPackageTarballs, MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory,
+    MemoryRunnerRegistry,
 };
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
+use ledger::port::driven::landings::Landings;
+use ledger::port::driven::ledger::Ledger;
 
 use crate::contract::runner_deployment::RunnerDeployment;
 use crate::contract::{Deployment, HeldRelay};
@@ -89,6 +92,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub owed: Arc<MemoryOwedChecks>,
     /// The derived data.
     pub derived: Arc<MemoryDerivedData>,
+    /// The commits, which the log and the derived data read.
+    pub commits: Arc<MemoryCommits>,
     /// The draft store.
     pub drafts: Arc<MemoryDraftStore>,
     /// The repository directory.
@@ -109,6 +114,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub registry: Arc<MemoryRunnerRegistry>,
     /// The job queue.
     pub queue: Arc<MemoryJobQueue>,
+    /// The positions checks are planned to, over the log's `main`s.
+    pub positions: Arc<MemoryCheckPositions>,
     /// The check planning, over the queue's jobs.
     pub planning: Arc<MemoryCheckPlanning>,
     /// The cache refs.
@@ -129,6 +136,10 @@ pub struct MemoryDeployment<K: Definitions> {
     pub holds: Arc<MemoryContentHolds>,
     /// The job secrets.
     pub job_secrets: Arc<MemoryJobSecrets>,
+    /// The ledger.
+    pub ledger: Arc<MemoryLedger>,
+    /// The landings, over the ledger, the log, the membership and the directory.
+    pub landings: Arc<MemoryLandings>,
 }
 
 impl<K: Definitions> Default for MemoryDeployment<K> {
@@ -137,12 +148,24 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
         let registry = MemoryRunnerRegistry::default();
         let queue = MemoryJobQueue::serving(&registry);
         let directory = MemoryRepositoryDirectory::cancelling(&queue);
-        let log = MemoryChangesetLog::default();
+        let log = Arc::new(MemoryChangesetLog::default());
+        let derived = Arc::new(MemoryDerivedData::default());
+        let marks = Arc::new(MemoryCollectionMarks::default());
+        let ledger = Arc::new(MemoryLedger::new());
+        let landings = MemoryLandings::new(ledger.clone(), log.clone(), &membership, &directory);
         Self {
             objects: Arc::default(),
             owed: Arc::new(log.owed_checks()),
-            log: Arc::new(log),
-            derived: Arc::default(),
+            positions: Arc::new(MemoryCheckPositions::new(Arc::clone(&log))),
+            commits: Arc::new(MemoryCommits::new(
+                Arc::clone(&log),
+                Arc::clone(&derived),
+                Arc::clone(&marks),
+            )),
+            log,
+            ledger,
+            landings: Arc::new(landings),
+            derived,
             drafts: Arc::default(),
             outbox: Arc::new(directory.outbox()),
             delivery: Arc::new(HeldRelay::new(directory.outbox())),
@@ -151,7 +174,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
             principals: Arc::default(),
             packages: Arc::default(),
             tarballs: Arc::default(),
-            marks: Arc::default(),
+            marks,
             holds: Arc::default(),
             job_secrets: Arc::default(),
             authorisation: Arc::new(membership.authorisation_decision()),
@@ -170,7 +193,9 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
 impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type Log = MemoryChangesetLog;
     type Owed = MemoryOwedChecks;
+    type Positions = MemoryCheckPositions;
     type Derived = MemoryDerivedData;
+    type Commits = MemoryCommits;
     type Drafts = MemoryDraftStore;
     type Directory = MemoryRepositoryDirectory;
     type Membership = MemoryMembership;
@@ -210,6 +235,18 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
         &self.derived
     }
 
+    fn commits(&self) -> &Arc<MemoryCommits> {
+        &self.commits
+    }
+
+    fn landings(&self) -> Arc<dyn Landings> {
+        self.landings.clone()
+    }
+
+    fn ledger(&self) -> Arc<dyn Ledger> {
+        self.ledger.clone()
+    }
+
     fn drafts(&self) -> &Arc<MemoryDraftStore> {
         &self.drafts
     }
@@ -242,6 +279,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
         &self.holds
     }
 
+    async fn forget_file_sha256(&self, repository: RepositoryId) {
+        self.holds.forget_file_sha256(repository);
+    }
+
     fn job_secrets(&self) -> &Arc<MemoryJobSecrets> {
         &self.job_secrets
     }
@@ -272,6 +313,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn queue(&self) -> &Arc<MemoryJobQueue> {
         &self.queue
+    }
+
+    fn positions(&self) -> &Arc<MemoryCheckPositions> {
+        &self.positions
     }
 
     fn planning(&self) -> &Arc<MemoryCheckPlanning> {

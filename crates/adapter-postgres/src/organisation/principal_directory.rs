@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use app::domain::organisation::principal::{Identity, PrincipalId};
 use app::port::driven::organisation::principal_directory::{
     PrincipalDirectory, PrincipalDirectoryError,
@@ -160,5 +162,36 @@ impl PrincipalDirectory for PostgresPrincipalDirectory {
             .into_iter()
             .map(|(issuer, subject)| Identity::new(&issuer, &subject).map_err(backend))
             .collect()
+    }
+
+    async fn identities_among(
+        &self,
+        principals: &[PrincipalId],
+    ) -> Result<Vec<Vec<Identity>>, PrincipalDirectoryError> {
+        let ids: Vec<String> = principals
+            .iter()
+            .map(|principal| conversion::principal_column(*principal))
+            .collect();
+        let linked = self
+            .statements
+            .query_as::<(String, String, String)>(
+                "select principal::text, issuer, subject from principal_identities \
+             where principal = any($1::uuid[]) order by linked",
+            )
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        let mut identities: BTreeMap<PrincipalId, Vec<Identity>> = BTreeMap::new();
+        for (principal, issuer, subject) in linked {
+            let principal =
+                conversion::principal(&principal).map_err(PrincipalDirectoryError::Backend)?;
+            let identity = Identity::new(&issuer, &subject).map_err(backend)?;
+            identities.entry(principal).or_default().push(identity);
+        }
+        Ok(principals
+            .iter()
+            .map(|principal| identities.get(principal).cloned().unwrap_or_default())
+            .collect())
     }
 }

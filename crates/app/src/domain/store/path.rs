@@ -80,6 +80,13 @@ impl Path {
         &self.0
     }
 
+    /// Its bytes: the components with a `/` between them.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let components: Vec<&[u8]> = self.0.iter().map(Component::as_bytes).collect();
+        components.join(&b'/')
+    }
+
     /// The first `len` components of this path.
     pub(crate) fn truncated(&self, len: NonZeroUsize) -> Self {
         Self(self.0.iter().take(len.get()).cloned().collect())

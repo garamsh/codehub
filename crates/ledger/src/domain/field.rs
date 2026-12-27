@@ -112,6 +112,25 @@ impl fmt::Display for Count {
 pub struct Id([u8; 16]);
 
 impl Id {
+    /// `00000000-0000-7000-8000-000000000000`, the first UUIDv7 there is.
+    pub(crate) const CODEHUB: Self = Self([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0]);
+
+    /// `00000000-0000-7000-8000-000000000001`, the one after [`Id::CODEHUB`].
+    pub(crate) const CHECKS: Self = Self([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1]);
+
+    /// The UUIDv7 of the Unix time `millis`, in milliseconds since 1970-01-01T00:00:00Z, and of
+    /// `random`, which the caller draws at random. A time past the 48 bits of the field keeps its
+    /// low 48 bits.
+    #[must_use]
+    pub const fn new_v7(millis: u64, random: [u8; 10]) -> Self {
+        let [_, _, a, b, c, d, e, f] = millis.to_be_bytes();
+        let [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9] = random;
+        let (version, variant) = (0x70 | (r0 & 0x0f), 0x80 | (r2 & 0x3f));
+        Self([
+            a, b, c, d, e, f, version, r1, variant, r3, r4, r5, r6, r7, r8, r9,
+        ])
+    }
+
     /// The id's 16 bytes.
     #[must_use]
     pub const fn bytes(&self) -> [u8; 16] {

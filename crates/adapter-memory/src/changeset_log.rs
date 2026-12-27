@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use app::domain::ledger::changeset::Changeset;
 use app::domain::ledger::proposal::ProposalName;
@@ -10,7 +9,7 @@ use app::domain::store::path::Path;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 
 use crate::lock;
-use crate::owed_checks::{Entries, Entry, MemoryOwedChecks};
+use crate::owed_checks::{Entries, MemoryOwedChecks};
 
 /// A changeset log in memory.
 #[derive(Default)]
@@ -26,6 +25,47 @@ impl MemoryChangesetLog {
     pub fn owed_checks(&self) -> MemoryOwedChecks {
         MemoryOwedChecks::new(Arc::clone(&self.owed))
     }
+
+    /// Stores `changeset` under `id`, its identifier.
+    pub(crate) fn write(&self, repository: RepositoryId, id: Address, changeset: Changeset) {
+        lock(&self.changesets).insert((repository, id), changeset);
+    }
+
+    /// Where the ref `name` of `repository` points.
+    pub(crate) fn at(&self, repository: RepositoryId, name: Ref) -> Option<Address> {
+        lock(&self.refs).get(&(repository, name)).copied()
+    }
+
+    /// Every repository that has a `main`, with where it is.
+    pub(crate) fn mains(&self) -> Vec<(RepositoryId, Address)> {
+        lock(&self.refs)
+            .iter()
+            .filter(|((_, name), _)| *name == Ref::Main)
+            .map(|(&(repository, _), &main)| (repository, main))
+            .collect()
+    }
+
+    /// Points the ref `name` at `new` where it points at `expected`, or says where it points.
+    pub(crate) fn swap(
+        &self,
+        repository: RepositoryId,
+        name: Ref,
+        expected: Option<Address>,
+        new: Address,
+    ) -> Result<(), Option<Address>> {
+        let mut refs = lock(&self.refs);
+        let key = (repository, name);
+        let current = refs.get(&key).copied();
+        if current != expected {
+            return Err(current);
+        }
+        let moved_main = key.1 == Ref::Main;
+        refs.insert(key, new);
+        if moved_main {
+            lock(&self.owed).insert((repository, new));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -36,7 +76,7 @@ impl ChangesetLog for MemoryChangesetLog {
         changeset: Changeset,
     ) -> Result<Address, ChangesetLogError> {
         let id = changeset.id().map_err(ChangesetLogError::Encode)?;
-        lock(&self.changesets).insert((repository, id), changeset);
+        self.write(repository, id, changeset);
         Ok(id)
     }
 
@@ -89,7 +129,7 @@ impl ChangesetLog for MemoryChangesetLog {
         repository: RepositoryId,
         name: Ref,
     ) -> Result<Option<Address>, ChangesetLogError> {
-        Ok(lock(&self.refs).get(&(repository, name)).copied())
+        Ok(self.at(repository, name))
     }
 
     async fn compare_and_swap(
@@ -99,29 +139,8 @@ impl ChangesetLog for MemoryChangesetLog {
         expected: Option<Address>,
         new: Address,
     ) -> Result<(), ChangesetLogError> {
-        let mut refs = lock(&self.refs);
-        let key = (repository, name);
-        let current = refs.get(&key).copied();
-        if current != expected {
-            return Err(ChangesetLogError::RefMoved { current });
-        }
-        let moved_main = key.1 == Ref::Main;
-        refs.insert(key, new);
-        if moved_main {
-            let written_at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| {
-                    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-                });
-            lock(&self.owed).insert(
-                (repository, new),
-                Entry {
-                    written_at,
-                    lease_expires_at: None,
-                },
-            );
-        }
-        Ok(())
+        self.swap(repository, name, expected, new)
+            .map_err(|current| ChangesetLogError::RefMoved { current })
     }
 
     async fn delete_ref(

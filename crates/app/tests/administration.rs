@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
 use app::domain::organisation::deletion::{Deletion, Retention};
+use app::domain::organisation::description::Description;
+use app::domain::organisation::listing::{Limit, PageRequest};
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
-use app::domain::organisation::principal::{Caller, PrincipalId};
+use app::domain::organisation::principal::{Caller, ChangedBy, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::path::{Path, Prefix};
 use app::port::driven::organisation::authorisation_decision::{
@@ -20,7 +22,9 @@ use app::port::driven::organisation::directory_changes::{
 };
 use app::port::driven::organisation::directory_outbox::DirectoryOutbox;
 use app::port::driven::organisation::membership::{Access, Role};
-use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::port::driven::organisation::repository_directory::{
+    DirectoryError, RepositoryDirectory, RepositoryEntry,
+};
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::{Members, MembersError};
 use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
@@ -31,6 +35,15 @@ use app::use_case::organisation::repositories::{RepositoriesAdapters, Repositori
 use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use common::Harness;
 use test_support::contract::{Deployment, MAX_UPLOAD_SIZE};
+
+/// The first page of a listing.
+#[cfg(test)]
+fn first_page<N>() -> PageRequest<N> {
+    PageRequest {
+        after: None,
+        limit: Limit::default(),
+    }
+}
 
 #[cfg(test)]
 fn organisation(name: &str) -> OrganisationName {
@@ -135,17 +148,35 @@ struct Racing {
 #[cfg(test)]
 #[async_trait::async_trait]
 impl RepositoryDirectory for Racing {
-    async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError> {
-        self.inner.create_organisation(name).await?;
+    async fn create_organisation(
+        &self,
+        name: &OrganisationName,
+        by: &ChangedBy,
+    ) -> Result<(), DirectoryError> {
+        self.inner.create_organisation(name, by).await?;
         Err(DirectoryError::OrganisationExists(name.clone()))
     }
 
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        description: &Description,
     ) -> Result<RepositoryId, DirectoryError> {
-        self.inner.create_repository(organisation, repository).await
+        self.inner
+            .create_described_repository(organisation, repository, description)
+            .await
+    }
+
+    async fn describe_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        description: &Description,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.inner
+            .describe_repository(organisation, repository, description)
+            .await
     }
 
     async fn create_hidden_repository(
@@ -181,6 +212,40 @@ impl RepositoryDirectory for Racing {
         self.inner.repositories_of(organisation).await
     }
 
+    async fn repository_entry(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryEntry, DirectoryError> {
+        self.inner.repository_entry(organisation, repository).await
+    }
+
+    async fn repository_entries(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&RepositoryName>,
+        count: usize,
+    ) -> Result<Vec<RepositoryEntry>, DirectoryError> {
+        self.inner
+            .repository_entries(organisation, after, count)
+            .await
+    }
+
+    async fn organisations(
+        &self,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        self.inner.organisations(after, count).await
+    }
+
+    async fn live_organisations(
+        &self,
+        names: &[OrganisationName],
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        self.inner.live_organisations(names).await
+    }
+
     async fn names_of(
         &self,
         repository: RepositoryId,
@@ -213,9 +278,10 @@ impl RepositoryDirectory for Racing {
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        by: &ChangedBy,
     ) -> Result<RepositoryId, DirectoryError> {
         self.inner
-            .undelete_repository(organisation, repository)
+            .undelete_repository(organisation, repository, by)
             .await
     }
 
@@ -230,8 +296,9 @@ impl RepositoryDirectory for Racing {
     async fn undelete_organisation(
         &self,
         name: &OrganisationName,
+        by: &ChangedBy,
     ) -> Result<Vec<RepositoryId>, DirectoryError> {
-        self.inner.undelete_organisation(name).await
+        self.inner.undelete_organisation(name, by).await
     }
 }
 
@@ -263,6 +330,12 @@ async fn every_members_operation(
         members
             .remove_grant(caller, &acme, member, &app, Prefix::whole(), Access::Read)
             .await,
+        members.members(caller, &acme, first_page()).await.map(drop),
+        members.teams(caller, &acme, first_page()).await.map(drop),
+        members
+            .grants(caller, &acme, &app, first_page())
+            .await
+            .map(drop),
     ]
 }
 
@@ -283,7 +356,7 @@ async fn refuses_every_members_operation_in_external_mode_before_asking_the_deci
 
     assert_eq!(
         operation(Administration::External).await,
-        vec![Err(MembersError::ExternallyAdministered); 4]
+        vec![Err(MembersError::ExternallyAdministered); 7]
     );
     // The same calls in built-in mode reach the decision, which is what fails them.
     let unreachable = MembersError::Access(AccessError::Authorisation(
@@ -291,7 +364,7 @@ async fn refuses_every_members_operation_in_external_mode_before_asking_the_deci
     ));
     assert_eq!(
         operation(Administration::BuiltIn).await,
-        vec![Err(unreachable); 4]
+        vec![Err(unreachable); 7]
     );
 }
 
@@ -311,7 +384,7 @@ async fn writes_no_member_when_refusing_a_members_operation_in_external_mode() {
     )
     .await;
 
-    assert_eq!(refused, vec![Err(MembersError::ExternallyAdministered); 4]);
+    assert_eq!(refused, vec![Err(MembersError::ExternallyAdministered); 7]);
     assert_eq!(
         may_create_repositories(&harness, &bob, "acme").await,
         Decision::Deny
@@ -633,6 +706,8 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
                 holds: harness.holds.clone(),
                 log: harness.log.clone(),
                 derived: harness.derived.clone(),
+                commits: harness.commits.clone(),
+                landings: harness.landings(),
                 drafts: harness.drafts.clone(),
                 cache_refs: harness.cache_refs.clone(),
                 queue: harness.queue.clone(),
@@ -643,7 +718,7 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
             },
             MAX_UPLOAD_SIZE,
         )
-        .read_file(&ada, id, &path)
+        .read_file(&ada, id, None, &path)
         .await,
     );
 

@@ -14,7 +14,7 @@ use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
 use login_adapter_postgres::PostgresGrantStore;
-use sqlx::{Connection, Executor, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 
 /// The Unix time the tests start at.
 const NOW: i64 = 1_800_000_000;
@@ -266,6 +266,8 @@ fn authorization_code(code: &str) -> AuthorizationCode {
             .unwrap(),
         scope: "openid".parse().unwrap(),
         subject: subject(1),
+        nonce: Some("n-1".to_owned()),
+        authenticated_at: Some(NOW - 5),
         expires_at: NOW + 60,
     }
 }
@@ -614,5 +616,215 @@ async fn a_pending_authorization_is_found_by_its_user_code_until_it_is_decided_o
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+/// Whether a connection of `database` waits for a lock within ten seconds.
+#[cfg(test)]
+async fn one_waits_for_a_lock(database: &TestDatabase) -> bool {
+    let mut watcher = PgConnection::connect(&database.url()).await.unwrap();
+    for _ in 0..1_000 {
+        let waiting: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity \
+             where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(&mut watcher)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// Subject 1 kept as a person of `database`, and a connection that suspended them and has not
+/// committed, as a suspension that has not reached their grants yet.
+#[cfg(test)]
+async fn suspending(database: &TestDatabase) -> PgConnection {
+    let ada = subject(1);
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, created_at) \
+             values ('{ada}', 'Ada', false, {NOW})"
+        ))
+        .await;
+    let mut suspending = PgConnection::connect(&database.url()).await.unwrap();
+    suspending.execute("begin").await.unwrap();
+    suspending
+        .execute(AssertSqlSafe(format!(
+            "update login.people set suspended = true where subject = '{ada}'"
+        )))
+        .await
+        .unwrap();
+    suspending
+}
+
+#[tokio::test]
+async fn a_grant_created_beside_a_suspension_waits_for_it_and_is_not_kept() {
+    let (store, database) = store().await;
+    let mut suspending = suspending(&database).await;
+    let grant = grant(1, NOW + 100);
+    let creating = {
+        let (store, grant) = (store.clone(), grant.clone());
+        tokio::spawn(async move {
+            store
+                .create_grant(
+                    &grant,
+                    Some(&refresh("refresh", &grant, NOW + 100)),
+                    &access("access", &grant, NOW + 100),
+                    None,
+                    NOW,
+                )
+                .await
+        })
+    };
+    assert!(one_waits_for_a_lock(&database).await, "it did not wait");
+
+    suspending.execute("commit").await.unwrap();
+
+    assert_eq!(creating.await.unwrap(), Ok(false));
+    assert_eq!(
+        store.refresh_token(&SecretHash::of("refresh")).await,
+        Ok(None)
+    );
+    assert_eq!(
+        store.access_token(&SecretHash::of("access")).await,
+        Ok(None)
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_beside_a_suspension_waits_for_it_and_rotates_nothing() {
+    let (store, database) = store().await;
+    let grant = grant(1, NOW + 100);
+    assert_eq!(
+        store
+            .create_grant(
+                &grant,
+                Some(&refresh("first", &grant, NOW + 100)),
+                &access("access", &grant, NOW + 100),
+                None,
+                NOW,
+            )
+            .await,
+        Ok(true)
+    );
+    let mut suspending = suspending(&database).await;
+    let rotating = {
+        let (store, grant) = (store.clone(), grant.clone());
+        tokio::spawn(async move {
+            store
+                .rotate_refresh_token(
+                    &SecretHash::of("first"),
+                    &refresh("second", &grant, NOW + 200),
+                    &access("access-2", &grant, NOW + 200),
+                    NOW,
+                )
+                .await
+        })
+    };
+    assert!(one_waits_for_a_lock(&database).await, "it did not wait");
+
+    suspending.execute("commit").await.unwrap();
+
+    assert_eq!(rotating.await.unwrap(), Ok(false));
+    assert_eq!(
+        store.refresh_token(&SecretHash::of("second")).await,
+        Ok(None)
+    );
+    let (first, _) = store
+        .refresh_token(&SecretHash::of("first"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!first.used);
+}
+
+#[tokio::test]
+async fn a_refresh_beside_a_revocation_of_its_grant_waits_for_it_and_rotates_nothing() {
+    let (store, database) = store().await;
+    let grant = grant(1, NOW + 100);
+    assert_eq!(
+        store
+            .create_grant(
+                &grant,
+                Some(&refresh("first", &grant, NOW + 100)),
+                &access("access", &grant, NOW + 100),
+                None,
+                NOW,
+            )
+            .await,
+        Ok(true)
+    );
+    // Not committed yet, so the refresh reads a grant that stands and marks its token used, then
+    // waits for the grant's row.
+    let mut revoking = PgConnection::connect(&database.url()).await.unwrap();
+    revoking.execute("begin").await.unwrap();
+    revoking
+        .execute(AssertSqlSafe(format!(
+            "update login.grants set revoked = true where id = '{}'",
+            grant.id
+        )))
+        .await
+        .unwrap();
+    let rotating = {
+        let (store, grant) = (store.clone(), grant.clone());
+        tokio::spawn(async move {
+            store
+                .rotate_refresh_token(
+                    &SecretHash::of("first"),
+                    &refresh("second", &grant, NOW + 200),
+                    &access("access-2", &grant, NOW + 200),
+                    NOW,
+                )
+                .await
+        })
+    };
+    assert!(one_waits_for_a_lock(&database).await, "it did not wait");
+
+    revoking.execute("commit").await.unwrap();
+
+    assert_eq!(rotating.await.unwrap(), Ok(false));
+    assert_eq!(
+        store.refresh_token(&SecretHash::of("second")).await,
+        Ok(None)
+    );
+    assert_eq!(
+        store.access_token(&SecretHash::of("access-2")).await,
+        Ok(None)
+    );
+}
+
+#[tokio::test]
+async fn a_code_the_version_before_kept_redeems_without_a_nonce_or_a_sign_in_time() {
+    let (store, database) = store().await;
+    // As the version before migration 0005 writes one, naming none of its columns.
+    let hash: String = SecretHash::of("old")
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    database
+        .run(&format!(
+            "insert into login.authorization_codes \
+             (code_hash, client_id, redirect_uri, code_challenge, scope, subject, expires_at) \
+             values ('\\x{hash}', 'web', 'https://app.example.com/callback', \
+               'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', 'openid', '{}', {})",
+            subject(1),
+            NOW + 60
+        ))
+        .await;
+
+    assert_eq!(
+        store
+            .redeem_authorization_code(&SecretHash::of("old"))
+            .await,
+        Ok(CodeRedemption::Redeemed(AuthorizationCode {
+            nonce: None,
+            authenticated_at: None,
+            ..authorization_code("old")
+        }))
     );
 }

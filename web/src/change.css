@@ -1,0 +1,274 @@
+/* One changeset, in the shape of change-1920-dark of the branch design/web-ui. The code's
+   colours are those of file.css. */
+
+.changeset {
+	display: flex;
+	flex-direction: column;
+	height: calc(100vh - 106px);
+	min-height: 480px;
+}
+
+.changeset > header {
+	padding: 22px 24px 18px;
+	border-bottom: 1px solid var(--border);
+}
+
+.changeset h1 {
+	font-size: 22px;
+	line-height: 30px;
+	font-weight: 650;
+	overflow-wrap: anywhere;
+}
+
+.changeset .about {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 8px;
+	font-size: 14px;
+	color: var(--muted-foreground);
+}
+
+.changeset .about .author {
+	font-weight: 400;
+	color: var(--foreground);
+}
+
+.changeset .about .counts {
+	gap: 8px;
+}
+
+.changeset .parts {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+}
+
+.changed {
+	width: 300px;
+	flex: none;
+	overflow: auto;
+	padding: 12px 8px;
+	border-right: 1px solid var(--border);
+	font-size: 14px;
+}
+
+.changed p {
+	padding: 4px 8px 8px;
+	font-size: 13px;
+	color: var(--muted-foreground);
+}
+
+.changed a {
+	height: 32px;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 0 10px 0 8px;
+	border-radius: 6px;
+	color: var(--sidebar-foreground);
+}
+
+.changed a:hover,
+.changed a[aria-current="page"] {
+	background: var(--accent);
+	color: var(--foreground);
+}
+
+.changed .icon {
+	flex: none;
+}
+
+.changed .name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.changed .counts {
+	margin-left: auto;
+	font-size: 13px;
+}
+
+.difference {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.difference > .bar {
+	height: 48px;
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	padding: 0 20px;
+	border-bottom: 1px solid var(--border);
+	font-size: 14px;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.difference > .bar span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--muted-foreground);
+}
+
+.difference h2 {
+	font-size: inherit;
+	font-weight: 550;
+}
+
+.difference > .scroll {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
+
+.diff {
+	width: max-content;
+	min-width: 100%;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font:
+		13.5px / 24px "JetBrains Mono",
+		"DejaVu Sans Mono",
+		monospace;
+	font-variant-ligatures: none;
+	text-rendering: geometricPrecision;
+}
+
+.diff .hunk {
+	height: 30px;
+	display: flex;
+	align-items: center;
+	padding-left: 24px;
+	background: var(--card);
+	color: var(--muted-foreground);
+	font: 13px var(--font-sans);
+}
+
+.diff ol {
+	padding: 0;
+	list-style: none;
+}
+
+.diff ol li {
+	height: 24px;
+	display: flex;
+	white-space: pre;
+	content-visibility: auto;
+	contain-intrinsic-height: 24px;
+}
+
+.diff .no {
+	width: 52px;
+	flex: none;
+	padding-right: 18px;
+	text-align: right;
+	color: var(--code-number-line);
+}
+
+.diff .add .no,
+.diff .del .no {
+	color: var(--muted-foreground);
+}
+
+.diff .sign {
+	width: 18px;
+	flex: none;
+	color: var(--muted-foreground);
+}
+
+.diff .add {
+	background: oklch(0.72 0.15 150 / 13%);
+}
+
+.diff .del {
+	background: oklch(0.74 0.16 25 / 13%);
+}
+
+.changeset aside {
+	width: 320px;
+	flex: none;
+	overflow: auto;
+	padding: 22px;
+	border-left: 1px solid var(--border);
+	font-size: 14px;
+}
+
+.changeset aside h2 {
+	margin-bottom: 8px;
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--muted-foreground);
+}
+
+.changeset aside p,
+.changeset aside li {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.changeset aside section {
+	margin-bottom: 28px;
+}
+
+.changeset aside ul {
+	list-style: none;
+	padding: 0;
+}
+
+.planned li {
+	min-height: 34px;
+	display: flex;
+	align-items: center;
+	gap: 9px;
+}
+
+.planned .ring {
+	width: 12px;
+	height: 12px;
+	flex: none;
+	border: 1.5px solid var(--muted-foreground);
+	border-radius: 50%;
+}
+
+.planned small {
+	margin-left: auto;
+	font-size: 13px;
+	color: var(--muted-foreground);
+}
+
+.changeset aside .planned + p {
+	margin-top: 6px;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+@media (max-width: 900px) {
+	.changeset {
+		height: auto;
+	}
+
+	.changeset .parts {
+		flex-direction: column;
+	}
+
+	.changed,
+	.changeset aside {
+		width: auto;
+		border: 0;
+		border-bottom: 1px solid var(--border);
+	}
+
+	.difference > .scroll {
+		max-height: 70vh;
+	}
+}

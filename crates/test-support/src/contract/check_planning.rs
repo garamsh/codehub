@@ -133,6 +133,25 @@ pub async fn only_a_waiting_job_is_resolved<H: Deployment>() {
     assert!(!planning.resolve(ids[0], Resolution::Skip).await.unwrap());
 
     let jobs = planning.of_changeset(repository, landed).await.unwrap();
+    let times: Vec<_> = jobs
+        .iter()
+        .map(|job| {
+            let times = job.times;
+            (
+                times.queued_at.is_some(),
+                times.started_at.is_some(),
+                times.ended_at.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        times,
+        [
+            (true, false, false),
+            (false, false, true),
+            (false, false, true)
+        ]
+    );
     assert_eq!(jobs[0].state, JobState::Queued);
     assert_eq!(jobs[0].key, Some(unit_key));
     assert_eq!(jobs[1].state, JobState::Cached);
@@ -239,6 +258,7 @@ pub async fn a_check_recorded_as_failed_keeps_the_job_it_has<H: Deployment>() {
 
     assert_eq!(failed.state, JobState::Failed);
     assert_eq!(failed.output, b"unreadable");
+    assert!(failed.times.ended_at.is_some(), "{:?}", failed.times);
     assert_eq!(again, failed);
     assert_eq!(queued, [failed.id]);
     assert_eq!(

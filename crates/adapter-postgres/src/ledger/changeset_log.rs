@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::domain::index::ancestry::Skip;
 use app::domain::ledger::changeset::Changeset;
 use app::domain::ledger::proposal::ProposalName;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::Skip;
 use app::domain::store::path::Path;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use sqlx::PgPool;
@@ -230,7 +230,7 @@ impl PostgresChangesetLog {
 
 /// Whether a statement that failed with `error` may have committed: the connection broke after it
 /// was sent, or the server ended the session (SQLSTATE 57P01, 57P02, 57P03 and the class 08).
-fn outcome_unknown(error: &sqlx::Error) -> bool {
+pub(super) fn outcome_unknown(error: &sqlx::Error) -> bool {
     if let sqlx::Error::Database(error) = error {
         return error.code().is_some_and(|code| {
             matches!(&*code, "57P01" | "57P02" | "57P03") || code.starts_with("08")
@@ -401,6 +401,56 @@ impl ChangesetLog for PostgresChangesetLog {
             (Some(parent), _) => Err(ChangesetLogError::NotFound(*parent)),
             (None, None) => Ok(Some(chain)),
             (None, Some(base)) => self.beyond(column, base).await,
+        }
+    }
+
+    async fn first_parents(
+        &self,
+        repository: RepositoryId,
+        head: Address,
+        limit: usize,
+    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let column = repository_column(repository)?;
+        let rows = i64::try_from(limit).unwrap_or(i64::MAX);
+        // The first parent's offset in the encoding is the one `first_parent_chain` reads.
+        let encodings = retry::idempotent(|| async move {
+            self.statements
+                .query_scalar::<Vec<u8>>(
+                    "with recursive chain (depth, encoding) as ( \
+                     select 0, encoding from changesets where repository = $1 and id = $2 \
+                     union all \
+                     select chain.depth + 1, parent.encoding \
+                     from chain join changesets parent \
+                       on parent.repository = $1 \
+                      and parent.id = substring(chain.encoding from 12 for 32) \
+                     where get_byte(chain.encoding, 0) = 1 \
+                       and substring(chain.encoding from 3 for 4) <> '\\x00000000'::bytea \
+                       and chain.depth + 1 < $3 \
+                 ) select encoding from chain order by depth",
+                )
+                .bind(column)
+                .bind(head.digest().as_slice())
+                .bind(rows)
+                .fetch_all(&self.pool)
+                .await
+        })
+        .await
+        .map_err(backend)?;
+        let mut chain = Vec::with_capacity(encodings.len());
+        for encoding in encodings {
+            let id = Address::of(&encoding);
+            chain.push((id, Changeset::decode(&encoding).map_err(backend)?));
+        }
+        // A chain shorter than asked ends at a first changeset, or at one the log lacks.
+        let Some((_, last)) = chain.last() else {
+            return Err(ChangesetLogError::NotFound(head));
+        };
+        match last.parents.first() {
+            Some(parent) if chain.len() < limit => Err(ChangesetLogError::NotFound(*parent)),
+            _ => Ok(chain),
         }
     }
 

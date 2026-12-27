@@ -145,6 +145,20 @@ async fn insert_refresh_token(
     Ok(())
 }
 
+/// Whether the person named `subject` is suspended, read on `connection` under a lock that a
+/// suspension's update waits for, and that waits for one, until the transaction ends. A subject no
+/// person has is not. Taken before any row of the grants, as a suspension takes the person's row
+/// before their grants', so that the two wait for each other rather than deadlock.
+async fn suspended(connection: &mut PgConnection, subject: &str) -> Result<bool, GrantStoreError> {
+    let suspended: Option<bool> =
+        sqlx::query_scalar("select suspended from login.people where subject = $1::uuid for share")
+            .bind(subject)
+            .fetch_optional(connection)
+            .await
+            .map_err(unavailable)?;
+    Ok(suspended == Some(true))
+}
+
 #[async_trait::async_trait]
 impl GrantStore for PostgresGrantStore {
     async fn put_device_authorization(
@@ -298,8 +312,9 @@ impl GrantStore for PostgresGrantStore {
             .map_err(unavailable)?;
         sqlx::query(
             "insert into login.authorization_codes \
-             (code_hash, client_id, redirect_uri, code_challenge, scope, subject, expires_at) \
-             values ($1, $2, $3, $4, $5, $6::uuid, $7)",
+             (code_hash, client_id, redirect_uri, code_challenge, scope, subject, expires_at, \
+              nonce, authenticated_at) \
+             values ($1, $2, $3, $4, $5, $6::uuid, $7, $8, $9)",
         )
         .bind(code.code.as_bytes().as_slice())
         .bind(code.client_id.as_str())
@@ -308,6 +323,8 @@ impl GrantStore for PostgresGrantStore {
         .bind(code.scope.to_string())
         .bind(code.subject.to_string())
         .bind(code.expires_at)
+        .bind(code.nonce.as_deref())
+        .bind(code.authenticated_at)
         .execute(&mut *transaction)
         .await
         .map_err(unavailable)?;
@@ -327,21 +344,33 @@ impl GrantStore for PostgresGrantStore {
             i64,
             bool,
             Option<String>,
+            Option<String>,
+            Option<i64>,
         );
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
         // The row is locked as it is read, so of two redemptions of one code the second finds it
         // redeemed, and a grant being created for it is revoked once that commits.
         let row: Option<Row> = sqlx::query_as(
             "select client_id, redirect_uri, code_challenge, scope, subject::text, expires_at, \
-               redeemed, grant_id::text \
+               redeemed, grant_id::text, nonce, authenticated_at \
              from login.authorization_codes where code_hash = $1 for update",
         )
         .bind(code.as_bytes().as_slice())
         .fetch_optional(&mut *transaction)
         .await
         .map_err(unavailable)?;
-        let Some((client_id, redirect_uri, challenge, scope, subject, expires_at, redeemed, grant)) =
-            row
+        let Some((
+            client_id,
+            redirect_uri,
+            challenge,
+            scope,
+            subject,
+            expires_at,
+            redeemed,
+            grant,
+            nonce,
+            authenticated_at,
+        )) = row
         else {
             return Ok(CodeRedemption::Unknown);
         };
@@ -372,6 +401,8 @@ impl GrantStore for PostgresGrantStore {
                 .map_err(|_| corrupt("code challenge"))?,
             scope: parse(&scope, "scope")?,
             subject: parse(&subject, "subject")?,
+            nonce,
+            authenticated_at,
             expires_at,
         };
         sqlx::query("update login.authorization_codes set redeemed = true where code_hash = $1")
@@ -392,6 +423,9 @@ impl GrantStore for PostgresGrantStore {
         now: i64,
     ) -> Result<bool, GrantStoreError> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        if suspended(&mut transaction, &grant.subject.to_string()).await? {
+            return Ok(false);
+        }
         // A forgotten grant takes its tokens with it.
         sqlx::query("delete from login.grants where expires_at <= $1")
             .bind(now)
@@ -479,6 +513,22 @@ impl GrantStore for PostgresGrantStore {
         now: i64,
     ) -> Result<bool, GrantStoreError> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;
+        // The subject of a grant never changes, so it is read before the person's row is locked.
+        let subject: Option<String> = sqlx::query_scalar(
+            "select g.subject::text \
+             from login.refresh_tokens r join login.grants g on g.id = r.grant_id \
+             where r.token_hash = $1",
+        )
+        .bind(used.as_bytes().as_slice())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        let Some(subject) = subject else {
+            return Ok(false);
+        };
+        if suspended(&mut transaction, &subject).await? {
+            return Ok(false);
+        }
         // The update locks the token's row, so of two rotations of one token the second finds it
         // used.
         let grant: Option<String> = sqlx::query_scalar(
@@ -500,12 +550,18 @@ impl GrantStore for PostgresGrantStore {
         }
         insert_refresh_token(&mut transaction, next).await?;
         insert_access_token(&mut transaction, access).await?;
-        sqlx::query("update login.grants set expires_at = $2 where id = $1::uuid")
-            .bind(grant)
-            .bind(next.expires_at.max(access.expires_at))
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
+        // The update of the token locks no row of the grant, so a revocation may have come since.
+        let extended = sqlx::query(
+            "update login.grants set expires_at = $2 where id = $1::uuid and not revoked",
+        )
+        .bind(grant)
+        .bind(next.expires_at.max(access.expires_at))
+        .execute(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        if extended.rows_affected() != 1 {
+            return Ok(false);
+        }
         transaction.commit().await.map_err(unavailable)?;
         Ok(true)
     }

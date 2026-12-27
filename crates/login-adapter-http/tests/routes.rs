@@ -49,6 +49,10 @@ async fn discovery_names_the_served_endpoints_under_the_issuer() {
         json!(format!("{ISSUER}/oauth/device_authorization"))
     );
     assert_eq!(
+        document["revocation_endpoint"],
+        json!(format!("{ISSUER}/oauth/revoke"))
+    );
+    assert_eq!(
         document["introspection_endpoint"],
         json!(format!("{ISSUER}/oauth/introspect"))
     );
@@ -56,8 +60,38 @@ async fn discovery_names_the_served_endpoints_under_the_issuer() {
         document["code_challenge_methods_supported"],
         json!(["S256"])
     );
-    assert_eq!(document.get("authorization_endpoint"), None);
-    assert_eq!(document["scopes_supported"], json!(["offline_access"]));
+    assert_eq!(
+        document["authorization_endpoint"],
+        json!(format!("{ISSUER}/authorize"))
+    );
+    assert_eq!(document["response_types_supported"], json!(["code"]));
+    assert_eq!(document["subject_types_supported"], json!(["public"]));
+    assert_eq!(
+        document["id_token_signing_alg_values_supported"],
+        json!(["ES256"])
+    );
+    assert_eq!(
+        document["scopes_supported"],
+        json!(["openid", "profile", "offline_access"])
+    );
+    assert_eq!(
+        document["grant_types_supported"],
+        json!([
+            "authorization_code",
+            "urn:ietf:params:oauth:grant-type:device_code",
+            "refresh_token"
+        ])
+    );
+    for claim in ["auth_time", "name", "nonce"] {
+        assert!(
+            document["claims_supported"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(claim)),
+            "{claim}"
+        );
+    }
+    assert_eq!(document["request_uri_parameter_supported"], json!(false));
 }
 
 #[tokio::test]
@@ -67,7 +101,7 @@ async fn the_keys_are_served_with_how_long_they_may_be_cached() {
     let answer = send(&harness.router, get("/.well-known/jwks.json")).await;
 
     assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(answer.json(), json!({ "keys": [] }));
+    assert_eq!(answer.json()["keys"][0]["kid"], json!("k-1"));
     assert_eq!(
         answer
             .headers
@@ -129,6 +163,7 @@ async fn a_device_flow_ends_in_a_bearer_token_that_introspects_as_active() {
     assert_eq!(issued["expires_in"], json!(3_600));
     assert_eq!(issued["scope"], json!("openid"));
     assert_eq!(issued.get("refresh_token"), None);
+    assert!(issued["id_token"].is_string(), "{issued}");
 
     let token = issued["access_token"].as_str().unwrap();
     let introspected = send(
@@ -148,6 +183,55 @@ async fn a_device_flow_ends_in_a_bearer_token_that_introspects_as_active() {
     assert_eq!(introspected["iss"], json!(ISSUER));
     assert_eq!(introspected["client_id"], json!("ch"));
     assert_eq!(introspected["exp"], json!(NOW + 5 + 3_600));
+}
+
+#[tokio::test]
+async fn a_revoked_refresh_token_is_refused_and_another_clients_is_answered_the_same() {
+    let harness = harness();
+    let router = &harness.router;
+    let started = send(
+        router,
+        post(
+            "/oauth/device_authorization",
+            "client_id=ch&scope=openid+offline_access",
+            None,
+        ),
+    )
+    .await
+    .json();
+    harness
+        .provider
+        .decide(
+            started["user_code"].as_str().unwrap(),
+            Decision::Approve(Subject::new_v7(1_766_000_000_000, [3; ID_RANDOM_BYTES])),
+            NOW,
+        )
+        .await
+        .unwrap();
+    let device_code = started["device_code"].as_str().unwrap();
+    let issued = send(router, post("/oauth/token", &poll(device_code), None)).await;
+    let mut token = issued.json()["refresh_token"].as_str().unwrap().to_owned();
+
+    for (client_id, status) in [
+        ("codehub-web", StatusCode::OK),
+        ("ch", StatusCode::BAD_REQUEST),
+    ] {
+        let body = format!("token={token}&token_type_hint=refresh_token&client_id={client_id}");
+        let revoked = send(router, post("/oauth/revoke", &body, None)).await;
+        assert_eq!(revoked.status, StatusCode::OK, "{client_id}");
+        assert_eq!(revoked.text, "", "{client_id}");
+
+        let refresh = format!("grant_type=refresh_token&client_id=ch&refresh_token={token}");
+        let refreshed = send(router, post("/oauth/token", &refresh, None)).await;
+        assert_eq!(refreshed.status, status, "{client_id}");
+        if let Some(next) = refreshed.json()["refresh_token"].as_str() {
+            token = next.to_owned();
+        }
+    }
+
+    let refused = send(router, post("/oauth/revoke", "client_id=ch", None)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.json()["error"], json!("invalid_request"));
 }
 
 #[tokio::test]
@@ -293,6 +377,23 @@ async fn the_device_authorization_endpoint_refuses_an_unknown_client_and_scope()
 }
 
 #[tokio::test]
+async fn a_device_authorization_over_its_addresss_limit_is_answered_429_and_keeps_nothing() {
+    let harness = harness();
+    let start = || post("/oauth/device_authorization", "client_id=ch", None);
+    for _ in 0..30 {
+        assert_eq!(send(&harness.router, start()).await.status, StatusCode::OK);
+    }
+
+    let limited = send(&harness.router, start()).await;
+
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers.get("retry-after").unwrap(), "600");
+    let limited = limited.json();
+    assert_eq!(limited["error"], json!("temporarily_unavailable"));
+    assert_eq!(limited.get("device_code"), None);
+}
+
+#[tokio::test]
 async fn readiness_answers_503_with_the_reason_while_a_dependency_does_not_answer() {
     let harness = harness();
     let router = &harness.router;
@@ -324,7 +425,7 @@ async fn a_request_past_the_most_in_flight_is_answered_503_and_the_probes_still_
     let stalled = tokio::spawn(async move { send(&router, get("/.well-known/jwks.json")).await });
     signer.asked.notified().await;
 
-    let turned_away = send(&harness.router, get("/.well-known/openid-configuration")).await;
+    let turned_away = send(&harness.router, get("/sign-in")).await;
     assert_eq!(turned_away.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         turned_away
@@ -345,9 +446,7 @@ async fn a_request_past_the_most_in_flight_is_answered_503_and_the_probes_still_
     stalled.abort();
     let _ = stalled.await;
     assert_eq!(
-        send(&harness.router, get("/.well-known/openid-configuration"))
-            .await
-            .status,
+        send(&harness.router, get("/sign-in")).await.status,
         StatusCode::OK
     );
 }

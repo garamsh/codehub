@@ -82,8 +82,7 @@ async fn a_deletion_does_not_reach_a_hidden_repository_which_a_deleted_organisat
         .unwrap();
     let deletion = Deletion {
         at: 1_000,
-        by: ada.principal().id(),
-        actor: None,
+        by: (&ada).into(),
     };
 
     assert_eq!(

@@ -8,7 +8,7 @@ use adapter_postgres::{Database, PostgresOptions};
 use clap::Args;
 
 use crate::Error;
-use crate::settings::{DatabaseOptions, redact_url};
+use crate::redact::redact_url;
 
 /// The connections a migration needs: the lock and the migration run on one.
 const MIGRATION_POOL_SIZE: u32 = 2;
@@ -115,9 +115,47 @@ pub(crate) async fn open_for_migration(
     .map_err(Error::Database)
 }
 
+/// The database every role reaches.
+#[derive(Args)]
+pub struct DatabaseOptions {
+    /// The URL of the PostgreSQL database holding the metadata.
+    #[arg(long, env = "CODEHUB_POSTGRES_URL", hide_env_values = true)]
+    pub postgres_url: String,
+    /// The most connections this server process holds open to PostgreSQL. The sum over all server
+    /// processes must stay below PostgreSQL's `max_connections`, less the connections other
+    /// clients use (ADR 0037). At least 2: a check of the object store's mark holds one
+    /// connection for its lock while it writes on another (issue #468).
+    #[arg(
+        long,
+        env = "CODEHUB_POSTGRES_POOL_SIZE",
+        default_value_t = 40,
+        value_parser = clap::value_parser!(u32).range(2..)
+    )]
+    pub postgres_pool_size: u32,
+    #[command(flatten)]
+    /// How the pool to the primary behaves (ADR 0054).
+    pub postgres: PostgresSettings,
+}
+
+impl fmt::Debug for DatabaseOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            postgres_url,
+            postgres_pool_size,
+            postgres,
+        } = self;
+        f.debug_struct("DatabaseOptions")
+            .field("postgres_url", &redact_url(postgres_url))
+            .field("postgres_pool_size", postgres_pool_size)
+            .field("postgres", postgres)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::settings::{Cli, Role};
+    use crate::test_settings::command_line;
 
     fn migrate(words: &[&str]) -> crate::settings::MigrateOptions {
         let line = std::iter::once("codehub")
@@ -132,6 +170,7 @@ mod tests {
             | Role::All(_)
             | Role::Bundle(_)
             | Role::Login(_)
+            | Role::LoginInviteAdmin(_)
             | Role::Web(_)
             | Role::Bucket(_)) => {
                 panic!("not the migrate role: {other:?}")
@@ -173,5 +212,19 @@ mod tests {
         let printed = format!("{options:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(printed.contains("direct"), "{printed}");
+    }
+
+    #[test]
+    fn refuses_a_pool_of_one_connection_on_which_a_check_of_the_mark_cannot_run() {
+        let pool = |size: &str| {
+            command_line(&[
+                "migrate",
+                "--postgres-url=postgres://db.example/codehub",
+                &format!("--postgres-pool-size={size}"),
+            ])
+        };
+        assert!(Cli::try_from_args(pool("1")).is_err());
+        // The control: two connections are enough.
+        assert!(Cli::try_from_args(pool("2")).is_ok());
     }
 }

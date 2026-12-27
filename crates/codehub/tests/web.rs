@@ -207,3 +207,152 @@ async fn web_does_not_start_without_its_metrics_address_or_its_sealer() {
     // The control: with every setting given, it starts.
     start(&issuer().await);
 }
+
+/// What `command` wrote to stderr as it refused to start, within the bound; a panic where it
+/// still runs at the bound.
+#[cfg(test)]
+fn refused(mut command: Command) -> String {
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + BOUND;
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the role started");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A PEM PKCS#8 P-256 key in `root`, the path it is at.
+#[cfg(test)]
+fn client_key(root: &std::path::Path) -> String {
+    use base64::Engine as _;
+    let pkcs8 = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
+        &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &aws_lc_rs::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(pkcs8.as_ref())
+    );
+    let path = root.join("client.pem");
+    std::fs::write(&path, pem).unwrap();
+    path.display().to_string()
+}
+
+#[tokio::test]
+async fn web_refuses_a_client_signer_beside_none_and_private_key_jwt_without_its_signer_or_key() {
+    let root = root();
+    let key = client_key(&root.0);
+    let issuer = issuer().await;
+    let base = settings(&issuer, &root.0);
+    let with = |extra: &[(&'static str, &str)]| {
+        let mut settings = base.clone();
+        settings.extend(
+            extra
+                .iter()
+                .map(|(name, value)| (*name, (*value).to_owned())),
+        );
+        settings
+    };
+    for (extra, named) in [
+        (
+            &[("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt")][..],
+            "CODEHUB_WEB_CLIENT_SIGNER",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "file"),
+            ][..],
+            "CODEHUB_WEB_CLIENT_KEY_FILE",
+        ),
+        (
+            &[("CODEHUB_WEB_CLIENT_SIGNER", "file")][..],
+            "with none the role is a public client",
+        ),
+        (
+            &[("CODEHUB_WEB_CLIENT_KEY_FILE", key.as_str())][..],
+            "with none the role is a public client",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "transit"),
+                ("CODEHUB_WEB_CLIENT_KEY_FILE", key.as_str()),
+            ][..],
+            "not transit",
+        ),
+        (
+            &[("CODEHUB_WEB_CLIENT_TRANSIT_KEY", "codehub-web-client")][..],
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY goes with CODEHUB_WEB_CLIENT_SIGNER=transit",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "file"),
+                ("CODEHUB_WEB_CLIENT_KEY_FILE", key.as_str()),
+                ("CODEHUB_WEB_CLIENT_TRANSIT_KEY", "codehub-web-client"),
+            ][..],
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY goes with CODEHUB_WEB_CLIENT_SIGNER=transit",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "file"),
+                ("CODEHUB_WEB_CLIENT_KEY_FILE", key.as_str()),
+                ("CODEHUB_WEB_CLIENT_KEY_ID", ""),
+            ][..],
+            "CODEHUB_WEB_CLIENT_KEY_ID: empty",
+        ),
+        (
+            &[
+                ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+                ("CODEHUB_WEB_CLIENT_SIGNER", "transit"),
+                ("CODEHUB_WEB_CLIENT_TRANSIT_KEY", ""),
+            ][..],
+            "CODEHUB_WEB_CLIENT_TRANSIT_KEY: empty",
+        ),
+    ] {
+        let stderr = refused(command(&with(extra), None));
+        assert!(stderr.contains(named), "{extra:?}: {stderr}");
+    }
+    // The session's Transit key is not the client's either.
+    let stderr = refused(command(
+        &with(&[
+            ("CODEHUB_WEB_SEALER", "transit"),
+            ("CODEHUB_TRANSIT_ADDR", "https://openbao.example"),
+            ("CODEHUB_TRANSIT_ROLE", "codehub-web"),
+            ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+            ("CODEHUB_WEB_CLIENT_SIGNER", "transit"),
+            ("CODEHUB_WEB_CLIENT_TRANSIT_KEY", "codehub-web"),
+        ]),
+        Some("CODEHUB_WEB_KEY_FILE"),
+    ));
+    assert!(
+        stderr.contains("CODEHUB_WEB_CLIENT_TRANSIT_KEY and CODEHUB_WEB_TRANSIT_KEY"),
+        "{stderr}"
+    );
+    // The control: a signer and its key beside private-key-jwt start.
+    let mut child = command(
+        &with(&[
+            ("CODEHUB_WEB_CLIENT_AUTH", "private-key-jwt"),
+            ("CODEHUB_WEB_CLIENT_SIGNER", "file"),
+            ("CODEHUB_WEB_CLIENT_KEY_FILE", key.as_str()),
+        ]),
+        None,
+    )
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let first = lines.next().unwrap().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(first.starts_with("codehub listening on "), "{first}");
+}

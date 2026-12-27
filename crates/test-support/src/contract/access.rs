@@ -416,7 +416,12 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
     let not_found = |id| SourceControlError::Access(AccessError::RepositoryNotFound(id));
 
     // Control: the admin reads and sees the history.
-    assert!(source_control.read_file(&ada, repo.id, &path).await.is_ok());
+    assert!(
+        source_control
+            .read_file(&ada, repo.id, None, &path)
+            .await
+            .is_ok()
+    );
     assert_eq!(
         source_control
             .history(&ada, repo.id, None, &path, Walk::Every)
@@ -426,7 +431,10 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
     );
 
     assert_eq!(
-        source_control.read_file(&eve, repo.id, &path).await.err(),
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .err(),
         Some(not_found(repo.id))
     );
     assert_eq!(
@@ -437,7 +445,10 @@ pub async fn a_non_member_reads_and_asks_for_history_as_of_a_missing_repository<
     );
     // Nothing else tells it from a repository that does not exist.
     assert_eq!(
-        source_control.read_file(&ada, missing, &path).await.err(),
+        source_control
+            .read_file(&ada, missing, None, &path)
+            .await
+            .err(),
         Some(not_found(missing))
     );
     assert_eq!(
@@ -550,6 +561,8 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
             holds: harness.holds().clone(),
             log: harness.log().clone(),
             derived: harness.derived().clone(),
+            commits: harness.commits().clone(),
+            landings: harness.landings(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -562,7 +575,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
     );
 
     assert_eq!(
-        down.read_file(&ada, repo.id, &path).await.err(),
+        down.read_file(&ada, repo.id, None, &path).await.err(),
         Some(SourceControlError::Access(AccessError::Authorisation(
             AuthorisationError::Backend("down".to_owned())
         )))
@@ -571,7 +584,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
     assert!(
         harness
             .source_control()
-            .read_file(&ada, repo.id, &path)
+            .read_file(&ada, repo.id, None, &path)
             .await
             .is_ok()
     );
@@ -610,8 +623,12 @@ impl AuthorisationDecision for CountsCalls {
     }
 }
 
-/// A landing of many paths asks the decision port once.
-pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>() {
+/// A landing asks an outside decision point about many paths together: once whether they may be
+/// written, and once whether they may be read, which one question cannot ask since it names one
+/// action.
+pub async fn a_landing_of_many_paths_asks_the_decision_port_once_to_write_and_once_to_read<
+    H: Deployment,
+>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
@@ -634,6 +651,8 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
             holds: harness.holds().clone(),
             log: harness.log().clone(),
             derived: harness.derived().clone(),
+            commits: harness.commits().clone(),
+            landings: harness.landings(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -650,20 +669,20 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
     };
 
     source_control
-        .land(&ada, repo.id, &draft("many"), landing("many"))
+        .land(&ada, repo.id, &draft("many"), landing("many"), None)
         .await
         .unwrap();
 
-    assert_eq!(counted.many.load(Ordering::SeqCst), 1);
+    assert_eq!(counted.many.load(Ordering::SeqCst), 2);
     assert_eq!(counted.single_paths.load(Ordering::SeqCst), 0);
     assert_eq!(repo.read("b/d").await.as_deref(), Some("d\n"));
 
-    // Control: a landing of one path asks once too, so the count does not follow the paths.
+    // Control: a landing of one path asks as often, so the count does not follow the paths.
     source_control
-        .land(&ada, repo.id, &draft("one"), landing("one"))
+        .land(&ada, repo.id, &draft("one"), landing("one"), None)
         .await
         .unwrap();
-    assert_eq!(counted.many.load(Ordering::SeqCst), 2);
+    assert_eq!(counted.many.load(Ordering::SeqCst), 4);
 }
 
 /// The decision on `action` for `subject` on the whole of repository `repo` of `acme`.

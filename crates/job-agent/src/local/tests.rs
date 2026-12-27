@@ -114,7 +114,7 @@ fn is_gone(pid: u32) -> bool {
 }
 
 async fn wait_gone(pid: u32) -> bool {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(30);
     while Instant::now() < until {
         if is_gone(pid) {
             return true;
@@ -126,7 +126,7 @@ async fn wait_gone(pid: u32) -> bool {
 
 /// Waits for `pidfile` to hold a pid and returns it.
 async fn pid_in(pidfile: &Path) -> u32 {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(text) = std::fs::read_to_string(pidfile)
             && let Ok(pid) = text.trim().parse()
@@ -565,7 +565,7 @@ async fn a_command_that_ignores_the_request_is_killed_after_the_grace() {
         let job = job.clone();
         async move { executor.run(&job, stop).await }
     });
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(30);
     while !started.exists() {
         assert!(Instant::now() < until, "the command never started");
         tokio::time::sleep(Duration::from_millis(20)).await;

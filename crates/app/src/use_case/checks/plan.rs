@@ -37,18 +37,29 @@ pub(crate) struct PlanPorts {
 /// it is cached.
 type Cached = Option<(CheckKey, Address)>;
 
-/// The plan of the draft `draft` of `repository`: the draft rebased onto `main` as landing would,
-/// its definitions read from the resulting tree, and each check's key looked up.
-///
-/// A check whose needs all have keys has its own key computed from its input files and the keys
-/// and outputs of its needs, as queueing a landing computes it. A check one of whose needs would
-/// run has no key yet and would run.
+/// The plan of the draft `draft` of `repository`, as [`plan_of`] makes it.
 pub(crate) async fn plan(
     ports: &PlanPorts,
     repository: RepositoryId,
     draft: &DraftId,
 ) -> Result<Plan, PlanError> {
     let staged = ports.drafts.get(repository, draft).await?;
+    let (plan, _) = plan_of(ports, repository, staged.base, staged.changes).await?;
+    Ok(plan)
+}
+
+/// The plan of `staged`'s changes on `base`: they are rebased onto `main` as landing would, the
+/// definitions read from the resulting tree, and each check's key looked up.
+///
+/// A check whose needs all have keys has its own key computed from its input files and the keys
+/// and outputs of its needs, as queueing a landing computes it. A check one of whose needs would
+/// run has no key yet and would run.
+pub(crate) async fn plan_of(
+    ports: &PlanPorts,
+    repository: RepositoryId,
+    base: Option<Address>,
+    staged: BTreeMap<Path, Change>,
+) -> Result<(Plan, Vec<CheckDefinition>), PlanError> {
     let main = ports.log.read_ref(repository, Ref::Main).await?;
     let before = match main {
         Some(main) => {
@@ -62,11 +73,12 @@ pub(crate) async fn plan(
         &*ports.log,
         &*ports.derived,
         repository,
-        staged.base,
+        base,
         main,
-        staged.changes,
+        staged,
     )
-    .await?;
+    .await?
+    .changes;
 
     let mut after = before.clone();
     for (path, change) in changes {
@@ -159,5 +171,5 @@ pub(crate) async fn plan(
             outcome,
         });
     }
-    Ok(Plan { checks })
+    Ok((Plan { checks }, definitions))
 }

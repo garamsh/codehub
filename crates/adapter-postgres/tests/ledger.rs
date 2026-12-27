@@ -69,7 +69,7 @@ fn header(at: i64) -> Header {
 fn commit(byte: u8) -> Commit {
     Commit {
         name: CommitName::Sha1([byte; 20]),
-        digest: ContentDigest::from_bytes([byte; 32]),
+        digest: ContentDigest::V1([byte; 32]),
     }
 }
 
@@ -335,6 +335,7 @@ async fn removing_a_body_empties_the_request_its_attempt_kept_and_keeps_the_row(
         kind: Kind::Approve,
         content: Content {
             conclusion: Some("yes".parse().unwrap()),
+            ..Content::default()
         },
         replaces: None,
         body: Some(body.digest()),

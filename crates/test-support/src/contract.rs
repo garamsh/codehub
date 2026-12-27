@@ -11,17 +11,23 @@ pub mod access;
 pub mod actors;
 pub mod blame;
 pub mod cache_refs;
+pub mod changesets;
 pub mod check_planning;
 pub mod checks;
 pub mod collection;
+pub mod commits;
 pub mod deletion;
+pub mod follower;
 pub mod history;
 pub mod identity_tokens;
 pub mod job_api;
 pub mod job_queue;
 pub mod landing;
+pub mod landings;
 pub mod large_files;
 pub mod ledger;
+pub mod listing;
+pub mod member_listings;
 mod merged;
 pub mod npm;
 pub mod object_store;
@@ -30,6 +36,7 @@ pub mod partial_reader;
 pub mod permissions;
 pub mod principals;
 mod recorded_derived;
+pub mod recorded_landing;
 pub mod registry_token;
 pub mod release_refs;
 pub mod reverts;
@@ -38,6 +45,7 @@ pub mod runners;
 pub mod runs;
 pub mod scoping;
 pub mod secrets;
+pub mod statements;
 pub mod uploads;
 pub mod workspace;
 
@@ -56,7 +64,7 @@ use app::domain::organisation::credential::{Credential, Presentation};
 use app::domain::organisation::delegation::{Delegation, Scope};
 use app::domain::organisation::deletion::Retention;
 use app::domain::organisation::name::{DraftName, OrganisationName, RepositoryName};
-use app::domain::organisation::principal::{Caller, Identity, PrincipalId};
+use app::domain::organisation::principal::{Caller, ChangedBy, Identity, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::domain::store::file::{File, FileKind};
@@ -67,6 +75,7 @@ use app::domain::workspaces::draft::DraftId;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_planning::CheckPlanning;
+use app::port::driven::checks::check_positions::CheckPositions;
 use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::job_secrets::JobSecrets;
 use app::port::driven::checks::owed_checks::OwedChecks;
@@ -74,7 +83,9 @@ use app::port::driven::checks::runner_registry::RunnerRegistry;
 use app::port::driven::index::derived_data::DerivedData;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
 use app::port::driven::ledger::release_refs::ReleaseRefs;
-use app::port::driven::organisation::authorisation_decision::AuthorisationDecision;
+use app::port::driven::organisation::authorisation_decision::{
+    AuthorisationDecision, OUTSIDE_LIMIT,
+};
 use app::port::driven::organisation::directory_changes::{
     ChangeKind, DirectoryChanges, RepositoryChange,
 };
@@ -84,6 +95,7 @@ use app::port::driven::organisation::principal_directory::PrincipalDirectory;
 use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use app::port::driven::registry::package_index::PackageIndex;
 use app::port::driven::store::collection_marks::CollectionMarks;
+use app::port::driven::store::commits::Commits;
 use app::port::driven::store::content_holds::ContentHolds;
 use app::port::driven::store::content_holds::Registered;
 use app::port::driven::store::object_store::ObjectStore;
@@ -94,7 +106,8 @@ use app::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::port::driving::store::upload::Registering;
 use app::port::driving::workspaces::source_control::Landing;
 use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
-use app::use_case::assembly::Assembly;
+use app::use_case::assembly::{Assembly, check_follower};
+use app::use_case::checks::check_follower::Pass;
 use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::ledger::landing_attempts::LandingAttempts;
@@ -110,6 +123,8 @@ use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceCon
 use chunking::ChunkList;
 
 use self::runner_deployment::LEASE;
+use ::ledger::port::driven::landings::Landings;
+use ::ledger::port::driven::ledger::Ledger;
 
 /// The URL the deployment's npm registries are reached at.
 pub const NPM_URL: &str = "https://codehub.test";
@@ -131,8 +146,12 @@ pub trait Deployment: Sized + Send + Sync {
     type Log: ChangesetLog + 'static;
     /// The owed checks.
     type Owed: OwedChecks + 'static;
+    /// The positions checks are planned to.
+    type Positions: CheckPositions + 'static;
     /// The derived data.
     type Derived: DerivedData + 'static;
+    /// The commits, which the log and the derived data read.
+    type Commits: Commits + 'static;
     /// The draft store.
     type Drafts: DraftStore + 'static;
     /// The repository directory.
@@ -179,8 +198,16 @@ pub trait Deployment: Sized + Send + Sync {
     fn log(&self) -> &Arc<Self::Log>;
     /// The owed checks, over the entries the log's swaps of `main` write.
     fn owed(&self) -> &Arc<Self::Owed>;
+    /// The positions checks are planned to, over the log's `main`s.
+    fn positions(&self) -> &Arc<Self::Positions>;
     /// The derived data.
     fn derived(&self) -> &Arc<Self::Derived>;
+    /// The commits.
+    fn commits(&self) -> &Arc<Self::Commits>;
+    /// The landings, which move the log's `main`.
+    fn landings(&self) -> Arc<dyn Landings>;
+    /// The ledger they are recorded in.
+    fn ledger(&self) -> Arc<dyn Ledger>;
     /// The draft store.
     fn drafts(&self) -> &Arc<Self::Drafts>;
     /// The repository directory.
@@ -237,6 +264,10 @@ pub trait Deployment: Sized + Send + Sync {
     /// The job secrets.
     fn job_secrets(&self) -> &Arc<Self::Secrets>;
 
+    /// Forgets the SHA-256 kept of every file of `repository`, as for files that were named
+    /// before any was kept.
+    fn forget_file_sha256(&self, repository: RepositoryId) -> impl Future<Output = ()> + Send;
+
     /// Where the job secrets are kept, sealed by the in-memory sealer.
     fn vault(&self) -> JobSecretVault {
         let store: Arc<dyn JobSecrets> = self.job_secrets().clone();
@@ -254,6 +285,25 @@ pub trait Deployment: Sized + Send + Sync {
         kind: ChangeKind,
     ) -> impl Future<Output = RepositoryChange> + Send;
 
+    /// Plans the checks of everything that has arrived on a `main`, as the check follower of a
+    /// worker does (ADR 0118), with 0 as the time of any revert it leads to. A repository whose
+    /// planning fails is left claimed, and its failure is in the test's output.
+    fn follow(&self) -> impl Future<Output = ()> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let assembly = self.assembly();
+            let follower = check_follower(
+                assembly.post_land_checks_adapters(),
+                assembly.marks.clone(),
+                assembly.attempts,
+                Arc::new(At(0)),
+            );
+            while matches!(follower.pass().await, Pass::Planned | Pass::Failed) {}
+        }
+    }
+
     /// The driving ports over this deployment's adapters, assembled as the application ships
     /// them, with members administered by codehub, uploads up to [`MAX_UPLOAD_SIZE`] bytes, the
     /// lease [`LEASE`] and the SPIFFE IDs [`SPIFFE_GRANTS`] grants.
@@ -265,7 +315,10 @@ pub trait Deployment: Sized + Send + Sync {
             marks: self.marks().clone(),
             log: self.log().clone(),
             owed: self.owed().clone(),
+            positions: self.positions().clone(),
             derived: self.derived().clone(),
+            commits: self.commits().clone(),
+            landings: self.landings(),
             drafts: self.drafts().clone(),
             directory: self.directory().clone(),
             authorisation: self.authorisation().clone(),
@@ -285,6 +338,8 @@ pub trait Deployment: Sized + Send + Sync {
             max_upload_size: MAX_UPLOAD_SIZE,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::default(),
+            outside_limit: OUTSIDE_LIMIT,
+            pause: |time| Box::pin(tokio::time::sleep(time)),
             lease: LEASE,
             idle_expiry: None,
             spiffe: SPIFFE_GRANTS.parse().unwrap(),
@@ -319,6 +374,8 @@ pub trait Deployment: Sized + Send + Sync {
                 holds: assembly.holds,
                 log: assembly.log,
                 derived: assembly.derived,
+                commits: assembly.commits,
+                landings: assembly.landings,
                 drafts: assembly.drafts,
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,
@@ -408,6 +465,16 @@ pub trait Deployment: Sized + Send + Sync {
                 .unwrap();
             Repo { harness: self, id }
         }
+    }
+}
+
+/// A party that is a member nowhere, for a change a test makes with no use case to allow it.
+#[must_use]
+pub fn someone() -> ChangedBy {
+    ChangedBy {
+        principal: PrincipalId::new_v7(1, [1; 10]),
+        actor: None,
+        as_administrator: false,
     }
 }
 
@@ -724,8 +791,9 @@ impl<H: Deployment> Repo<'_, H> {
         };
         self.harness
             .source_control()
-            .land(caller, self.id, draft, landing)
+            .land(caller, self.id, draft, landing, None)
             .await
+            .map(|landed| landed.changeset)
     }
 
     /// Where `main` points.

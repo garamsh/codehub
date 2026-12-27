@@ -53,6 +53,24 @@ pub fn named_exactly(named: &[Option<BodyDigest>], bodies: &[Body]) -> bool {
     named == given
 }
 
+/// Whether the body `used` among `bodies` says whose permissions they were, where the record names
+/// one: a list of no grant and of no question says nobody's. Only a revert codehub makes by itself used nobody's (ADR 0128).
+#[must_use]
+pub fn says_whose(used: Option<BodyDigest>, bodies: &[Body]) -> bool {
+    // Within a string of RFC 8785's bytes a quote follows a backslash, so neither is found there.
+    let named = |body: &Body, field: &[u8]| {
+        body.bytes()
+            .windows(field.len())
+            .any(|window| window == field)
+    };
+    used.is_none_or(|used| {
+        bodies.iter().any(|body| {
+            body.digest() == used
+                && (named(body, b"\"grants\":[") || named(body, b"\"questions\":["))
+        })
+    })
+}
+
 /// Who a grant is to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Holder {
@@ -76,6 +94,27 @@ pub struct Grant {
 }
 
 impl Grant {
+    /// The role of an administrator, which allows every action in its organisation and is no
+    /// grant: `principal` held it at the copy's number (ADR 0128).
+    #[must_use]
+    pub fn admin(principal: Id) -> Self {
+        Self {
+            holder: Holder::Principal(principal),
+            action: Text::from("admin"),
+            prefix: Text::from(""),
+        }
+    }
+
+    /// Whether its prefix covers `path`, by whole components; the empty prefix covers every path.
+    #[must_use]
+    pub fn covers(&self, path: &[u8]) -> bool {
+        let prefix = self.prefix.as_bytes();
+        prefix.is_empty()
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+    }
+
     fn key(&self) -> (Option<Id>, Option<&Text>, &Text, &Text) {
         let (principal, team) = match &self.holder {
             Holder::Principal(principal) => (Some(*principal), None),
@@ -166,6 +205,8 @@ pub enum Permissions {
     },
     /// An outside: each question asked.
     Questions(BTreeSet<Question>),
+    /// Nobody's: a revert codehub makes by itself, and nothing else (ADR 0128).
+    Nobodys,
 }
 
 /// The permissions a statement or a move used, kept as a body of its own.
@@ -191,6 +232,7 @@ impl Used {
             Permissions::Questions(questions) => {
                 object.set_list("questions", questions.iter().map(question).collect());
             }
+            Permissions::Nobodys => {}
         }
         Value::Object(object).canonical()
     }
@@ -273,6 +315,87 @@ pub(crate) mod tests {
             Body::new([0x22; 32], bytes).digest().to_string(),
             "body-v1:2899e2e760228f3b37d0275448f9735df59c9f0a08a86de14b72fad297a9fd66"
         );
+    }
+
+    #[test]
+    fn gives_the_permissions_used_of_adr_0128_and_their_bodies() {
+        let principal: Id = "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap();
+        let run = || BTreeSet::from([Text::from("src/run")]);
+        let copy = |copy, grant| Permissions::Grants {
+            copy: Count::new(copy).unwrap(),
+            grants: BTreeSet::from([grant]),
+        };
+        let team = Grant {
+            holder: Holder::Team(Text::from("crew")),
+            action: Text::from("write"),
+            prefix: Text::from("src"),
+        };
+        for (paths, permissions, bytes, digest) in [
+            (
+                vector_used().paths,
+                copy(9, Grant::admin(principal)),
+                "{\"copy\":9,\"grants\":[{\"action\":\"admin\",\"prefix\":\"\",\"principal\":\"01890a5d-ac96-774b-bcce-b302099a8057\"}],\"paths\":[\"docs/link\",\"src/run\"]}",
+                "body-v1:4a0efa4f206f75099cab51ceb8bf5b32972e9f5f43da7d89739f2efe2461c023",
+            ),
+            (
+                run(),
+                copy(0, team),
+                "{\"copy\":0,\"grants\":[{\"action\":\"write\",\"prefix\":\"src\",\"team\":\"crew\"}],\"paths\":[\"src/run\"]}",
+                "body-v1:2d39dad70a091fdba81cecf9eaeaa72615fd5e47a8fe23516335d02bbaae0a83",
+            ),
+            (
+                run(),
+                Permissions::Nobodys,
+                "{\"paths\":[\"src/run\"]}",
+                "body-v1:39d913da0d713952dcc0fb14d251fd33e8b51f1887c2b0eb0b924b2689567b92",
+            ),
+        ] {
+            let body = Body::new([0x22; 32], Used { paths, permissions }.bytes());
+            assert_eq!(String::from_utf8(body.bytes().to_vec()).unwrap(), bytes);
+            assert_eq!(body.digest().to_string(), digest);
+        }
+    }
+
+    #[test]
+    fn permissions_say_whose_they_are_by_their_fields_and_not_by_a_path_that_spells_one() {
+        let says = |permissions, path: &str| {
+            let used = Used {
+                paths: BTreeSet::from([Text::from(path)]),
+                permissions,
+            };
+            let body = Body::new([0x22; 32], used.bytes());
+            says_whose(Some(body.digest()), &[body])
+        };
+        assert!(says(vector_used().permissions, "a"));
+        let question = Question {
+            principal: "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap(),
+            actor: None,
+            action: Text::from("write"),
+            resource: None,
+            path: None,
+            allowed: true,
+            asked_at: Time::from_unix_micros(0).unwrap(),
+        };
+        assert!(says(
+            Permissions::Questions(BTreeSet::from([question])),
+            "a"
+        ));
+        assert!(!says(Permissions::Questions(BTreeSet::new()), "a"));
+        let none = Permissions::Grants {
+            copy: Count::ONE,
+            grants: BTreeSet::new(),
+        };
+        assert!(!says(none, "a"));
+        assert!(!says(Permissions::Nobodys, "a"));
+        for path in [
+            "\"grants\":[",
+            "\"questions\":[",
+            "x\\\"grants\":[",
+            "grants",
+        ] {
+            assert!(!says(Permissions::Nobodys, path), "{path}");
+        }
+        assert!(says_whose(None, &[]));
     }
 
     #[test]

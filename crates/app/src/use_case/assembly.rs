@@ -4,11 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ledger::port::driven::landings::Landings;
+
 use crate::domain::organisation::deletion::Retention;
 use crate::domain::organisation::spiffe::SpiffeGrants;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::CheckPlanning;
+use crate::port::driven::checks::check_positions::CheckPositions;
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::owed_checks::OwedChecks;
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
@@ -23,16 +26,19 @@ use crate::port::driven::organisation::principal_directory::PrincipalDirectory;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
 use crate::port::driven::registry::registry_token_issuance::RegistryTokenIssuance;
 use crate::port::driven::store::collection_marks::CollectionMarks;
+use crate::port::driven::store::commits::Commits;
 use crate::port::driven::store::content_holds::ContentHolds;
 use crate::port::driven::store::incoming_uploads::IncomingUploads;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driven::workspaces::draft_store::DraftStore;
+use crate::use_case::checks::check_follower::CheckFollower;
 use crate::use_case::checks::jobs::{JobsAdapters, JobsService};
 use crate::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
 use crate::use_case::checks::secrets::{JobSecretVault, SecretsAdapters, SecretsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
+use crate::use_case::environment::{BackgroundEnvironment, Pause};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::organisation::administration::Administration;
 use crate::use_case::organisation::authentication::AuthenticationService;
@@ -41,6 +47,7 @@ use crate::use_case::organisation::relay::Delivery;
 use crate::use_case::organisation::repositories::{RepositoriesAdapters, RepositoriesService};
 use crate::use_case::registry::registry_token::{RegistryTokenAdapters, RegistryTokenService};
 use crate::use_case::store::kept_objects::KeptObjects;
+use crate::use_case::workspaces::repository_list::RepositoryListService;
 use crate::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 
 /// The driving ports as the application ships them, over the driven ports it is given: source
@@ -60,8 +67,14 @@ pub struct Assembly {
     pub log: Arc<dyn ChangesetLog>,
     /// Holds the entries of the checks landings owe, which `log`'s swaps of `main` write.
     pub owed: Arc<dyn OwedChecks>,
+    /// Holds how far along `main` the checks of each repository are planned.
+    pub positions: Arc<dyn CheckPositions>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
+    /// Stores each commit with its folders, for `log` and `derived` to read.
+    pub commits: Arc<dyn Commits>,
+    /// Records each landing and moves `main` with it.
+    pub landings: Arc<dyn Landings>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
     /// Keeps organisations and repositories.
@@ -100,6 +113,10 @@ pub struct Assembly {
     pub max_file_size: u64,
     /// How many times a landing or a revert that lost the compare-and-swap on `main` is tried.
     pub attempts: LandingAttempts,
+    /// How long an outside's answer is used for a landing, from when it was asked (ADR 0117).
+    pub outside_limit: Duration,
+    /// How the wait for an outside's answers is ended at that limit.
+    pub pause: Pause,
     /// How long a claim or a heartbeat holds a job, in seconds.
     pub lease: i64,
     /// How long a workspace is held without a record before it expires; `None` where expiry is
@@ -109,8 +126,27 @@ pub struct Assembly {
     pub spiffe: SpiffeGrants,
 }
 
-/// The source control the application ships: the landing of checks queued after each landing.
-pub type ShippedSourceControl = SourceControlService<Arc<PostLandChecks>>;
+/// A follower that plans the checks of what arrives on `main` through post-land checks over
+/// `adapters` and `attempts` (ADR 0118). The files its reverts merge are kept from collection by
+/// `marks` (ADR 0083).
+pub fn check_follower<E>(
+    adapters: PostLandChecksAdapters,
+    marks: Arc<dyn CollectionMarks>,
+    attempts: LandingAttempts,
+    environment: Arc<E>,
+) -> CheckFollower<E>
+where
+    E: BackgroundEnvironment + Send + Sync,
+{
+    let adapters = PostLandChecksAdapters {
+        objects: Arc::new(KeptObjects {
+            objects: adapters.objects,
+            marks,
+        }),
+        ..adapters
+    };
+    CheckFollower::new(adapters, attempts, environment)
+}
 
 impl Assembly {
     /// The object store, whose writes keep what they write from collection (ADR 0083).
@@ -139,6 +175,11 @@ impl Assembly {
             self.administration,
             self.retention,
         )
+    }
+
+    /// The repository list port.
+    pub fn repository_list(&self) -> RepositoryListService {
+        RepositoryListService::new(self.repositories(), Arc::clone(&self.log))
     }
 
     /// The members port.
@@ -173,8 +214,8 @@ impl Assembly {
         )
     }
 
-    /// The source-control port, which queues the checks of each landing.
-    pub fn source_control(&self) -> ShippedSourceControl {
+    /// The source-control port.
+    pub fn source_control(&self) -> SourceControlService {
         SourceControlService::new(
             SourceControlAdapters {
                 objects: Arc::clone(&self.objects),
@@ -182,6 +223,8 @@ impl Assembly {
                 holds: Arc::clone(&self.holds),
                 log: Arc::clone(&self.log),
                 derived: Arc::clone(&self.derived),
+                commits: Arc::clone(&self.commits),
+                landings: Arc::clone(&self.landings),
                 drafts: Arc::clone(&self.drafts),
                 cache_refs: Arc::clone(&self.cache_refs),
                 queue: Arc::clone(&self.queue),
@@ -194,13 +237,13 @@ impl Assembly {
         )
         .with_collection_marks(Arc::clone(&self.marks))
         .with_landing_attempts(self.attempts)
+        .with_outside_limit(self.outside_limit, self.pause)
         .with_max_file_size(self.max_file_size)
         .with_idle_expiry(self.idle_expiry)
         .with_proposers_drafting(self.administration == Administration::BuiltIn)
-        .with_after_landing(self.post_land_checks())
     }
 
-    /// The post-land checks, which source control, the jobs and the checks are each handed.
+    /// The post-land checks, which the jobs and the checks are each handed.
     fn post_land_checks(&self) -> Arc<PostLandChecks> {
         Arc::new(PostLandChecks::new(
             self.post_land_checks_adapters(),
@@ -208,17 +251,21 @@ impl Assembly {
         ))
     }
 
-    /// The driven ports of the post-land checks, which the owed-checks relay is built over too.
+    /// The driven ports of the post-land checks, which the check follower is built over too.
     pub fn post_land_checks_adapters(&self) -> PostLandChecksAdapters {
         PostLandChecksAdapters {
             objects: self.kept_objects(),
+            holds: Arc::clone(&self.holds),
             derived: Arc::clone(&self.derived),
+            commits: Arc::clone(&self.commits),
+            landings: Arc::clone(&self.landings),
             log: Arc::clone(&self.log),
             directory: Arc::clone(&self.directory),
             queue: Arc::clone(&self.queue),
             planning: Arc::clone(&self.planning),
             definitions: Arc::clone(&self.definitions),
             owed: Arc::clone(&self.owed),
+            positions: Arc::clone(&self.positions),
         }
     }
 
@@ -283,6 +330,8 @@ impl Assembly {
                 derived: Arc::clone(&self.derived),
                 definitions: Arc::clone(&self.definitions),
                 drafts: Arc::clone(&self.drafts),
+                positions: Arc::clone(&self.positions),
+                owed: Arc::clone(&self.owed),
             },
             self.post_land_checks(),
         )

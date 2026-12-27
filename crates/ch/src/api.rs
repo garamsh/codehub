@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
@@ -13,8 +13,9 @@ use crate::state::RepositoryRef;
 use crate::wire::{
     Access, Blame, Checks, Created, Deleted, Description, Diff, File, Files, Grant, History,
     Landed, Landing, ListedRef, Member, NewName, NewPool, NewRunner, Plan, Pool, PoolRules, Pools,
-    Principal, PutReleaseRef, Ref, RefList, Repository, Run, RunFiles, Runner, Runners, Snapshot,
-    StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance, UploadGrants, Workspace,
+    Principal, PutReleaseRef, Ref, RefList, Repository, RepositoryPage, Run, RunFiles, Runner,
+    Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance,
+    UploadGrants, Workspace,
 };
 use crate::wire::{DraftAcceptance, DraftFileRegistration, DraftUploads, RegisteredFile};
 
@@ -78,17 +79,8 @@ impl<'a> Api<'a> {
             return Ok(response);
         }
         let status = response.status();
-        let problem = response
-            .json()
-            .await
-            .unwrap_or_else(|_| crate::wire::Problem {
-                kind: "about:blank".to_owned(),
-                title: String::new(),
-                status: status.as_u16(),
-                detail: format!("the server answered {status}"),
-                paths: Vec::new(),
-            });
-        Err(Failure::from_problem(operation, status.as_u16(), &problem))
+        let body = response.bytes().await.unwrap_or_default();
+        Err(refused(status, &body, operation))
     }
 
     fn build<B: Serialize + Sync>(
@@ -172,6 +164,26 @@ impl<'a> Api<'a> {
         };
         let path = format!("orgs/{}/repos", encode(&repository.organisation));
         self.call(Method::POST, &path, Some(&body), Operation::Other)
+            .await
+    }
+
+    /// A page of the repositories of `organisation` the caller may read, of up to 100, starting
+    /// at `cursor`, a page's `next`, or at the first where it is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn repositories(
+        &self,
+        organisation: &str,
+        cursor: Option<&str>,
+    ) -> Result<RepositoryPage, Failure> {
+        let mut path = format!("orgs/{}/repos?limit=100", encode(organisation));
+        if let Some(cursor) = cursor {
+            path.push_str("&cursor=");
+            path.push_str(&encode(cursor));
+        }
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
             .await
     }
 
@@ -404,7 +416,11 @@ impl<'a> Api<'a> {
         self.call_empty(Method::DELETE, &path, None::<&()>).await
     }
 
-    /// Lands `draft`.
+    /// Lands `draft`, as one attempt with an id of its own. Where the connection breaks once the
+    /// request may have reached the server, and on an answer of 429 or 503, the same attempt is
+    /// asked again, which answers what became of it and lands nothing twice. A server older than
+    /// attempts answers one that landed as missing, so where the first answer was lost a 404 says
+    /// nothing of what became of it.
     ///
     /// # Errors
     ///
@@ -419,9 +435,44 @@ impl<'a> Api<'a> {
         let path = format!("{}/drafts/{}/land", repo_path(repository), encode(draft));
         let body = Landing {
             message: message.to_owned(),
+            attempt: new_attempt(),
         };
-        self.call(Method::POST, &path, Some(&body), Operation::Land)
-            .await
+        let mut sent = false;
+        let mut tries = 1;
+        loop {
+            let answered = async {
+                let (response, asked) =
+                    send_when_free(|| self.build(Method::POST, &path, Some(&body))).await?;
+                let status = response.status();
+                Ok::<_, reqwest::Error>((status, asked, response.bytes().await?))
+            }
+            .await;
+            match answered {
+                Ok((StatusCode::NOT_FOUND, asked, _)) if sent || asked > 1 => {
+                    return Err(not_known(
+                        draft,
+                        "the server answers that there is no such draft, as one that landed is \
+                         answered by a server older than this `ch`",
+                    ));
+                }
+                Ok((status, _, bytes)) => return landing_answer(status, &bytes),
+                // Nothing was asked of a server that never answered at all.
+                Err(error) if !sent && error.is_connect() => return Err(error.into()),
+                Err(error) if tries >= BUSY_TRIES => {
+                    return Err(not_known(
+                        draft,
+                        &format!(
+                            "the connection broke while landing: {}",
+                            error.without_url()
+                        ),
+                    ));
+                }
+                Err(_) => sent = true,
+            }
+            let wait = busy_wait(tries, None, jitter());
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            tries += 1;
+        }
     }
 
     /// The file at `path`.
@@ -928,7 +979,9 @@ fn draft_file(repository: &RepositoryRef, draft: &str, path: &str) -> String {
 /// Sends what `request` builds until the answer is neither 429 nor 503, or [`BUSY_TRIES`]
 /// answers have come, waiting before each new try as [`busy_wait`] says. Returns the last answer
 /// and how many tries it took.
-async fn send_when_free(request: impl Fn() -> RequestBuilder) -> Result<(Response, u32), Failure> {
+async fn send_when_free(
+    request: impl Fn() -> RequestBuilder,
+) -> Result<(Response, u32), reqwest::Error> {
     let mut tries = 1;
     loop {
         let response = request().send().await?;
@@ -944,14 +997,62 @@ async fn send_when_free(request: impl Fn() -> RequestBuilder) -> Result<(Respons
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok());
-        let wait = busy_wait(
-            tries,
-            retry_after,
-            RandomState::new().build_hasher().finish(),
-        );
+        let wait = busy_wait(tries, retry_after, jitter());
         tokio::time::sleep(Duration::from_millis(wait)).await;
         tries += 1;
     }
+}
+
+/// The failure the answer `status` with `body` means for `operation`.
+fn refused(status: StatusCode, body: &[u8], operation: Operation) -> Failure {
+    let problem = serde_json::from_slice(body).unwrap_or_else(|_| crate::wire::Problem {
+        kind: "about:blank".to_owned(),
+        title: String::new(),
+        status: status.as_u16(),
+        detail: format!("the server answered {status}"),
+        paths: Vec::new(),
+        answer: None,
+        attempt: None,
+    });
+    Failure::from_problem(operation, status.as_u16(), &problem)
+}
+
+/// The failure of a landing of `draft` nobody can say the outcome of, because of `cause`.
+fn not_known(draft: &str, cause: &str) -> Failure {
+    Failure::Other(format!(
+        "whether `{draft}` landed is not known; `ch log` shows what is on main: {cause}"
+    ))
+}
+
+/// What the answer `status` with `body` says of a landing.
+fn landing_answer(status: StatusCode, body: &[u8]) -> Result<Landed, Failure> {
+    if !status.is_success() {
+        return Err(refused(status, body, Operation::Land));
+    }
+    serde_json::from_slice(body)
+        .map_err(|error| Failure::Other(format!("the server's answer to a landing: {error}")))
+}
+
+/// Bits no other call gives, from the keys the standard library draws from the system for its
+/// hash maps. They keep callers apart and are no secret.
+fn jitter() -> u64 {
+    RandomState::new().build_hasher().finish()
+}
+
+/// The id of a new attempt: a UUIDv7, which only has to be one its caller never used.
+fn new_attempt() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let (high, low) = (jitter(), jitter());
+    format!(
+        "{:08x}-{:04x}-7{:03x}-{:04x}-{:012x}",
+        (millis >> 16) & 0xffff_ffff,
+        millis & 0xffff,
+        high & 0xfff,
+        0x8000 | (high >> 12) & 0x3fff,
+        low & 0xffff_ffff_ffff
+    )
 }
 
 /// How many milliseconds to wait after the busy answer to try `tries`: the `Retry-After` it named,
@@ -1017,6 +1118,7 @@ mod tests {
     use axum::http::{StatusCode as Status, header};
     use axum::response::{IntoResponse, Response as Answer};
     use axum::routing::get;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
@@ -1132,6 +1234,102 @@ mod tests {
             message.contains("403") && message.contains("tries: 1"),
             "{message}"
         );
+    }
+
+    /// A server that breaks each connection it reads a request from for which `answers` has none,
+    /// and answers the others; with the attempt each request named.
+    async fn landings(
+        answers: Vec<Option<(u16, &'static str)>>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let asked = Arc::clone(&attempts);
+        tokio::spawn(async move {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"}") {
+                    assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
+                }
+                let request = String::from_utf8(request).unwrap();
+                let (_, body) = request.split_once("\r\n\r\n").unwrap();
+                let landing: Landing = serde_json::from_str(body).unwrap();
+                asked.lock().unwrap().push(landing.attempt);
+                if let Some((status, body)) = answer {
+                    let answer = format!(
+                        "HTTP/1.1 {status} X\r\nretry-after: 0\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(answer.as_bytes()).await.unwrap();
+                }
+            }
+        });
+        (url, attempts)
+    }
+
+    /// Lands through the server at `url`.
+    async fn land_at(url: &str) -> Result<Landed, Failure> {
+        let http = Client::new();
+        let repository = "o/r".parse().unwrap();
+        Api::new(&http, url, "t").land(&repository, "d", "m").await
+    }
+
+    const LANDED: &str = r#"{"changeset":"c","position":1,"change":1,"version":1,"attempt":"a"}"#;
+
+    #[tokio::test]
+    async fn a_landing_whose_answer_is_lost_asks_again_with_the_same_attempt() {
+        let unknown =
+            r#"{"type":"about:blank","title":"","status":503,"detail":"d","answer":"unknown"}"#;
+        let (url, attempts) = landings(vec![None, Some((503, unknown)), Some((200, LANDED))]).await;
+        assert_eq!(land_at(&url).await.unwrap().changeset, "c");
+        let first = attempts.lock().unwrap().clone();
+        assert_eq!(first.len(), 3);
+        assert!(
+            first.iter().all(|attempt| *attempt == first[0]),
+            "{first:?}"
+        );
+        // The control: another landing is another attempt, and one that is refused asks no more.
+        let refused =
+            r#"{"type":"about:blank","title":"","status":409,"detail":"moved","answer":"changed"}"#;
+        let (url, attempts) = landings(vec![Some((409, refused)), Some((200, LANDED))]).await;
+        let failure = land_at(&url).await.unwrap_err();
+        assert_eq!(failure, Failure::LandingRejected("moved".to_owned()));
+        let second = attempts.lock().unwrap().clone();
+        assert_eq!(second.len(), 1);
+        assert_ne!(second[0], first[0]);
+    }
+
+    /// Whether what `land_at` answers says that the outcome is not known.
+    async fn outcome_unknown(answers: Vec<Option<(u16, &'static str)>>) -> bool {
+        let (url, _) = landings(answers).await;
+        let failure = land_at(&url).await.unwrap_err();
+        let unknown = matches!(&failure, Failure::Other(said) if said.contains("is not known"));
+        assert!(
+            unknown || failure == Failure::Denied("no draft d".to_owned()),
+            "{failure}"
+        );
+        unknown
+    }
+
+    #[tokio::test]
+    async fn a_draft_missing_once_a_landing_was_sent_leaves_its_outcome_unknown() {
+        let missing = r#"{"type":"about:blank","title":"","status":404,"detail":"no draft d"}"#;
+        let busy = r#"{"type":"about:blank","title":"","status":503,"detail":"busy"}"#;
+        assert!(outcome_unknown(vec![None, Some((404, missing))]).await);
+        assert!(outcome_unknown(vec![Some((503, busy)), Some((404, missing))]).await);
+        // The control: a draft missing the first time never was there to land.
+        assert!(!outcome_unknown(vec![Some((404, missing))]).await);
+    }
+
+    #[test]
+    fn an_attempt_is_a_uuid_of_version_7_no_other_has() {
+        let made: std::collections::BTreeSet<String> = (0..1000).map(|_| new_attempt()).collect();
+        assert_eq!(made.len(), 1000);
+        for attempt in made {
+            let id: ledger::domain::field::Id = attempt.parse().unwrap();
+            assert_eq!(id.to_string(), attempt);
+        }
     }
 
     #[test]

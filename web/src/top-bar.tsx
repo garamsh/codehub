@@ -1,33 +1,45 @@
-import { useState } from "react";
-
+import type { Api } from "./api";
+import { organisations, repositories } from "./data";
+import { Icon } from "./icons";
+import { filePlaces, repoPlaces } from "./places";
+import { Popover } from "./popover";
+import { orgHref, type Route, repoHref } from "./route";
+import { Search } from "./search";
 import type { Session } from "./session";
+import { useLoad } from "./use-load";
 
-/** The organisation a screen's path names, `/orgs/{org}/...`, or null on a path naming none or
- * one whose name is not percent-encoded text. */
-export function organisationOf(path: string): string | null {
-	const [, first, org] = path.split("/");
-	if (first !== "orgs" || !org) {
-		return null;
-	}
-	try {
-		return decodeURIComponent(org);
-	} catch {
-		return null;
-	}
-}
-
-/** The bar over every screen: the mark, the organisation, the garam link and the person. */
+/** The bar over every screen: the mark, where the screen is, the search box, the garam link
+ * and the person. */
 export function TopBar({
 	session,
-	organisation,
+	route,
+	org,
+	api,
+	keys,
 	onLogout,
 }: {
 	session: Session;
-	organisation: string | null;
+	route: Route;
+	/** The organisation shown, which `/` takes from the list. */
+	org: string | null;
+	api: Api;
+	keys: (listener: (event: KeyboardEvent) => void) => () => void;
 	onLogout: () => void;
 }) {
+	const repo = "repo" in route ? route.repo : null;
+	const at = "at" in route ? route.at : null;
+	const load = async () => {
+		if (!org) {
+			return [];
+		}
+		const [repos, files] = await Promise.all([
+			repoPlaces(api, org),
+			repo ? filePlaces(api, org, repo, at) : [],
+		]);
+		return [...repos, ...files];
+	};
 	return (
-		<header className="top-bar">
+		<header className={repo ? "top-bar" : "top-bar lined"}>
 			<a className="mark" href="/">
 				<svg
 					width="18"
@@ -44,54 +56,111 @@ export function TopBar({
 					<path d="M8 6l-5 6 5 6M16 6l5 6-5 6" />
 				</svg>
 			</a>
-			{organisation && <span className="organisation">{organisation}</span>}
+			{org && repo && (
+				<>
+					<a className="crumb" href={orgHref(org)}>
+						{org}
+					</a>
+					<span className="slash" aria-hidden="true">
+						/
+					</span>
+					<a className="crumb current" href={repoHref(org, repo)}>
+						{repo}
+					</a>
+					<Popover
+						className="switch"
+						label="저장소 바꾸기"
+						button={<Icon name="chevron" size={13} />}
+					>
+						<Repos api={api} org={org} />
+					</Popover>
+				</>
+			)}
+			{org && !repo && (
+				<>
+					<a className="crumb current" href={orgHref(org)}>
+						{org}
+					</a>
+					<Popover
+						className="switch"
+						label="조직 바꾸기"
+						button={<Icon name="chevron" size={13} />}
+					>
+						<Organisations api={api} />
+					</Popover>
+				</>
+			)}
+			{org && (
+				<Search
+					key={`${org}/${repo ?? ""}`}
+					className="find top-find"
+					placeholder="저장소, 파일 찾기"
+					load={load}
+					focusKey="/"
+					keys={keys}
+				>
+					<kbd>/</kbd>
+				</Search>
+			)}
 			<div className="end">
 				{session.garamUrl && (
-					<a className="garam" href={session.garamUrl} rel="noreferrer">
-						<svg
-							width="16"
-							height="16"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="1.7"
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							aria-hidden="true"
-						>
-							<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
-						</svg>
-						garam
+					<a
+						className="garam"
+						href={session.garamUrl}
+						aria-label="garam"
+						rel="noreferrer"
+					>
+						<Icon name="external" size={16} />
+						<span>garam</span>
 					</a>
 				)}
-				<Person name={session.name} onLogout={onLogout} />
+				<div className="person">
+					<Popover
+						className="initial"
+						label={session.name}
+						button={Array.from(session.name)[0]?.toUpperCase()}
+					>
+						<div className="name">{session.name}</div>
+						<button type="button" onClick={onLogout}>
+							로그아웃
+						</button>
+					</Popover>
+				</div>
 			</div>
 		</header>
 	);
 }
 
-/** The person signed in, shown by the first letter of their name, with a menu that signs out. */
-function Person({ name, onLogout }: { name: string; onLogout: () => void }) {
-	const [open, setOpen] = useState(false);
+/** The other organisations, read when the menu opens. */
+function Organisations({ api }: { api: Api }) {
+	const orgs = useLoad("orgs:", () => organisations(api));
+	if (orgs.kind !== "ready") {
+		return null;
+	}
 	return (
-		<div className="person">
-			<button
-				type="button"
-				className="initial"
-				aria-label={name}
-				aria-expanded={open}
-				onClick={() => setOpen(!open)}
-			>
-				{Array.from(name)[0]?.toUpperCase()}
-			</button>
-			{open && (
-				<div className="menu">
-					<div className="name">{name}</div>
-					<button type="button" onClick={onLogout}>
-						로그아웃
-					</button>
-				</div>
-			)}
-		</div>
+		<>
+			{orgs.value.map((org) => (
+				<a key={org} href={orgHref(org)}>
+					{org}
+				</a>
+			))}
+		</>
+	);
+}
+
+/** The repositories of the organisation, read when the menu opens. */
+function Repos({ api, org }: { api: Api; org: string }) {
+	const repos = useLoad(`repos:${org}`, () => repositories(api, org));
+	if (repos.kind !== "ready") {
+		return null;
+	}
+	return (
+		<>
+			{repos.value.map((repo) => (
+				<a key={repo.name} href={repoHref(org, repo.name)}>
+					{repo.name}
+				</a>
+			))}
+		</>
 	);
 }

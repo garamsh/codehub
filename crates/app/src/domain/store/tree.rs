@@ -149,6 +149,19 @@ pub fn derive(
     changes: &BTreeMap<Path, Change>,
     known: &BTreeMap<Address, Tree>,
 ) -> Result<Derived, DeriveError> {
+    let levels = levels(changes);
+    let mut trees = BTreeMap::new();
+    let root = apply(parent, &levels, known, &mut trees)?;
+    let address = root.address()?;
+    trees.insert(address, root);
+    Ok(Derived {
+        root: address,
+        trees,
+    })
+}
+
+/// `changes` by directory, from the root's names down.
+fn levels(changes: &BTreeMap<Path, Change>) -> Levels<'_> {
     let mut levels = Levels::new();
     for (path, change) in changes {
         let mut below = &mut levels;
@@ -164,14 +177,61 @@ pub fn derive(
             below = &mut level.below;
         }
     }
-    let mut trees = BTreeMap::new();
-    let root = apply(parent, &levels, known, &mut trees)?;
-    let address = root.address()?;
-    trees.insert(address, root);
-    Ok(Derived {
-        root: address,
-        trees,
-    })
+    levels
+}
+
+/// A delta by directory, which says what [`derive`] reads to apply it.
+pub struct Delta<'a>(Levels<'a>);
+
+impl<'a> Delta<'a> {
+    /// The delta of `changes`.
+    #[must_use]
+    pub fn new(changes: &'a BTreeMap<Path, Change>) -> Self {
+        Self(levels(changes))
+    }
+
+    /// The subtrees [`derive`] reads to apply the delta to `parent`.
+    #[must_use]
+    pub fn reads<'d>(&'d self, parent: &Tree) -> Reads<'d, 'a> {
+        let mut reads = Reads {
+            pending: Vec::new(),
+        };
+        reads.descend(parent, &self.0);
+        reads
+    }
+}
+
+/// The subtrees still to be walked through, each with the changes under it.
+pub struct Reads<'d, 'a> {
+    pending: Vec<(Address, &'d Levels<'a>)>,
+}
+
+impl<'d, 'a> Reads<'d, 'a> {
+    /// A subtree that is needed and not in `known`, or `None` once `known` holds every one.
+    /// Asked again with that subtree added, it goes on from there, so that each directory is
+    /// walked once however many are read.
+    pub fn unread(&mut self, known: &BTreeMap<Address, Tree>) -> Option<Address> {
+        while let Some(&(address, below)) = self.pending.last() {
+            let Some(tree) = known.get(&address) else {
+                return Some(address);
+            };
+            self.pending.pop();
+            self.descend(tree, below);
+        }
+        None
+    }
+
+    /// Queues the subtrees of `tree` that `below` reaches, as [`apply_entry`] looks them up: a
+    /// deletion of a directory is refused without reading it.
+    fn descend(&mut self, tree: &Tree, below: &'d Levels<'a>) {
+        for (&name, level) in below {
+            if let Some(&Entry::Directory(address)) = tree.entries.get(name)
+                && !matches!(level.here, Some(Change::Deletion))
+            {
+                self.pending.push((address, &level.below));
+            }
+        }
+    }
 }
 
 /// The changes in one directory, by name.
@@ -289,6 +349,7 @@ mod tests {
     use super::*;
     use crate::domain::store::derivation::{DerivationError, derive as derive_step};
     use crate::domain::store::file::FileKind;
+    use proptest::prelude::*;
 
     const ENCODED: &str = "01020000000300000006524541444d450101000000205891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be030000000362696e0301000000200a0369a8dc42658354e0c10425f84a0c95226ba213f2cf571cc056cb757434a20000000672756e2e7368020100000020a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf";
     const ADDRESS: &str = "sha256:1c0c3e956b5b92e69ebbcee2e68adde537a040bb779d36866230261cf0847299";
@@ -587,5 +648,58 @@ mod tests {
             derive(&parent.0, &changes, &BTreeMap::new()).err(),
             Some(DeriveError::MissingTree(d))
         );
+    }
+
+    /// A path over few names, so that one delta often meets another's files and folders.
+    fn any_path() -> impl Strategy<Value = String> {
+        proptest::collection::vec("[ab]", 1..=4).prop_map(|names| names.join("/"))
+    }
+
+    proptest! {
+        /// Reading ahead what [`Delta::reads`] names gives the answer, tree or refusal, that
+        /// deriving again after each missing subtree gave, and reads no other tree where the
+        /// delta applies.
+        #[test]
+        fn reading_ahead_derives_what_deriving_again_after_each_missing_tree_did(
+            before in proptest::collection::vec(any_path(), 0..12),
+            after in proptest::collection::vec((any_path(), proptest::bool::ANY), 0..8),
+        ) {
+            let mut state = empty();
+            for path in &before {
+                // One file at a time, leaving out those that do not fit what is there.
+                if let Ok(next) = step(&state, &[(path.as_str(), write("x"))]) {
+                    state = next;
+                }
+            }
+            let (parent, store) = state;
+            let changes: BTreeMap<Path, Change> = after
+                .iter()
+                .map(|(path, deletes)| {
+                    let change = if *deletes { Change::Deletion } else { write("y") };
+                    (path.parse().unwrap(), change)
+                })
+                .collect();
+
+            let mut lazily = BTreeMap::new();
+            let again = loop {
+                match derive(&parent, &changes, &lazily) {
+                    Err(DeriveError::MissingTree(address)) => {
+                        lazily.insert(address, store[&address].clone());
+                    }
+                    answer => break answer,
+                }
+            };
+            let mut ahead = BTreeMap::new();
+            let delta = Delta::new(&changes);
+            let mut reads = delta.reads(&parent);
+            while let Some(address) = reads.unread(&ahead) {
+                ahead.insert(address, store[&address].clone());
+            }
+
+            prop_assert_eq!(&derive(&parent, &changes, &ahead), &again);
+            if again.is_ok() {
+                prop_assert_eq!(ahead, lazily);
+            }
+        }
     }
 }

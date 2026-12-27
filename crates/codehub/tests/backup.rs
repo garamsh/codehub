@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_memory::{
-    MemoryBundleDestination, MemoryBundleStore, MemoryChangesetLog, MemoryDerivedData,
-    MemoryObjectStore, MemoryRepositoryDirectory,
+    MemoryBundleDestination, MemoryBundleStore, MemoryChangesetLog, MemoryCommits,
+    MemoryDerivedData, MemoryObjectStore, MemoryRepositoryDirectory,
 };
 use adapter_oci_layout::OciBundleFormat;
 use app::domain::ledger::changeset::{Change, Changeset};
@@ -27,7 +27,7 @@ use app::use_case::organisation::bundle_writing::{Progress, Unstopped};
 use app::use_case::organisation::import_bundle::Import;
 use app::use_case::organisation::prune_bundles::{Prune, PruneError, Pruned};
 use chunking::ChunkList;
-use test_support::contract::At;
+use test_support::contract::{At, someone};
 
 const DAY: i64 = 86_400;
 /// 2026-01-01T00:00:00Z.
@@ -48,7 +48,7 @@ fn name(text: &str) -> RepositoryName {
 struct Deployment {
     directory: Arc<MemoryRepositoryDirectory>,
     log: Arc<MemoryChangesetLog>,
-    derived: MemoryDerivedData,
+    derived: Arc<MemoryDerivedData>,
     objects: Arc<MemoryObjectStore>,
     id: RepositoryId,
 }
@@ -58,7 +58,7 @@ impl Deployment {
     async fn new() -> Self {
         let directory = Arc::new(MemoryRepositoryDirectory::default());
         directory
-            .create_organisation(&organisation())
+            .create_organisation(&organisation(), &someone())
             .await
             .unwrap();
         let id = directory
@@ -68,7 +68,7 @@ impl Deployment {
         Self {
             directory,
             log: Arc::default(),
-            derived: MemoryDerivedData::default(),
+            derived: Arc::default(),
             objects: Arc::default(),
             id,
         }
@@ -217,7 +217,12 @@ impl Deployment {
         Import {
             directory: self.directory.as_ref(),
             log: self.log.as_ref(),
-            derived: &self.derived,
+            derived: self.derived.as_ref(),
+            commits: &MemoryCommits::new(
+                Arc::clone(&self.log),
+                Arc::clone(&self.derived),
+                Arc::default(),
+            ),
             objects: self.objects.as_ref(),
             store,
             format: &OciBundleFormat,
@@ -231,7 +236,12 @@ impl Deployment {
         Import {
             directory: self.directory.as_ref(),
             log: self.log.as_ref(),
-            derived: &self.derived,
+            derived: self.derived.as_ref(),
+            commits: &MemoryCommits::new(
+                Arc::clone(&self.log),
+                Arc::clone(&self.derived),
+                Arc::default(),
+            ),
             objects: self.objects.as_ref(),
             store,
             format: &OciBundleFormat,
@@ -461,8 +471,7 @@ async fn a_deleted_repository_is_no_longer_backed_up_but_keeps_its_newest_bundle
             &name("widgets"),
             &Deletion {
                 at: START,
-                by: app::domain::organisation::principal::PrincipalId::new_v7(0, [0; 10]),
-                actor: None,
+                by: someone(),
             },
         )
         .await
@@ -1109,8 +1118,7 @@ async fn purge(deployment: &Deployment) {
             &name("widgets"),
             &Deletion {
                 at: START,
-                by: app::domain::organisation::principal::PrincipalId::new_v7(0, [0; 10]),
-                actor: None,
+                by: someone(),
             },
         )
         .await

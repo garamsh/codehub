@@ -227,6 +227,31 @@ pub trait ContentHolds: Send + Sync {
         lists: &[Address],
     ) -> Result<BTreeSet<Address>, ContentHoldsError>;
 
+    /// Keeps `sha256` as the SHA-256 of the whole file whose chunk list is `list` in
+    /// `repository`, as the server read it from the chunks. The first kept stays.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the row could not be written.
+    async fn keep_file_sha256(
+        &self,
+        repository: RepositoryId,
+        list: Address,
+        sha256: [u8; 32],
+    ) -> Result<(), ContentHoldsError>;
+
+    /// The SHA-256 kept of the whole file whose chunk list is `list` in `repository`; `None` where
+    /// none is.
+    ///
+    /// # Errors
+    ///
+    /// [`ContentHoldsError`] where the row could not be read.
+    async fn file_sha256(
+        &self,
+        repository: RepositoryId,
+        list: Address,
+    ) -> Result<Option<[u8; 32]>, ContentHoldsError>;
+
     /// Claims, until `until`, one pending registration of any repository that no claim holds at
     /// `now`, both in seconds since 1970-01-01T00:00:00Z; `None` where there is none. Two callers
     /// never hold one at once.

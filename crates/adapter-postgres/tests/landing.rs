@@ -63,17 +63,46 @@ async fn two_landings_on_one_repository_at_once_do_not_rebase_and_swap_together(
 }
 
 #[tokio::test]
-async fn a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_landing() {
-    landing::a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_landing::<Harness>()
-        .await;
-}
-
-#[tokio::test]
-async fn an_attempt_reads_the_chain_from_its_base_to_main_in_one_call() {
-    landing::an_attempt_reads_the_chain_from_its_base_to_main_in_one_call::<Harness>().await;
+async fn an_attempt_reads_no_changeset_between_its_base_and_main() {
+    landing::an_attempt_reads_no_changeset_between_its_base_and_main::<Harness>().await;
 }
 
 #[tokio::test]
 async fn the_first_parent_chain_runs_from_head_back_to_base_exclusive() {
     landing::the_first_parent_chain_runs_from_head_back_to_base_exclusive::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_path_main_put_back_since_the_base_does_not_conflict() {
+    landing::a_path_main_put_back_since_the_base_does_not_conflict::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_deletion_of_what_main_has_not_changes_nothing() {
+    landing::a_deletion_of_what_main_has_not_changes_nothing::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_draft_main_has_the_changes_of_already_is_told_so() {
+    landing::a_draft_main_has_the_changes_of_already_is_told_so::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_unread_path_put_as_it_is_is_answered_as_one_put_otherwise() {
+    landing::an_unread_path_put_as_it_is_is_answered_as_one_put_otherwise::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_unread_path_deleted_is_answered_alike_whatever_main_has() {
+    landing::an_unread_path_deleted_is_answered_alike_whatever_main_has::<Harness>().await;
+}
+
+#[tokio::test]
+async fn reading_is_asked_of_a_landing_whatever_main_holds() {
+    landing::reading_is_asked_of_a_landing_whatever_main_holds::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_unread_landing_is_told_alike_whatever_main_had() {
+    landing::an_unread_landing_is_told_alike_whatever_main_had::<Harness>().await;
 }

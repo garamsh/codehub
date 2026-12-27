@@ -9,7 +9,7 @@ use app::domain::organisation::name::DraftName;
 use app::domain::store::address::Address;
 use app::domain::store::file::File;
 use app::domain::store::path::Path;
-use app::domain::workspaces::diff::ContentDiff;
+use app::domain::workspaces::diff::{ContentDiff, KindChange};
 use app::domain::workspaces::draft::{ChangeStatus, Edit};
 use app::port::driving::workspaces::source_control::{ListedFile, PathDiff, Workspace};
 use axum::Json;
@@ -151,6 +151,15 @@ pub struct KindChangeBody {
     after: KindBody,
 }
 
+impl From<KindChange> for KindChangeBody {
+    fn from(change: KindChange) -> Self {
+        Self {
+            before: change.before.into(),
+            after: change.after.into(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct PathDiffBody {
     path: String,
@@ -175,10 +184,7 @@ impl From<PathDiff> for PathDiffBody {
                 ContentDiff::Binary => ContentDiffBody::Binary,
                 ContentDiff::KindOnly => ContentDiffBody::Kind,
             },
-            kind_change: diff.kind_change.map(|change| KindChangeBody {
-                before: change.before.into(),
-                after: change.after.into(),
-            }),
+            kind_change: diff.kind_change.map(KindChangeBody::from),
         }
     }
 }

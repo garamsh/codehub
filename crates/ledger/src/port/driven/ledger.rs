@@ -47,6 +47,8 @@ pub enum LedgerError {
     Taken,
     /// The bodies given are not those the record names by digest.
     Bodies,
+    /// The permissions used say nobody's, which only a revert codehub makes by itself may.
+    Nobodys,
     /// The attempt id was used for other content.
     AttemptReused,
     /// A word is not one of its field's list, or not one the statement's kind takes, or a field
@@ -56,6 +58,8 @@ pub enum LedgerError {
     Exhausted,
     /// The store failed.
     Backend(String),
+    /// The connection broke after a landing was sent, so whether it was recorded is not known.
+    Unknown(String),
 }
 
 impl std::fmt::Display for LedgerError {
@@ -68,10 +72,17 @@ impl std::fmt::Display for LedgerError {
             Self::NoSuchBody => formatter.write_str("no such body"),
             Self::Taken => formatter.write_str("the id is taken"),
             Self::Bodies => formatter.write_str("the bodies given are not those the record names"),
+            Self::Nobodys => formatter.write_str("the permissions used do not say whose they were"),
             Self::AttemptReused => formatter.write_str("the attempt id was used for other content"),
             Self::Unlisted(unlisted) => unlisted.fmt(formatter),
             Self::Exhausted => formatter.write_str("a count would reach 2^53"),
             Self::Backend(reason) => write!(formatter, "the ledger's store failed: {reason}"),
+            Self::Unknown(reason) => {
+                write!(
+                    formatter,
+                    "the outcome of the landing is not known: {reason}"
+                )
+            }
         }
     }
 }
@@ -149,7 +160,7 @@ pub trait Ledger: Send + Sync {
     ///
     /// [`LedgerError::NoSuchChange`], [`LedgerError::NoSuchVersion`] or
     /// [`LedgerError::NoSuchStatement`] for what it is about or replaces, [`LedgerError::Taken`],
-    /// [`LedgerError::Bodies`], [`LedgerError::Unlisted`], [`LedgerError::AttemptReused`],
+    /// [`LedgerError::Bodies`], [`LedgerError::Nobodys`], [`LedgerError::Unlisted`], [`LedgerError::AttemptReused`],
     /// [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
     async fn add_statement(
         &self,
@@ -175,7 +186,7 @@ pub trait Ledger: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`LedgerError::Moved`], [`LedgerError::Bodies`], [`LedgerError::Unlisted`],
+    /// [`LedgerError::Moved`], [`LedgerError::Bodies`], [`LedgerError::Nobodys`], [`LedgerError::Unlisted`],
     /// [`LedgerError::AttemptReused`], [`LedgerError::Exhausted`] or [`LedgerError::Backend`].
     async fn record_move(
         &self,
@@ -228,6 +239,18 @@ pub trait Ledger: Send + Sync {
         reference: &Text,
         after: Count,
     ) -> Result<Vec<Recorded<MoveRecord>>, LedgerError>;
+
+    /// The move of a ref at `position`, none where it has none there.
+    ///
+    /// # Errors
+    ///
+    /// [`LedgerError::Backend`].
+    async fn move_at(
+        &self,
+        repository: Count,
+        reference: &Text,
+        position: Count,
+    ) -> Result<Option<Recorded<MoveRecord>>, LedgerError>;
 
     /// A work session, none where it is not recorded.
     ///

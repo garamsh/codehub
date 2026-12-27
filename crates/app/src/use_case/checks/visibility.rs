@@ -2,7 +2,7 @@
 //! only where it may read the file that declares it, its output only where it may read the
 //! check's whole scope, and of what is named with them only what it may read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::checks::check::{CheckDefinition, CheckId, CheckScope};
 use crate::domain::checks::job::Job;
@@ -15,6 +15,7 @@ use crate::port::driven::organisation::authorisation_decision::AuthorisationDeci
 use crate::port::driven::organisation::membership::Access;
 use crate::port::driving::checks::{Plan, PlanOutcome, PlannedCheck, RunReason};
 use crate::port::driving::organisation::AccessError;
+use crate::port::driving::workspaces::source_control::{LandError, PathConflict};
 use crate::use_case::organisation::allowed_paths;
 
 /// The path of the file `file` in `folder`, which declares the checks of `folder`.
@@ -125,6 +126,22 @@ impl<'a> Reader<'a> {
         let whole = everything.is_some_and(|everything| everything.is_subset(&paths));
         Ok(Readable { paths, whole })
     }
+
+    /// The refusal for `conflicts`, naming no path the caller may not read, and saying that there
+    /// is one where there is (ADR 0115, "Answers").
+    pub(crate) async fn conflicts(
+        &self,
+        mut conflicts: BTreeMap<Path, PathConflict>,
+    ) -> Result<LandError, AccessError> {
+        let readable = self.read(conflicts.keys().cloned(), [], None).await?;
+        let all = conflicts.len();
+        conflicts.retain(|path, _| readable.path(path));
+        Ok(if conflicts.len() == all {
+            LandError::Conflicts(conflicts)
+        } else {
+            LandError::UnreadableConflicts(conflicts)
+        })
+    }
 }
 
 /// Whether `prefixes` hold the whole repository, which is read file by file.
@@ -221,6 +238,7 @@ pub(crate) async fn visible_plan(
                     .collect(),
                 outcome: match planned.outcome {
                     PlanOutcome::Cached => PlanOutcome::Cached,
+                    PlanOutcome::Withheld => PlanOutcome::Withheld,
                     PlanOutcome::Run(reasons) => PlanOutcome::Run(
                         reasons
                             .into_iter()
@@ -233,6 +251,46 @@ pub(crate) async fn visible_plan(
                 },
                 ..planned
             }
+        })
+        .collect();
+    Ok(Plan { checks })
+}
+
+/// `plan` with what would become of a check left untold where the caller may not read the check's
+/// whole scope, which spans the checks of `definitions` it needs, directly or through another: for
+/// a plan of a change the caller may not have seen whole, whose outcome would otherwise say what
+/// its inputs did (ADR 0112). A scope of the whole repository is read by who may read its whole
+/// contents, and `reader` is not one.
+pub(crate) async fn withhold_unread(
+    reader: &Reader<'_>,
+    plan: Plan,
+    definitions: &[CheckDefinition],
+) -> Result<Plan, AccessError> {
+    let scopes: Vec<Option<CheckScope>> = plan
+        .checks
+        .iter()
+        .map(|planned| {
+            definitions
+                .iter()
+                .find(|definition| definition.id() == planned.check)
+                .map(|definition| CheckScope::of(definition, definitions))
+        })
+        .collect();
+    let prefixes: BTreeSet<Prefix> = scopes
+        .iter()
+        .flatten()
+        .flat_map(|scope| scope.prefixes().cloned())
+        .collect();
+    let readable = reader.read([], prefixes, None).await?;
+    let checks = plan
+        .checks
+        .into_iter()
+        .zip(scopes)
+        .map(|(mut planned, scope)| {
+            if !scope.is_some_and(|scope| readable.scope(&scope)) {
+                planned.outcome = PlanOutcome::Withheld;
+            }
+            planned
         })
         .collect();
     Ok(Plan { checks })

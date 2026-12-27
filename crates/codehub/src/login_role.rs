@@ -1,9 +1,10 @@
 //! The login module's composition (ADR 0108): its settings, the `login` role, which serves the
 //! OpenID Connect provider and the pages on its own listening address and database connection,
-//! and the migrations of schema `login`, which `migrate` and `all` apply where the login module is
-//! configured.
+//! the operator's command that invites an admin, and the migrations of schema `login`, which
+//! `migrate` and `all` apply where the login module is configured.
 
 use std::fmt;
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -13,15 +14,19 @@ use std::time::Duration;
 use clap::Args;
 use jwt_signer::{FileSigner, Signer};
 use login::domain::passkey::relying_party::RelyingParty;
-use login::domain::provider::client::{Client, ClientId, Clients};
+use login::domain::provider::client::{Client, ClientId, Clients, RedirectUri};
 use login::domain::provider::issuer::{Audience, Issuer};
+use login::port::driving::people::accounts::PeopleError;
 use login::use_case::passkey::{PasskeySettings, Passkeys};
-use login::use_case::people::{Accounts, PeopleSettings};
-use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
-use login_adapter_http::{
-    Bounds, DEVICE_VERIFICATION_PATH, LoginRoutes, NotReady, ProxyRange, Readiness, TrustedProxies,
+use login::use_case::people::{Accounts, PeopleSettings, invite_admin_as_operator};
+use login::use_case::provider::{
+    DEVICE_STARTS, IntrospectionClient, Lifetimes, Provider, ProviderSettings,
 };
-use login_adapter_jwt::JwtAccessTokenSigning;
+use login_adapter_http::{
+    Bounds, DEVICE_VERIFICATION_PATH, INVITATION_PATH, LoginRoutes, NotReady, ProxyRange,
+    Readiness, TrustedProxies,
+};
+use login_adapter_jwt::JwtTokenSigning;
 use login_adapter_postgres::{
     LoginDatabase, LoginDatabaseError, LoginDatabaseOptions, PostgresGrantStore,
     PostgresPasskeyStore, PostgresPeopleStore,
@@ -35,6 +40,10 @@ use crate::{Error, unix_now};
 /// The public client `ch login` signs in as, with the device authorization grant
 /// (`interfaces.md`).
 const CH_CLIENT: &str = "ch";
+
+/// The public client the web screens sign people in as, with the authorization code grant
+/// (issue #618, lead decision of 2026-12-27).
+const WEB_CLIENT: &str = "codehub-web";
 
 /// How long taking a connection from the login module's pool waits.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,9 +65,9 @@ pub struct LoginOptions {
     /// The address the login module listens on, apart from the core's; port 0 takes any free port.
     #[arg(long, env = "CODEHUB_LOGIN_LISTEN", default_value = "127.0.0.1:8090")]
     pub login_listen: SocketAddr,
-    /// The login module's issuer identifier: an https URL with no query, fragment or trailing
-    /// slash, the tokens' `iss`, under which its discovery document is. Setting it runs the login
-    /// module in `all` and has `migrate` apply schema `login`'s migrations.
+    /// The login module's issuer identifier: an https origin, with no path, the tokens' `iss`,
+    /// under which its discovery document is. Setting it runs the login module in `all` and has
+    /// `migrate` apply schema `login`'s migrations.
     #[arg(long, env = "CODEHUB_LOGIN_ISSUER")]
     pub login_issuer: Option<String>,
     /// codehub's audience, the one `aud` of every access token the login module issues: the
@@ -115,6 +124,16 @@ pub struct LoginOptions {
         num_args = 0..
     )]
     pub login_trusted_proxies: Vec<String>,
+    /// Where the web screens take their sign-in's answer: the redirect URIs of the client
+    /// `codehub-web`, separated by commas, each https or http to this machine, which a request
+    /// must name character for character. None by default, so that no such client is served.
+    #[arg(
+        long,
+        env = "CODEHUB_LOGIN_WEB_REDIRECT_URIS",
+        value_delimiter = ',',
+        num_args = 0..
+    )]
+    pub login_web_redirect_uris: Vec<String>,
 }
 
 impl fmt::Debug for LoginOptions {
@@ -133,8 +152,9 @@ impl fmt::Debug for LoginOptions {
             login_request_timeout_seconds,
             login_max_in_flight,
             login_trusted_proxies,
+            login_web_redirect_uris,
         } = self;
-        let redacted = |value: &Option<String>| value.as_ref().map(|_| crate::settings::REDACTED);
+        let redacted = |value: &Option<String>| value.as_ref().map(|_| crate::redact::REDACTED);
         f.debug_struct("LoginOptions")
             .field("login_listen", login_listen)
             .field("login_issuer", login_issuer)
@@ -158,6 +178,7 @@ impl fmt::Debug for LoginOptions {
             )
             .field("login_max_in_flight", login_max_in_flight)
             .field("login_trusted_proxies", login_trusted_proxies)
+            .field("login_web_redirect_uris", login_web_redirect_uris)
             .finish()
     }
 }
@@ -181,9 +202,57 @@ pub struct LoginRoleOptions {
     pub(crate) login: LoginOptions,
 }
 
+/// The options of `login-invite-admin`.
+#[derive(Args)]
+pub struct LoginInviteAdminOptions {
+    #[command(flatten)]
+    pub(crate) telemetry: TelemetryOptions,
+    /// The name of the admin invited, as the pages show it.
+    #[arg(long)]
+    pub(crate) name: String,
+    /// The login module's issuer identifier, under which the link is.
+    #[arg(long, env = "CODEHUB_LOGIN_ISSUER")]
+    pub(crate) login_issuer: Option<String>,
+    /// The URL of the database holding schema `login`, as the login role connects.
+    #[arg(long, env = "CODEHUB_LOGIN_POSTGRES_URL", hide_env_values = true)]
+    pub(crate) login_postgres_url: Option<String>,
+}
+
+impl fmt::Debug for LoginInviteAdminOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            telemetry,
+            name,
+            login_issuer,
+            login_postgres_url,
+        } = self;
+        f.debug_struct("LoginInviteAdminOptions")
+            .field("telemetry", telemetry)
+            .field("name", name)
+            .field("login_issuer", login_issuer)
+            .field(
+                "login_postgres_url",
+                &login_postgres_url.as_ref().map(|_| crate::redact::REDACTED),
+            )
+            .finish()
+    }
+}
+
 /// The value of a setting the login module needs, or [`Error::MissingSetting`] naming it.
 fn require<'a, T>(value: &'a Option<T>, setting: &'static str) -> Result<&'a T, Error> {
     value.as_ref().ok_or(Error::MissingSetting(setting))
+}
+
+/// The issuer and database URL among the settings, the issuer checked.
+fn issuer_of(setting: &Option<String>) -> Result<Issuer, Error> {
+    require(setting, "--login-issuer (CODEHUB_LOGIN_ISSUER)")?
+        .parse::<Issuer>()
+        .map_err(|error| Error::Login(format!("CODEHUB_LOGIN_ISSUER: {error}")))
+}
+
+/// The database URL among the settings.
+fn url_of(setting: &Option<String>) -> Result<&String, Error> {
+    require(setting, "--login-postgres-url (CODEHUB_LOGIN_POSTGRES_URL)")
 }
 
 /// The login module's settings, checked.
@@ -192,6 +261,7 @@ struct Configured {
     issuer: Issuer,
     relying_party: RelyingParty,
     trusted_proxies: TrustedProxies,
+    clients: Clients,
     audience: Audience,
     url: String,
     pool_size: u32,
@@ -202,6 +272,33 @@ struct Configured {
     bounds: Bounds,
 }
 
+/// The clients served: `ch`, and `codehub-web` where `web_redirect_uris` name where it takes its
+/// answers.
+fn clients(web_redirect_uris: &[String]) -> Result<Clients, Error> {
+    let client = |id: &str, redirect_uris, device_grant| {
+        id.parse::<ClientId>()
+            .map(|id| Client::new(id, redirect_uris, device_grant))
+            .map_err(|error| Error::Login(format!("the client id {id}: {error}")))
+    };
+    let mut clients = vec![client(CH_CLIENT, Vec::new(), true)?];
+    let redirect_uris = web_redirect_uris
+        .iter()
+        .map(|written| written.trim())
+        .filter(|written| !written.is_empty())
+        .map(|written| {
+            written.parse::<RedirectUri>().map_err(|error| {
+                Error::Login(format!(
+                    "CODEHUB_LOGIN_WEB_REDIRECT_URIS: {written}: {error}"
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if !redirect_uris.is_empty() {
+        clients.push(client(WEB_CLIENT, redirect_uris, false)?);
+    }
+    Clients::new(clients).map_err(|error| Error::Login(error.to_string()))
+}
+
 impl LoginOptions {
     /// Whether the login module is configured: its issuer is given.
     pub(crate) const fn is_set(&self) -> bool {
@@ -210,9 +307,7 @@ impl LoginOptions {
 
     /// The settings checked and the key file read.
     fn configure(&self) -> Result<Configured, Error> {
-        let issuer = require(&self.login_issuer, "--login-issuer (CODEHUB_LOGIN_ISSUER)")?
-            .parse::<Issuer>()
-            .map_err(|error| Error::Login(format!("CODEHUB_LOGIN_ISSUER: {error}")))?;
+        let issuer = issuer_of(&self.login_issuer)?;
         // The passkeys are bound to the issuer's host, so an issuer that names no domain signs
         // nobody in with one (issue #470, lead decision of 2026-12-26 15:30Z).
         let relying_party = RelyingParty::of_issuer(&issuer).map_err(|error| {
@@ -227,17 +322,22 @@ impl LoginOptions {
             .map(|written| written.trim().parse::<ProxyRange>())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| Error::Login(format!("CODEHUB_LOGIN_TRUSTED_PROXIES: {error}")))?;
+        let clients = clients(&self.login_web_redirect_uris)?;
         let audience = require(
             &self.login_audience,
             "--login-audience (CODEHUB_LOGIN_AUDIENCE)",
         )?
         .parse::<Audience>()
         .map_err(|error| Error::Login(format!("CODEHUB_LOGIN_AUDIENCE: {error}")))?;
-        let url = require(
-            &self.login_postgres_url,
-            "--login-postgres-url (CODEHUB_LOGIN_POSTGRES_URL)",
-        )?
-        .clone();
+        // An ID token's audience is its client's id, so one named as the core's would have the
+        // core take ID tokens for access tokens.
+        if [CH_CLIENT, WEB_CLIENT].contains(&audience.as_str()) {
+            return Err(Error::Login(format!(
+                "CODEHUB_LOGIN_AUDIENCE: {} is a client's id, which is the audience of its ID tokens",
+                audience.as_str()
+            )));
+        }
+        let url = url_of(&self.login_postgres_url)?.clone();
         let client_id = require(
             &self.login_introspection_client_id,
             "--login-introspection-client-id (CODEHUB_LOGIN_INTROSPECTION_CLIENT_ID)",
@@ -269,6 +369,7 @@ impl LoginOptions {
             issuer,
             relying_party,
             trusted_proxies: TrustedProxies::new(trusted_proxies),
+            clients,
             audience,
             url,
             pool_size: self.login_postgres_pool_size,
@@ -305,6 +406,45 @@ pub(crate) async fn migrate(url: &str) -> Result<(), Error> {
     database.migrate().await.map_err(Error::LoginDatabase)
 }
 
+/// Invites an admin called as `options` say and prints the link that accepts the invitation, once
+/// and for an hour, alone on standard output. The log says that the command ran, not the link.
+///
+/// # Errors
+///
+/// [`Error::MissingSetting`] or [`Error::Login`] where a setting is missing or refused,
+/// [`Error::LoginDatabase`] where the database cannot be reached, and [`Error::LoginInvitation`]
+/// where the invitation cannot be kept or its link printed.
+pub(crate) async fn invite_admin(options: &LoginInviteAdminOptions) -> Result<(), Error> {
+    let issuer = issuer_of(&options.login_issuer)?;
+    let database = LoginDatabase::connect(LoginDatabaseOptions {
+        url: url_of(&options.login_postgres_url)?,
+        pool_size: 1,
+        acquire_timeout: ACQUIRE_TIMEOUT,
+        statement_timeout: STATEMENT_TIMEOUT,
+    })
+    .await
+    .map_err(Error::LoginDatabase)?;
+    let store = PostgresPeopleStore::new(&database);
+    let token = invite_admin_as_operator(&store, &options.name, unix_now())
+        .await
+        .map_err(|error| match error {
+            PeopleError::InvalidName(reason) => Error::Login(format!("--name: {reason}")),
+            error @ (PeopleError::NotSignedIn
+            | PeopleError::NotRecent
+            | PeopleError::NotAdmin
+            | PeopleError::UnknownInvitation
+            | PeopleError::UnknownPerson
+            | PeopleError::UnknownCode
+            | PeopleError::TooManyAttempts
+            | PeopleError::Entropy
+            | PeopleError::Store(_)) => Error::LoginInvitation(error.to_string()),
+        })?;
+    tracing::info!(name = %options.name, "an admin was invited by the operator's command");
+    let link = issuer.url(&format!("{INVITATION_PATH}?token={}", token.as_str()));
+    writeln!(std::io::stdout(), "{link}")
+        .map_err(|error| Error::LoginInvitation(format!("printing the link: {error}")))
+}
+
 /// The login module's routes and pages, with the probes, and the address they are served on. `/metrics` is
 /// not among them: the `login` role serves it beside them, and `all` on its own addresses
 /// (ADR 0125).
@@ -322,14 +462,6 @@ pub(crate) async fn server(options: &LoginOptions) -> Result<(SocketAddr, axum::
             ))
         })?,
     );
-    let clients = Clients::new(vec![Client::new(
-        CH_CLIENT
-            .parse::<ClientId>()
-            .map_err(|error| Error::Login(format!("the client id {CH_CLIENT}: {error}")))?,
-        Vec::new(),
-        true,
-    )])
-    .map_err(|error| Error::Login(error.to_string()))?;
     let database = LoginDatabase::connect(LoginDatabaseOptions {
         url: &configured.url,
         pool_size: configured.pool_size,
@@ -341,15 +473,16 @@ pub(crate) async fn server(options: &LoginOptions) -> Result<(SocketAddr, axum::
     let people_store = Arc::new(PostgresPeopleStore::new(&database));
     let provider = Arc::new(Provider::new(
         Arc::new(PostgresGrantStore::new(&database)),
-        Arc::new(JwtAccessTokenSigning::new(Arc::clone(&signer))),
+        Arc::new(JwtTokenSigning::new(Arc::clone(&signer))),
         people_store.clone(),
         ProviderSettings {
             issuer: configured.issuer.clone(),
             audience: configured.audience,
-            clients,
+            clients: configured.clients,
             introspection: configured.introspection,
             verification_uri: configured.issuer.url(DEVICE_VERIFICATION_PATH),
             lifetimes: configured.lifetimes,
+            device_starts: DEVICE_STARTS,
         },
     ));
     let people = Arc::new(Accounts::new(
@@ -364,11 +497,13 @@ pub(crate) async fn server(options: &LoginOptions) -> Result<(SocketAddr, axum::
     ));
     let router = login_adapter_http::router(LoginRoutes {
         issuer: configured.issuer,
+        authorization: provider.clone(),
         device: provider.clone(),
         tokens: provider.clone(),
         introspection: provider,
         people,
-        passkeys,
+        passkeys: passkeys.clone(),
+        own_passkeys: passkeys,
         relying_party: configured.relying_party,
         trusted_proxies: configured.trusted_proxies,
         signer,
@@ -462,6 +597,50 @@ mod tests {
             login_request_timeout_seconds: 60,
             login_max_in_flight: DEFAULT_IN_FLIGHT,
             login_trusted_proxies: Vec::new(),
+            login_web_redirect_uris: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn refuses_an_issuer_with_a_path_naming_it() {
+        let refused = options(Some("https://login.example.com/codehub"))
+            .configure()
+            .err();
+        assert!(
+            matches!(&refused, Some(Error::Login(reason)) if reason.starts_with("CODEHUB_LOGIN_ISSUER") && reason.contains("no path")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn serves_the_web_client_only_where_it_is_given_redirect_uris() {
+        let none = clients(&[String::new()]).unwrap();
+        assert!(none.get("codehub-web").is_none());
+        assert!(none.get("ch").is_some());
+
+        let uri = "https://codehub.example.com/auth/callback";
+        let served = clients(&[uri.to_owned(), " http://127.0.0.1:8400/callback".to_owned()]);
+        let served = served.unwrap();
+        let web = served.get("codehub-web").unwrap();
+        assert!(web.redirect_uri(uri).is_some());
+        assert!(web.redirect_uri("http://127.0.0.1:8400/callback").is_some());
+        assert!(!web.takes_device_grant());
+
+        for written in [
+            "http://codehub.example.com/auth/callback",
+            "https://codehub.example.com/auth/callback#x",
+            "/auth/callback",
+        ] {
+            let refused = LoginOptions {
+                login_web_redirect_uris: vec![uri.to_owned(), written.to_owned()],
+                ..options(Some("https://login.example.com"))
+            }
+            .configure()
+            .err();
+            assert!(
+                matches!(&refused, Some(Error::Login(reason)) if reason.starts_with("CODEHUB_LOGIN_WEB_REDIRECT_URIS")),
+                "{written}: {refused:?}"
+            );
         }
     }
 
@@ -499,6 +678,22 @@ mod tests {
             matches!(&next, Some(Error::Login(reason)) if reason.contains("CODEHUB_LOGIN_KEY_FILE")),
             "{next:?}"
         );
+    }
+
+    #[test]
+    fn refuses_an_audience_that_is_a_clients_id() {
+        for audience in ["ch", "codehub-web"] {
+            let refused = LoginOptions {
+                login_audience: Some(audience.to_owned()),
+                ..options(Some("https://login.example.com"))
+            }
+            .configure()
+            .err();
+            assert!(
+                matches!(&refused, Some(Error::Login(reason)) if reason.starts_with("CODEHUB_LOGIN_AUDIENCE")),
+                "{audience}: {refused:?}"
+            );
+        }
     }
 
     #[test]

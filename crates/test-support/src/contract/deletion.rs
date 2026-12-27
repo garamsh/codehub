@@ -156,9 +156,9 @@ pub async fn only_an_admin_deletes<H: Deployment>() {
     assert!(
         matches!(
             stranger,
-            Err(RepositoriesError::Access(AccessError::RepositoryNotFound(
-                _
-            )))
+            Err(RepositoriesError::Directory(
+                DirectoryError::RepositoryNotFound(..)
+            ))
         ),
         "{stranger:?}"
     );

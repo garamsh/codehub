@@ -5,19 +5,20 @@ use std::sync::Arc;
 
 use app::domain::checks::job::{Job, JobId, JobState};
 use app::domain::checks::revert::Revert;
+use app::domain::ledger::proposal::ProposalName;
 use app::domain::organisation::name::DraftName;
 use app::domain::organisation::principal::Caller;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::port::driven::ledger::changeset_log::Ref;
-use app::port::driving::checks::{Plan, PlanOutcome, RunReason};
+use app::port::driving::checks::{ChangesetChecks, Plan, PlanOutcome, RunReason};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
-use crate::extract::{Authenticated, Params, find, parse};
+use crate::extract::{Authenticated, Params, Queried, find, parse};
 use crate::problem::Problem;
 use crate::source_control::now;
 
@@ -69,10 +70,14 @@ pub struct ListedBody {
     lease_expires_at: Option<i64>,
     deadline: Option<i64>,
     revert: Option<RevertBody>,
+    queued_at: Option<i64>,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
 }
 
 #[derive(Serialize)]
 pub struct ChecksBody {
+    planned: bool,
     checks: Vec<ListedBody>,
 }
 
@@ -99,7 +104,7 @@ pub struct PlannedBody {
     name: String,
     blocking: bool,
     inputs: Vec<String>,
-    outcome: PlanOutcomeBody,
+    outcome: Option<PlanOutcomeBody>,
     reasons: Vec<ReasonBody>,
 }
 
@@ -115,9 +120,10 @@ impl From<Plan> for PlanBody {
             .into_iter()
             .map(|planned| {
                 let (outcome, reasons) = match planned.outcome {
-                    PlanOutcome::Cached => (PlanOutcomeBody::Cached, Vec::new()),
+                    PlanOutcome::Cached => (Some(PlanOutcomeBody::Cached), Vec::new()),
+                    PlanOutcome::Withheld => (None, Vec::new()),
                     PlanOutcome::Run(reasons) => (
-                        PlanOutcomeBody::Run,
+                        Some(PlanOutcomeBody::Run),
                         reasons
                             .into_iter()
                             .map(|reason| match reason {
@@ -176,6 +182,9 @@ impl From<Job> for ListedBody {
             lease_expires_at,
             deadline,
             revert: job.revert.map(Into::into),
+            queued_at: job.times.queued_at,
+            started_at: job.times.started_at,
+            ended_at: job.times.ended_at,
         }
     }
 }
@@ -187,11 +196,12 @@ pub async fn list(
 ) -> Result<Json<ChecksBody>, Problem> {
     let repository = find(&ports, &caller, &organisation, &repository).await?;
     let changeset: Address = parse("address", &changeset)?;
-    let jobs = ports
+    let ChangesetChecks { planned, jobs } = ports
         .checks
-        .jobs_of(&caller, repository, changeset, now())
+        .checks_of(&caller, repository, changeset, now())
         .await?;
     Ok(Json(ChecksBody {
+        planned,
         checks: jobs.into_iter().map(Into::into).collect(),
     }))
 }
@@ -261,5 +271,27 @@ pub async fn plan(
     let repository = find(&ports, &caller, &organisation, &repository).await?;
     let draft: DraftName = parse("draft name", &draft)?;
     let plan = ports.checks.plan(&caller, repository, &draft).await?;
+    Ok(Json(plan.into()))
+}
+
+/// The proposal to plan, after `proposal/`. In the query, where the web role forwards a `/`.
+#[derive(Deserialize)]
+pub struct ProposalPlanQuery {
+    name: String,
+}
+
+/// `GET /v1/orgs/{org}/repos/{repo}/proposals/plan?name=<name>`.
+pub async fn proposal_plan(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, repository)): Params<(String, String)>,
+    Queried(query): Queried<ProposalPlanQuery>,
+) -> Result<Json<PlanBody>, Problem> {
+    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    let name: ProposalName = parse("proposal name", &query.name)?;
+    let plan = ports
+        .checks
+        .proposal_plan(&caller, repository, &name)
+        .await?;
     Ok(Json(plan.into()))
 }

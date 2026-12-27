@@ -1,15 +1,28 @@
 //! The token endpoint: redeeming an authorization code, polling with a device code and rotating a
-//! refresh token, each answered with an access token for codehub's audience.
+//! refresh token, each answered with an access token for codehub's audience, and the first two with
+//! an ID token for the client where the scope holds `openid`.
 
 use crate::domain::provider::client::{Client, ClientId};
 use crate::domain::provider::device::PollOutcome;
-use crate::domain::provider::grant::{AccessToken, AccessTokenClaims, Grant, RefreshToken};
+use crate::domain::provider::grant::{
+    AccessToken, AccessTokenClaims, Grant, IdTokenClaims, RefreshToken,
+};
 use crate::domain::provider::id::{GrantId, Subject};
 use crate::domain::provider::scope::{Scope, ScopeValue};
 use crate::domain::provider::secret::{Secret, SecretHash, token_id};
 use crate::port::driven::provider::grant_store::CodeRedemption;
 use crate::port::driving::provider::tokens::{TokenAnswer, TokenError, TokenRequest, Tokens};
 use crate::use_case::provider::{Provider, random, unix_millis};
+
+/// What a grant is created from: an approval, by an authorization code or a device code.
+struct Approval<'a> {
+    subject: Subject,
+    scope: Scope,
+    /// The hash of the authorization code approved, `None` for a device code.
+    code: Option<&'a SecretHash>,
+    nonce: Option<String>,
+    authenticated_at: Option<i64>,
+}
 
 #[async_trait::async_trait]
 impl Tokens for Provider {
@@ -61,6 +74,24 @@ impl Tokens for Provider {
             }
         }
     }
+
+    async fn revoke(&self, client_id: Option<&str>, token: Option<&str>) -> Result<(), TokenError> {
+        let client = self.client(client_id)?;
+        let token = token.ok_or(TokenError::InvalidRequest("token is required"))?;
+        let kept = self
+            .store
+            .refresh_token(&SecretHash::of(token))
+            .await
+            .map_err(TokenError::Store)?;
+        match kept {
+            Some((_, grant)) if grant.client_id == *client.id() => self
+                .store
+                .revoke_grant(&grant.id)
+                .await
+                .map_err(TokenError::Store),
+            Some(_) | None => Ok(()),
+        }
+    }
 }
 
 impl Provider {
@@ -104,8 +135,14 @@ impl Provider {
         if !redeemable {
             return Err(TokenError::InvalidGrant);
         }
-        self.issue(kept.subject, client.id(), kept.scope, Some(&code), now)
-            .await
+        let approval = Approval {
+            subject: kept.subject,
+            scope: kept.scope,
+            code: Some(&code),
+            nonce: kept.nonce,
+            authenticated_at: kept.authenticated_at,
+        };
+        self.issue(approval, client.id(), now).await
     }
 
     /// Answers a poll with `device_code` (RFC 8628, section 3.5), issuing the tokens once the
@@ -143,8 +180,14 @@ impl Provider {
                 if !taken {
                     return Err(TokenError::InvalidGrant);
                 }
-                self.issue(subject, client.id(), authorization.scope, None, now)
-                    .await
+                let approval = Approval {
+                    subject,
+                    scope: authorization.scope,
+                    code: None,
+                    nonce: None,
+                    authenticated_at: None,
+                };
+                self.issue(approval, client.id(), now).await
             }
         }
     }
@@ -199,14 +242,15 @@ impl Provider {
             expires_at: now + i64::from(self.settings.lifetimes.refresh_token),
             used: false,
         };
-        let (access_token, access) = self.sign(&grant, scope.clone(), now).await?;
+        let (access_token, access) = self.sign_access(&grant, scope.clone(), now).await?;
         let rotated = self
             .store
             .rotate_refresh_token(&presented, &next_record, &access, now)
             .await
             .map_err(TokenError::Store)?;
         if !rotated {
-            // Another request used the token since it was read: that is a reuse too.
+            // Another request used the token since it was read, which is a reuse too, or the grant
+            // was revoked since then or the person suspended, whose grants are revoked already.
             self.store
                 .revoke_grant(&grant.id)
                 .await
@@ -218,18 +262,19 @@ impl Provider {
             expires_in: self.settings.lifetimes.access_token,
             scope,
             refresh_token: Some(next),
+            id_token: None,
         })
     }
 
     /// Refuses the person named `subject` where they are suspended, with
     /// [`TokenError::InvalidGrant`], and where that cannot be read, with
-    /// [`TokenError::Suspensions`]: nothing is issued to them either way.
+    /// [`TokenError::Directory`]: nothing is issued to them either way.
     async fn refuse_suspended(&self, subject: &Subject) -> Result<(), TokenError> {
         if self
-            .suspensions
+            .directory
             .suspended(subject)
             .await
-            .map_err(TokenError::Suspensions)?
+            .map_err(TokenError::Directory)?
         {
             Err(TokenError::InvalidGrant)
         } else {
@@ -237,18 +282,23 @@ impl Provider {
         }
     }
 
-    /// Creates a grant for `subject` and `client_id` with `scope`, and issues its first access
-    /// token and, where the scope holds `offline_access`, its first refresh token; nothing is
-    /// issued to a suspended person. Where the grant is created for the authorization code that
-    /// hashes to `code`, nothing is issued once that code was presented again.
+    /// Creates a grant for `client_id` from `approval`, and issues its first access token and,
+    /// where the scope holds `offline_access`, its first refresh token and, where it holds
+    /// `openid`, an ID token; nothing is issued to a suspended person. Where the grant is created
+    /// for an authorization code, nothing is issued once that code was presented again.
     async fn issue(
         &self,
-        subject: Subject,
+        approval: Approval<'_>,
         client_id: &ClientId,
-        scope: Scope,
-        code: Option<&SecretHash>,
         now: i64,
     ) -> Result<TokenAnswer, TokenError> {
+        let Approval {
+            subject,
+            scope,
+            code,
+            nonce,
+            authenticated_at,
+        } = approval;
         self.refuse_suspended(&subject).await?;
         let lifetimes = self.settings.lifetimes;
         let id = GrantId::new_v7(unix_millis(now), random().ok_or(TokenError::Entropy)?);
@@ -271,7 +321,12 @@ impl Provider {
             },
             revoked: false,
         };
-        let (access_token, access) = self.sign(&grant, scope.clone(), now).await?;
+        let (access_token, access) = self.sign_access(&grant, scope.clone(), now).await?;
+        let id_token = if scope.contains(ScopeValue::OpenId) {
+            Some(self.sign_id(&grant, nonce, authenticated_at, now).await?)
+        } else {
+            None
+        };
         let refresh_record = refresh.as_ref().map(|secret| RefreshToken {
             token: secret.hash(),
             grant_id: id,
@@ -291,11 +346,45 @@ impl Provider {
             expires_in: lifetimes.access_token,
             scope,
             refresh_token: refresh,
+            id_token,
         })
     }
 
+    /// Signs the ID token of the approval that made `grant`, valid as long as its first access
+    /// token.
+    async fn sign_id(
+        &self,
+        grant: &Grant,
+        nonce: Option<String>,
+        authenticated_at: Option<i64>,
+        now: i64,
+    ) -> Result<String, TokenError> {
+        let name = if grant.scope.contains(ScopeValue::Profile) {
+            self.directory
+                .name(&grant.subject)
+                .await
+                .map_err(TokenError::Directory)?
+        } else {
+            None
+        };
+        let claims = IdTokenClaims {
+            issuer: self.settings.issuer.clone(),
+            subject: grant.subject,
+            client_id: grant.client_id.clone(),
+            issued_at: now,
+            expires_at: now + i64::from(self.settings.lifetimes.access_token),
+            nonce,
+            authenticated_at,
+            name,
+        };
+        self.signing
+            .sign_id_token(&claims)
+            .await
+            .map_err(TokenError::Signing)
+    }
+
     /// Signs an access token under `grant` carrying `scope`, and the record the store keeps of it.
-    async fn sign(
+    async fn sign_access(
         &self,
         grant: &Grant,
         scope: Scope,
@@ -315,7 +404,7 @@ impl Provider {
         };
         let signed = self
             .signing
-            .sign(&claims)
+            .sign_access_token(&claims)
             .await
             .map_err(TokenError::Signing)?;
         let record = AccessToken {

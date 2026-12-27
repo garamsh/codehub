@@ -207,4 +207,11 @@ impl AuthorisationDecision for MemoryAuthorisationDecision {
             Decision::Deny
         })
     }
+
+    /// Not where `write` is answered whatever the grants say, as an outside answers it.
+    fn decides_by_grants(&self) -> bool {
+        !lock(&self.answers)
+            .iter()
+            .any(|(answered, _)| *answered == Action::Write)
+    }
 }

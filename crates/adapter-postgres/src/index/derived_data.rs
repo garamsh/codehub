@@ -4,11 +4,11 @@ use crate::conversion;
 use crate::database::Database;
 use crate::retry;
 use crate::statements::Statements;
-use app::domain::index::ancestry::{Jump, Skip};
 use app::domain::index::blame::{Blame, Run};
 use app::domain::index::file_version::FileVersionNode;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::{Jump, Skip};
 use app::domain::store::encoding::EncodeError;
 use app::domain::store::path::Path;
 use app::domain::store::tree::Tree;
@@ -99,49 +99,16 @@ pub(crate) fn skip_from_row((depth, parent, jump, jump_depth): SkipRow) -> Resul
 
 #[async_trait::async_trait]
 impl DerivedData for PostgresDerivedData {
-    async fn put_trees(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        root: Address,
-        trees: BTreeMap<Address, Tree>,
-    ) -> Result<(), DerivedDataError> {
-        let repository = repository_column(repository)?;
-        let (addresses, encodings) = columns(trees, Tree::encode)?;
-        let (addresses, encodings) = (&addresses, &encodings);
-        retry::idempotent(|| async move {
-            let mut transaction = self.database.pool.begin().await?;
-            self.database.statements.query(
-                "insert into trees (repository, address, encoding) \
-                 select $1, address, encoding from unnest($2::bytea[], $3::bytea[]) as t (address, encoding) \
-                 on conflict (repository, address) do nothing",
-            )
-            .bind(repository)
-            .bind(addresses.clone())
-            .bind(encodings.clone())
-            .execute(&mut *transaction)
-            .await?;
-            self.database.statements.query(
-                "insert into tree_roots (repository, changeset, root) values ($1, $2, $3) \
-                 on conflict (repository, changeset) do update set root = excluded.root",
-            )
-            .bind(repository)
-            .bind(changeset.digest().as_slice())
-            .bind(root.digest().as_slice())
-            .execute(&mut *transaction)
-            .await?;
-            transaction.commit().await
-        })
-        .await
-        .map_err(backend)
-    }
-
     async fn root(
         &self,
         repository: RepositoryId,
         changeset: Address,
     ) -> Result<Address, DerivedDataError> {
-        let repository = repository_column(repository)?;
+        if let Some(root) = self.database.cache().root(repository, changeset) {
+            return Ok(root);
+        }
+        let era = self.database.cache().era();
+        let column = repository_column(repository)?;
         let root = self
             .database
             .immutable(|pool| async move {
@@ -150,7 +117,7 @@ impl DerivedData for PostgresDerivedData {
                     .query_scalar::<Vec<u8>>(
                         "select root from tree_roots where repository = $1 and changeset = $2",
                     )
-                    .bind(repository)
+                    .bind(column)
                     .bind(changeset.digest().as_slice())
                     .fetch_optional(&pool)
                     .await
@@ -158,7 +125,11 @@ impl DerivedData for PostgresDerivedData {
             .await
             .map_err(backend)?
             .ok_or(DerivedDataError::NotFound(changeset))?;
-        conversion::address(root).map_err(DerivedDataError::Backend)
+        let root = conversion::address(root).map_err(DerivedDataError::Backend)?;
+        self.database
+            .cache()
+            .put_root(era, repository, changeset, root);
+        Ok(root)
     }
 
     async fn tree(
@@ -166,7 +137,11 @@ impl DerivedData for PostgresDerivedData {
         repository: RepositoryId,
         address: Address,
     ) -> Result<Tree, DerivedDataError> {
-        let repository = repository_column(repository)?;
+        if let Some(encoding) = self.database.cache().folder(repository, address) {
+            return Tree::decode(&encoding).map_err(backend);
+        }
+        let era = self.database.cache().era();
+        let column = repository_column(repository)?;
         let encoding = self
             .database
             .immutable(|pool| async move {
@@ -175,7 +150,7 @@ impl DerivedData for PostgresDerivedData {
                     .query_scalar::<Vec<u8>>(
                         "select encoding from trees where repository = $1 and address = $2",
                     )
-                    .bind(repository)
+                    .bind(column)
                     .bind(address.digest().as_slice())
                     .fetch_optional(&pool)
                     .await
@@ -183,7 +158,11 @@ impl DerivedData for PostgresDerivedData {
             .await
             .map_err(backend)?
             .ok_or(DerivedDataError::NotFound(address))?;
-        Tree::decode(&encoding).map_err(backend)
+        let tree = Tree::decode(&encoding).map_err(backend)?;
+        self.database
+            .cache()
+            .put_folder(era, repository, address, encoding.into());
+        Ok(tree)
     }
 
     async fn put_file_versions(
@@ -344,16 +323,25 @@ impl DerivedData for PostgresDerivedData {
         repository: RepositoryId,
         changeset: Address,
     ) -> Result<Option<Skip>, DerivedDataError> {
-        let repository = repository_column(repository)?;
+        if let Some(skip) = self.database.cache().skip(repository, changeset) {
+            return Ok(Some(skip));
+        }
+        let era = self.database.cache().era();
+        let column = repository_column(repository)?;
         let statements = self.database.statements;
-        self.database
-            .immutable(
-                |pool| async move { skip_row(statements, &pool, repository, changeset).await },
-            )
+        let skip = self
+            .database
+            .immutable(|pool| async move { skip_row(statements, &pool, column, changeset).await })
             .await
             .map_err(backend)?
             .map(|row| skip_from_row(row).map_err(DerivedDataError::Backend))
-            .transpose()
+            .transpose()?;
+        if let Some(skip) = skip {
+            self.database
+                .cache()
+                .put_skip(era, repository, changeset, skip);
+        }
+        Ok(skip)
     }
 
     async fn put_blame(

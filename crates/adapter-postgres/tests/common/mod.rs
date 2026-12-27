@@ -8,10 +8,11 @@ use std::sync::Arc;
 use adapter_memory::{MemoryIdentityVerification, MemoryObjectStore, MemoryPackageTarballs};
 use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
-    PostgresCheckPlanning, PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData,
-    PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue, PostgresJobSecrets,
-    PostgresMembership, PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory,
-    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresCheckPlanning, PostgresCheckPositions, PostgresCollectionMarks, PostgresCommits,
+    PostgresContentHolds, PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore,
+    PostgresJobQueue, PostgresJobSecrets, PostgresLedger, PostgresMembership, PostgresOwedChecks,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
@@ -20,6 +21,8 @@ use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckFileError;
 use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
+use ledger::port::driven::landings::Landings;
+use ledger::port::driven::ledger::Ledger;
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 use test_support::contract::Deployment;
@@ -34,8 +37,12 @@ pub struct Harness {
     pub log: Arc<PostgresChangesetLog>,
     /// The owed checks.
     pub owed: Arc<PostgresOwedChecks>,
+    /// The positions checks are planned to.
+    pub positions: Arc<PostgresCheckPositions>,
     /// Derived data.
     pub derived: Arc<PostgresDerivedData>,
+    /// The commits, which the log and the derived data read.
+    pub commits: Arc<PostgresCommits>,
     /// Staged drafts.
     pub drafts: Arc<PostgresDraftStore>,
     /// The repository directory.
@@ -76,6 +83,8 @@ pub struct Harness {
     pub changes: Arc<()>,
     /// The delivery that follows a repository's creation: none.
     pub delivery: Arc<()>,
+    /// The ledger, and its landings.
+    pub ledger: Arc<PostgresLedger>,
     database: TestDatabase,
 }
 
@@ -100,7 +109,9 @@ impl Harness {
             objects: Arc::new(MemoryObjectStore::default()),
             log: Arc::new(PostgresChangesetLog::new(&database)),
             owed: Arc::new(PostgresOwedChecks::new(&database)),
+            positions: Arc::new(PostgresCheckPositions::new(&database)),
             derived: Arc::new(PostgresDerivedData::new(&database)),
+            commits: Arc::new(PostgresCommits::new(&database)),
             drafts: Arc::new(PostgresDraftStore::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             outbox: Arc::new(PostgresDirectoryOutbox::new(&database)),
@@ -122,6 +133,7 @@ impl Harness {
             tarballs: Arc::new(MemoryPackageTarballs::default()),
             changes: Arc::new(()),
             delivery: Arc::new(()),
+            ledger: Arc::new(PostgresLedger::new(&database)),
             database: test_database,
         }
     }
@@ -135,7 +147,9 @@ impl Harness {
 impl Deployment for Harness {
     type Log = PostgresChangesetLog;
     type Owed = PostgresOwedChecks;
+    type Positions = PostgresCheckPositions;
     type Derived = PostgresDerivedData;
+    type Commits = PostgresCommits;
     type Drafts = PostgresDraftStore;
     type Directory = PostgresRepositoryDirectory;
     type Membership = PostgresMembership;
@@ -171,8 +185,24 @@ impl Deployment for Harness {
         &self.owed
     }
 
+    fn positions(&self) -> &Arc<PostgresCheckPositions> {
+        &self.positions
+    }
+
     fn derived(&self) -> &Arc<PostgresDerivedData> {
         &self.derived
+    }
+
+    fn commits(&self) -> &Arc<PostgresCommits> {
+        &self.commits
+    }
+
+    fn landings(&self) -> Arc<dyn Landings> {
+        self.ledger.clone()
+    }
+
+    fn ledger(&self) -> Arc<dyn Ledger> {
+        self.ledger.clone()
     }
 
     fn drafts(&self) -> &Arc<PostgresDraftStore> {
@@ -205,6 +235,16 @@ impl Deployment for Harness {
 
     fn holds(&self) -> &Arc<PostgresContentHolds> {
         &self.holds
+    }
+
+    async fn forget_file_sha256(&self, repository: RepositoryId) {
+        let pool = sqlx::PgPool::connect(&self.url()).await.unwrap();
+        sqlx::query("delete from store.chunk_list_sha256 where repository = $1")
+            .bind(i64::try_from(repository.value()).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
     }
 
     fn job_secrets(&self) -> &Arc<PostgresJobSecrets> {

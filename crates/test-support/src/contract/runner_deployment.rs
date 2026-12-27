@@ -11,7 +11,6 @@ use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileEr
 use app::port::driving::checks::runners::Runners;
 use app::port::driving::checks::runners::Scope;
 use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
-use app::use_case::assembly::ShippedSourceControl;
 use app::use_case::checks::ChecksService;
 use app::use_case::checks::jobs::JobsService;
 use app::use_case::checks::runners::RunnersService;
@@ -46,11 +45,6 @@ pub trait RunnerDeployment: Deployment {
     /// The checks port over this deployment's adapters.
     fn checks(&self) -> ChecksService {
         self.assembly().checks()
-    }
-
-    /// Source control that queues the checks of what it lands.
-    fn checked_source_control(&self) -> ShippedSourceControl {
-        self.assembly().source_control()
     }
 }
 
@@ -261,8 +255,7 @@ pub async fn runner<H: RunnerDeployment>(
     harness.caller(name).await
 }
 
-/// Stages `files` in `caller`'s draft `name` and lands it through source control that queues
-/// checks.
+/// Stages `files` in `caller`'s draft `name`, lands it and plans the checks of what arrived.
 ///
 /// # Errors
 ///
@@ -283,10 +276,15 @@ pub async fn land<H: RunnerDeployment>(
         message: name.to_owned(),
         timestamp: 0,
     };
-    repo.harness
-        .checked_source_control()
-        .land(caller, repo.id, &draft, landing)
+    let landed = repo
+        .harness
+        .assembly()
+        .source_control()
+        .land(caller, repo.id, &draft, landing, None)
         .await
+        .map(|landed| landed.changeset)?;
+    repo.harness.follow().await;
+    Ok(landed)
 }
 
 /// Lands a changeset that defines `specs` as the repository's checks, teaching the definitions

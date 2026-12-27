@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use ledger::domain::body::{Body, named_exactly};
+use ledger::domain::body::{Body, named_exactly, says_whose};
 use ledger::domain::digest::{BodyDigest, EditsDigest, RecordDigest};
 use ledger::domain::field::{Count, Id, Text, Time};
+use ledger::domain::landing::Landed;
 use ledger::domain::record::{
     About, ChangeRecord, Commit, MoveRecord, NewChange, NewMove, NewRemoval, NewSession,
     NewStatement, NewTakeover, NewVersion, Recorded, RemovalRecord, Request, SessionRecord,
@@ -18,7 +19,7 @@ use crate::lock;
 /// The ledger's records in memory, over a database whose timeline [`MemoryLedger::promote`]
 /// raises as a promotion of a standby would.
 pub struct MemoryLedger {
-    state: Mutex<State>,
+    pub(crate) state: Mutex<State>,
 }
 
 impl Default for MemoryLedger {
@@ -28,24 +29,26 @@ impl Default for MemoryLedger {
 }
 
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     /// The database's timeline.
-    timeline: u64,
+    pub(crate) timeline: u64,
     /// The term, and the timeline it was taken in.
     term: Option<(Count, u64)>,
     takeovers: Vec<Recorded<TakeoverRecord>>,
-    last_change: u64,
-    changes: BTreeMap<(Count, Count), Kept>,
+    pub(crate) last_change: u64,
+    pub(crate) changes: BTreeMap<(Count, Count), Kept>,
     statements: BTreeMap<(Count, Id), Count>,
     sessions: BTreeMap<(Count, Id), Recorded<SessionRecord>>,
-    refs: BTreeMap<(Count, Text), Pointer>,
-    moves: BTreeMap<(Count, Text), Vec<Recorded<MoveRecord>>>,
-    edits: BTreeMap<(Count, EditsDigest), EditsRow>,
+    pub(crate) refs: BTreeMap<(Count, Text), Pointer>,
+    pub(crate) moves: BTreeMap<(Count, Text), Vec<Recorded<MoveRecord>>>,
+    pub(crate) edits: BTreeMap<(Count, EditsDigest), EditsRow>,
     bodies: BTreeMap<(Count, BodyDigest), BodyState>,
     /// The request each attempt id was used for, none once the body of the statement it made is
     /// removed, and what each did, by kind.
-    requests: BTreeMap<Attempt, Option<RecordDigest>>,
+    pub(crate) requests: BTreeMap<Attempt, Option<RecordDigest>>,
     done: Done,
+    /// What each attempt that landed did.
+    pub(crate) landed: BTreeMap<Attempt, Landed>,
 }
 
 /// What attempts did, by the kind of record each wrote.
@@ -60,21 +63,21 @@ struct Done {
 
 /// A change and what was added to it.
 #[derive(Clone)]
-struct Kept {
-    change: Recorded<ChangeRecord>,
-    generation: Count,
-    versions: Vec<Recorded<VersionRecord>>,
-    statements: Vec<Recorded<StatementRecord>>,
+pub(crate) struct Kept {
+    pub(crate) change: Recorded<ChangeRecord>,
+    pub(crate) generation: Count,
+    pub(crate) versions: Vec<Recorded<VersionRecord>>,
+    pub(crate) statements: Vec<Recorded<StatementRecord>>,
 }
 
 /// Where a ref points, at which position, after which move.
-struct Pointer {
-    position: Count,
-    at: Option<Commit>,
-    last: RecordDigest,
+pub(crate) struct Pointer {
+    pub(crate) position: Count,
+    pub(crate) at: Option<Commit>,
+    pub(crate) last: RecordDigest,
 }
 
-fn exhausted<T>(_: T) -> LedgerError {
+pub(crate) fn exhausted<T>(_: T) -> LedgerError {
     LedgerError::Exhausted
 }
 
@@ -99,7 +102,7 @@ impl MemoryLedger {
 impl State {
     /// The term to write in: where the timeline is not the one the term was taken in, a takeover
     /// is recorded first and the term rises.
-    fn term(&mut self, at: Time) -> Result<Count, LedgerError> {
+    pub(crate) fn term(&mut self, at: Time) -> Result<Count, LedgerError> {
         match self.term {
             None => {
                 self.term = Some((Count::ONE, self.timeline));
@@ -159,7 +162,7 @@ impl State {
             .ok_or(LedgerError::NoSuchChange)
     }
 
-    fn keep_bodies(&mut self, repository: Count, bodies: Vec<Body>) {
+    pub(crate) fn keep_bodies(&mut self, repository: Count, bodies: Vec<Body>) {
         for body in bodies {
             self.bodies
                 .entry((repository, body.digest()))
@@ -281,6 +284,9 @@ impl Ledger for MemoryLedger {
         if !named_exactly(&[statement.body, statement.used], &bodies) {
             return Err(LedgerError::Bodies);
         }
+        if !says_whose(statement.used, &bodies) {
+            return Err(LedgerError::Nobodys);
+        }
         let request = statement.request(&bodies);
         if let Some(done) = state.repeat(attempt, request, |done| &done.statements)? {
             return Ok(done);
@@ -384,6 +390,9 @@ impl Ledger for MemoryLedger {
         let term = state.term(movement.header.at)?;
         if !named_exactly(&[movement.used], &bodies) {
             return Err(LedgerError::Bodies);
+        }
+        if !says_whose(movement.used, &bodies) {
+            return Err(LedgerError::Nobodys);
         }
         let request = movement.request(&bodies);
         if let Some(done) = state.repeat(attempt, request, |done| &done.moves)? {
@@ -495,6 +504,21 @@ impl Ledger for MemoryLedger {
             .filter(|kept| kept.record.position > after)
             .cloned()
             .collect())
+    }
+
+    async fn move_at(
+        &self,
+        repository: Count,
+        reference: &Text,
+        position: Count,
+    ) -> Result<Option<Recorded<MoveRecord>>, LedgerError> {
+        Ok(lock(&self.state)
+            .moves
+            .get(&(repository, reference.clone()))
+            .into_iter()
+            .flatten()
+            .find(|kept| kept.record.position == position)
+            .cloned())
     }
 
     async fn session(

@@ -15,10 +15,10 @@ use clap::Args;
 use jwt_signer::{Algorithm, FileSigner, Signer};
 use spiffe_tls::{Svid, SvidFiles};
 
-use crate::settings::{
-    ObjectOptions, SignerKind, SignerMode, SpiffeOptions, TransitOptions, redact_url,
-    select_transit,
-};
+use crate::mtls::SpiffeOptions;
+use crate::redact::redact_url;
+use crate::signing::{SignerKind, SignerMode, TransitOptions, select_transit};
+use crate::store::ObjectOptions;
 
 /// The Transit key that signs the tokens where none is named.
 const TRANSIT_KEY: &str = "codehub-registry";
@@ -353,6 +353,9 @@ impl RegistryOptions {
 
 #[cfg(test)]
 mod tests {
+    use crate::settings::Cli;
+    use crate::test_settings::command_line;
+
     use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384};
 
     use super::*;
@@ -677,5 +680,38 @@ mod tests {
             configure(&not_a_key).err(),
             Some(RegistryError::Key(..))
         ));
+    }
+
+    #[test]
+    fn takes_zots_spiffe_id_only_beside_the_registry_url_and_the_svids_files() {
+        let worker = |id: &str, extra: &[&str]| {
+            let id = format!("--registry-spiffe-id={id}");
+            let mut words = vec![
+                "worker",
+                "--postgres-url=postgres://db.example/codehub",
+                "--s3-endpoint=http://objects.example:9000",
+                "--s3-region=eu-test-1",
+                "--s3-bucket=bucket",
+                "--s3-access-key=access",
+                "--s3-secret-key=secret",
+                &id,
+            ];
+            words.extend(extra);
+            Cli::try_from_args(command_line(&words)).is_ok()
+        };
+        let zot = "spiffe://example.org/zot";
+        let url = "--registry-url=https://zot.example";
+        let all = [
+            url,
+            "--spiffe-certificate=/svid.pem",
+            "--spiffe-key=/key.pem",
+            "--spiffe-bundle=/bundle.pem",
+        ];
+        assert!(!worker(zot, &all[1..]));
+        assert!(!worker(zot, &all[..1]));
+        assert!(!worker(zot, &all[..2]));
+        assert!(!worker("https://zot.example", &all));
+        // The control: all of them, with a SPIFFE ID.
+        assert!(worker(zot, &all));
     }
 }

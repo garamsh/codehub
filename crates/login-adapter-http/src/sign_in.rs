@@ -11,12 +11,13 @@ use login::port::driving::passkey::ceremonies::PasskeyError;
 use login::port::driving::people::accounts::PeopleError;
 use serde_json::{Value, json};
 
-use crate::form::{Form, json, query};
+use crate::authorization;
+use crate::form::{Form, json, query, retry_after};
 use crate::pages::{escape, failed, form, page, see_other};
 use crate::people::PEOPLE_PATH;
 use crate::session::{CEREMONY_COOKIE, SESSION_COOKIE, SameSite, clear_cookie, cookie, set_cookie};
 use crate::webauthn;
-use crate::{DEVICE_VERIFICATION_PATH, LoginRoutes};
+use crate::{AUTHORIZATION_PATH, DEVICE_VERIFICATION_PATH, LoginRoutes};
 
 /// The sign-in page.
 pub(crate) const SIGN_IN_PATH: &str = "/sign-in";
@@ -34,10 +35,23 @@ const USER_CODE_MAX_BYTES: usize = 32;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Next(String);
 
+/// The sign-in page's parameter that has it ask a browser signed in already. It only shows the
+/// page: whether the sign-in is new enough is read from the session by what asked for it.
+const AGAIN: &str = "again";
+
 impl Next {
     /// `written` where it is the account page, the admins' page, or the device page with no query
-    /// or with only a `user_code` of letters, digits and hyphens; [`ACCOUNT_PATH`] otherwise.
+    /// or with only a `user_code` of letters, digits and hyphens; the authorization endpoint with
+    /// the parameters it reads, written again; [`ACCOUNT_PATH`] otherwise. The endpoint checks the
+    /// request itself, so one it refuses is refused there.
     pub(crate) fn of(written: Option<&str>) -> Self {
+        let authorization = written
+            .and_then(|written| written.split_once('?'))
+            .filter(|(path, _)| *path == AUTHORIZATION_PATH)
+            .and_then(|(_, query)| authorization::address(query));
+        if let Some(authorization) = authorization {
+            return Self(authorization);
+        }
         let known = written.filter(|written| {
             let (path, query) = written
                 .split_once('?')
@@ -58,15 +72,26 @@ impl Next {
         Self(known.unwrap_or(ACCOUNT_PATH).to_owned())
     }
 
-    /// The path.
+    /// The path to go to once signed in, with its query.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The authorization request a sign-in that returns here is for, where it is for one.
+    fn request(&self) -> Option<&str> {
+        let (path, _) = self.0.split_once('?')?;
+        (path == AUTHORIZATION_PATH).then_some(self.as_str())
     }
 
     /// The sign-in page's address that returns here.
     pub(crate) fn sign_in(&self) -> String {
         let encoded: String = form_urlencoded::byte_serialize(self.0.as_bytes()).collect();
         format!("{SIGN_IN_PATH}?next={encoded}")
+    }
+
+    /// The sign-in page's address that returns here and asks a person signed in already.
+    pub(crate) fn sign_in_again(&self) -> String {
+        format!("{}&{AGAIN}=1", self.sign_in())
     }
 }
 
@@ -86,21 +111,26 @@ pub(crate) fn signed_in(mut answer: Response, token: &str) -> Response {
     }
 }
 
-/// The sign-in page, or where it returns to for a browser signed in already.
+/// The sign-in page, or where it returns to for a browser signed in already, unless it was
+/// sent here to sign in again.
 pub(crate) async fn show(
     State(routes): State<Arc<LoginRoutes>>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let next = Next::of(query(&uri).as_ref().and_then(|form| form.get("next")));
+    let form = query(&uri);
+    let next = Next::of(form.as_ref().and_then(|form| form.get("next")));
+    let again = form.is_some_and(|form| form.get(AGAIN).is_some());
+    let mut notice = "";
     if let Some(token) = session(&headers) {
         match routes.people.signed_in(token, (routes.clock)()).await {
-            Ok(Some(_)) => return see_other(next.as_str()),
+            Ok(Some(_)) if !again => return see_other(next.as_str()),
+            Ok(Some(_)) => notice = "<p role=\"status\">Sign in again to go on.</p>",
             Ok(None) => {}
             Err(error) => return failed(&error),
         }
     }
-    sign_in_page(StatusCode::OK, &next, "")
+    sign_in_page(StatusCode::OK, &next, notice)
 }
 
 /// The sign-in page returning to `next`, with `notice`, HTML its caller escaped, above it.
@@ -137,7 +167,11 @@ pub(crate) async fn recover(
     let next = Next::of(form.get("next"));
     let source = routes.trusted_proxies.source(peer.ip(), &headers);
     let code = form.get("code").unwrap_or_default();
-    match routes.people.recover(code, source, (routes.clock)()).await {
+    match routes
+        .people
+        .recover(code, source, next.request(), (routes.clock)())
+        .await
+    {
         Ok(token) => signed_in(see_other(next.as_str()), token.as_str()),
         Err(PeopleError::UnknownCode) => sign_in_page(
             StatusCode::BAD_REQUEST,
@@ -151,6 +185,7 @@ pub(crate) async fn recover(
         ),
         Err(
             error @ (PeopleError::NotSignedIn
+            | PeopleError::NotRecent
             | PeopleError::NotAdmin
             | PeopleError::InvalidName(_)
             | PeopleError::UnknownInvitation
@@ -170,9 +205,19 @@ pub(crate) fn bad_form() -> Response {
     )
 }
 
-/// Starts a passkey sign-in: the options for the browser, and its token in a cookie of its own.
-pub(crate) async fn begin_passkey(State(routes): State<Arc<LoginRoutes>>) -> Response {
-    match routes.passkeys.begin_sign_in((routes.clock)()).await {
+/// Starts a passkey sign-in, counted against where the request came from: the options for the
+/// browser, and its token in a cookie of its own.
+pub(crate) async fn begin_passkey(
+    State(routes): State<Arc<LoginRoutes>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let source = routes.trusted_proxies.source(peer.ip(), &headers);
+    let started = routes
+        .passkeys
+        .begin_sign_in(source, (routes.clock)())
+        .await;
+    match started {
         Ok(started) => {
             let mut answer = json(StatusCode::OK, &webauthn::request(&started.options));
             let lifetime = started.options.timeout;
@@ -213,7 +258,7 @@ pub(crate) async fn finish_passkey(
     let ceremony = cookie(&headers, CEREMONY_COOKIE).unwrap_or_default();
     match routes
         .passkeys
-        .finish_sign_in(ceremony, &response, (routes.clock)())
+        .finish_sign_in(ceremony, &response, next.request(), (routes.clock)())
         .await
     {
         Ok(token) => {
@@ -256,10 +301,16 @@ fn passkey_failed(failure: &dyn std::fmt::Display) -> Response {
 pub(crate) fn passkey_refused(error: &PasskeyError) -> Response {
     match error {
         PasskeyError::NotSignedIn => refused_json(StatusCode::UNAUTHORIZED, "sign in first"),
+        PasskeyError::NotRecent => refused_json(StatusCode::FORBIDDEN, &error.to_string()),
         PasskeyError::UnknownCeremony
         | PasskeyError::UnknownCredential
         | PasskeyError::CredentialTaken
+        | PasskeyError::LastPasskey
         | PasskeyError::Refused(_) => refused_json(StatusCode::BAD_REQUEST, &error.to_string()),
+        PasskeyError::TooManyRequests { window } => retry_after(
+            refused_json(StatusCode::TOO_MANY_REQUESTS, &error.to_string()),
+            *window,
+        ),
         PasskeyError::Entropy | PasskeyError::Store(_) | PasskeyError::People(_) => {
             passkey_failed(error)
         }
@@ -326,10 +377,42 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_returns_to_an_authorization_request_with_only_the_parameters_it_reads() {
+        assert_eq!(
+            Next::of(Some(
+                "/authorize?state=a%26b&evil=%2F%2Fx&client_id=codehub-web&scope=openid+profile"
+            ))
+            .as_str(),
+            "/authorize?client_id=codehub-web&scope=openid+profile&state=a%26b"
+        );
+        for replaced in [
+            "/authorize",
+            "/authorize?state=a&state=b",
+            "/authorized?state=a",
+            "/authorize/?state=a",
+            "//evil.example/authorize?state=a",
+        ] {
+            assert_eq!(
+                Next::of(Some(replaced)).as_str(),
+                ACCOUNT_PATH,
+                "{replaced}"
+            );
+        }
+        assert_eq!(
+            Next::of(Some(&format!("/authorize?state={}", "a".repeat(4_096)))).as_str(),
+            ACCOUNT_PATH
+        );
+    }
+
+    #[test]
     fn the_sign_in_address_carries_where_it_returns_encoded() {
         assert_eq!(
             Next::of(Some("/device?user_code=BCDF-GHJK")).sign_in(),
             "/sign-in?next=%2Fdevice%3Fuser_code%3DBCDF-GHJK"
+        );
+        assert_eq!(
+            Next::of(Some("/account")).sign_in_again(),
+            "/sign-in?next=%2Faccount&again=1"
         );
     }
 }

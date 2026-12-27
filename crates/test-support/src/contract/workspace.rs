@@ -690,6 +690,8 @@ fn deciding_by<H: Deployment>(
             holds: harness.holds().clone(),
             log: harness.log().clone(),
             derived: harness.derived().clone(),
+            commits: harness.commits().clone(),
+            landings: harness.landings(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -1517,6 +1519,8 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
             holds: assembly.holds,
             log: assembly.log,
             derived: assembly.derived,
+            commits: assembly.commits,
+            landings: assembly.landings,
             drafts: Arc::new(RecordsAfterFirstGet {
                 inner: harness.drafts().clone(),
                 edits: BTreeMap::from([(path("late"), regular(&repo, "late\n").await)]),
@@ -1536,9 +1540,10 @@ pub async fn a_record_between_the_landing_read_and_the_removal_is_kept<H: Deploy
         timestamp: 0,
     };
     let landed = racing
-        .land(&ada, repo.id, &draft("w"), landing)
+        .land(&ada, repo.id, &draft("w"), landing, None)
         .await
-        .unwrap();
+        .unwrap()
+        .changeset;
 
     // Setup: the interleaved record reached the draft, in the instance the landing read.
     let held = harness.drafts().get(repo.id, &id).await.unwrap();
@@ -1965,6 +1970,8 @@ pub async fn a_precondition_is_checked_again_after_another_record_moves_the_draf
                 holds: assembly.holds,
                 log: assembly.log,
                 derived: assembly.derived,
+                commits: assembly.commits,
+                landings: assembly.landings,
                 drafts: Arc::new(RecordsAfterFirstGet {
                     inner: harness.drafts().clone(),
                     edits,

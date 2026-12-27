@@ -51,8 +51,8 @@ async fn a_failing_authorisation_backend_refuses_the_call_with_its_description()
 }
 
 #[tokio::test]
-async fn a_landing_of_many_paths_asks_the_decision_port_once() {
-    access::a_landing_of_many_paths_asks_the_decision_port_once::<Harness>().await;
+async fn a_landing_of_many_paths_asks_the_decision_port_once_to_write_and_once_to_read() {
+    access::a_landing_of_many_paths_asks_the_decision_port_once_to_write_and_once_to_read::<Harness>().await;
 }
 
 #[tokio::test]

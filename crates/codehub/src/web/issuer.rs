@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use adapter_http::{NotReady, Readiness};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use jwt_signer::Signer;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The signature algorithms a token may use; `none` and the HMAC family are refused before a key
@@ -45,6 +46,8 @@ pub(crate) struct Registration {
     pub(crate) resource: Option<String>,
     /// codehub's audience.
     pub(crate) audience: String,
+    /// What signs the client's assertions (`private_key_jwt`), none for a public client.
+    pub(crate) signer: Option<Arc<dyn Signer>>,
 }
 
 /// What the issuer's discovery document names, with its keys.
@@ -73,12 +76,19 @@ pub(super) struct Tokens {
     pub(super) id_token: Option<String>,
 }
 
+/// The token endpoint's error answer (RFC 6749 §5.2).
+#[derive(Deserialize)]
+struct ErrorAnswer {
+    error: String,
+}
+
 /// Why the token endpoint gave no tokens.
 #[derive(Debug)]
 pub(super) enum GrantError {
     /// It refused the grant: the code or refresh token is not one it takes.
     Refused,
-    /// It could not be reached, or answered neither tokens nor a refusal.
+    /// It could not be reached, refused the client rather than the grant, or answered neither
+    /// tokens nor a refusal.
     Unavailable(String),
 }
 
@@ -124,6 +134,11 @@ impl IssuerClient {
             registration,
             metadata: RwLock::new(None),
         }
+    }
+
+    /// What signs the client's assertions, none for a public client.
+    pub(super) fn signer(&self) -> Option<&dyn Signer> {
+        self.registration.signer.as_deref()
     }
 
     fn metadata(&self) -> Option<Arc<Metadata>> {
@@ -211,12 +226,10 @@ impl IssuerClient {
 
     /// The tokens the code `code` of a sign-in with the PKCE `verifier` is redeemed for.
     pub(super) async fn redeem(&self, code: &str, verifier: &str) -> Result<Tokens, GrantError> {
-        let registration = &self.registration;
         self.grant(&[
             ("grant_type", "authorization_code"),
             ("code", code),
-            ("redirect_uri", &registration.redirect_uri),
-            ("client_id", &registration.client_id),
+            ("redirect_uri", &self.registration.redirect_uri),
             ("code_verifier", verifier),
         ])
         .await
@@ -227,19 +240,51 @@ impl IssuerClient {
         self.grant(&[
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
-            ("client_id", &self.registration.client_id),
         ])
         .await
     }
 
-    async fn grant<T: Serialize + ?Sized>(&self, form: &T) -> Result<Tokens, GrantError> {
+    /// `fields` with the parameters that authenticate the client: its `client_id`, and, where it
+    /// signs, a new assertion for this one request.
+    async fn authenticated(
+        &self,
+        fields: &[(&str, &str)],
+    ) -> Result<Vec<(String, String)>, String> {
+        let registration = &self.registration;
+        let mut form: Vec<(String, String)> = fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        form.push(("client_id".to_owned(), registration.client_id.clone()));
+        if let Some(signer) = &registration.signer {
+            let assertion = oauth_client::client_assertion(
+                signer.as_ref(),
+                &registration.issuer,
+                &registration.client_id,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            form.extend(
+                assertion
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value)),
+            );
+        }
+        Ok(form)
+    }
+
+    async fn grant(&self, fields: &[(&str, &str)]) -> Result<Tokens, GrantError> {
         let metadata = self
             .metadata()
             .ok_or_else(|| GrantError::Unavailable("the issuer has not been read".to_owned()))?;
+        let form = self
+            .authenticated(fields)
+            .await
+            .map_err(GrantError::Unavailable)?;
         let response = self
             .http
             .post(&metadata.token_endpoint)
-            .form(form)
+            .form(&form)
             .send()
             .await
             .map_err(|error| GrantError::Unavailable(error.without_url().to_string()))?;
@@ -251,6 +296,14 @@ impl IssuerClient {
                 .map_err(|error| GrantError::Unavailable(error.without_url().to_string()));
         }
         if matches!(status.as_u16(), 400 | 401) {
+            // A client the issuer does not take, by a key not registered or a wrong clock, says
+            // nothing about the person's grant.
+            let answer = response.json::<ErrorAnswer>().await;
+            if answer.is_ok_and(|answer| answer.error == "invalid_client") {
+                return Err(GrantError::Unavailable(format!(
+                    "the token endpoint answered {status} invalid_client"
+                )));
+            }
             return Err(GrantError::Refused);
         }
         Err(GrantError::Unavailable(format!(
@@ -267,14 +320,23 @@ impl IssuerClient {
         else {
             return;
         };
+        let form = match self
+            .authenticated(&[
+                ("token", refresh_token),
+                ("token_type_hint", "refresh_token"),
+            ])
+            .await
+        {
+            Ok(form) => form,
+            Err(error) => {
+                tracing::warn!(%error, "signing the assertion to revoke a refresh token failed");
+                return;
+            }
+        };
         let revoked = self
             .http
             .post(endpoint)
-            .form(&[
-                ("token", refresh_token),
-                ("token_type_hint", "refresh_token"),
-                ("client_id", &self.registration.client_id),
-            ])
+            .form(&form)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status);

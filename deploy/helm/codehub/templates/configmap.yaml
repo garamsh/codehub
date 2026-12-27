@@ -41,6 +41,9 @@ data:
   CODEHUB_COLLECTION_ENABLED: {{ .Values.collection.enabled | quote }}
   CODEHUB_COLLECTION_INTERVAL_HOURS: {{ .Values.collection.intervalHours | quote }}
   CODEHUB_COLLECTION_GRACE_DAYS: {{ .Values.collection.graceDays | quote }}
+  {{- if not (kindIs "invalid" .Values.authzen.answerLimitSeconds) }}
+  CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS: {{ .Values.authzen.answerLimitSeconds | int64 | quote }}
+  {{- end }}
   {{- if .Values.authzen.keySecret.name }}
   CODEHUB_AUTHZEN_KEY_FILE: /etc/codehub/authzen/key.pem
   {{- end }}

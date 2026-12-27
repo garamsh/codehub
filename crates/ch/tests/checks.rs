@@ -367,3 +367,52 @@ async fn refuses_to_plan_a_draft_whose_check_file_cannot_be_read() {
         run.stderr
     );
 }
+
+/// An empty listing of a changeset whose checks are still to be queued is not a pass.
+#[tokio::test]
+async fn waits_on_a_changeset_that_is_not_planned_yet_and_exits_4_at_the_timeout() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    server.stall();
+    let (_, changeset, _) = landed(&server, &ada, &[("build", true)]).await;
+
+    let mut args = vec!["checks", &changeset, "--wait"];
+    args.extend(QUICK);
+    let run = ada.ch(&args).await;
+    assert_eq!(run.code, Some(4), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("ended before the checks were planned"),
+        "{}",
+        run.stderr
+    );
+
+    // Without --wait it is only shown, as text and as JSON.
+    let shown = ada.ok(&["checks", &changeset]).await;
+    assert_eq!(shown, "last-green none\nnot yet planned\n");
+    let shown: Value =
+        serde_json::from_str(&ada.ok(&["--json", "checks", &changeset]).await).unwrap();
+    assert_eq!(shown["planned"], false);
+
+    // The control: the same changeset once planned.
+    server.catch_up().await;
+    let shown: Value =
+        serde_json::from_str(&ada.ok(&["--json", "checks", &changeset]).await).unwrap();
+    assert_eq!(shown["planned"], true);
+    assert_eq!(shown["checks"][0]["name"], "build");
+}
+
+#[tokio::test]
+async fn waits_and_exits_0_once_a_changeset_is_planned_with_no_checks() {
+    let server = serve().await;
+    let ada = server.user("ada");
+    server.stall();
+    let (_, changeset, _) = landed(&server, &ada, &[]).await;
+    server.catch_up().await;
+
+    let mut args = vec!["checks", &changeset, "--wait"];
+    args.extend(QUICK);
+    let run = ada.ch(&args).await;
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    // No check is listed, and `last-green` has moved to the changeset.
+    assert_eq!(run.out(), format!("last-green {changeset}\n"));
+}

@@ -47,7 +47,7 @@ Decision: approve / request changes / reject
 | Conventions | A changed line breaks a rule in a file that governs it. |
 | Architecture | A decision or a domain changed without the documents that describe it, or a changed line contradicts what a responsibility document in `docs/architecture/` states. |
 | Documentation | A change to structure, workflow, or conventions left an affected document stale. |
-| Verification | The PR claims a check the reviewer cannot confirm ran. |
+| Verification | The PR claims a check the reviewer cannot confirm ran, or the run it rests on covers less than the change owed before merging. |
 | Depth | The change obeys every rule and is still the wrong thing to keep. |
 
 **Scope** is measured against the task the pull request states — its issue where one exists, its Summary where none does — never against taste. A line that traces to an acceptance criterion is in scope however large it is, and a correct one-line drive-by is out of scope however small. Out-of-scope work is not wrong — it is a separate issue.

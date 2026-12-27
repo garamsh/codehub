@@ -5,6 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use ledger::domain::field::{FieldError, Id};
+use ledger::port::driven::ledger::LedgerError;
+
+use crate::domain::index::browsing::{About, ChangesetInfo, ChangesetPage, FolderEntry};
 use crate::domain::index::file_version::FileVersionError;
 use crate::domain::ledger::changeset::Change;
 use crate::domain::ledger::merge::FileConflict;
@@ -28,6 +32,7 @@ use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::index::derived_data::DerivedDataError;
 use crate::port::driven::ledger::changeset_log::ChangesetLogError;
 use crate::port::driven::ledger::release_refs::ReleaseRefsError;
+use crate::port::driven::store::content_holds::ContentHoldsError;
 use crate::port::driven::store::content_holds::Registered;
 use crate::port::driven::store::object_store::{Grant, ObjectStoreError};
 use crate::port::driven::workspaces::draft_store::DraftStoreError;
@@ -259,23 +264,29 @@ pub trait SourceControl: Send + Sync {
         prefix: &Prefix,
     ) -> Result<Vec<ListedFile>, SourceControlError>;
 
-    /// Lands the caller's draft `draft` on `main`, removes it, and returns the landed changeset's
-    /// identifier. The caller is the changeset's author; a landing with an empty message takes the
-    /// draft's description as its message.
+    /// Lands the caller's draft `draft` on `main`, removes it, and returns what landed. The caller
+    /// is the changeset's author; a landing with an empty message takes the draft's description as
+    /// its message.
+    ///
+    /// `attempt` is the id of this landing, unique among the caller's, and is made here where it is
+    /// none. Asked again with it, a landing that landed answers what it did, though more was
+    /// recorded in the draft since: that stays in the draft and does not land (ADR 0128).
     ///
     /// # Errors
     ///
     /// [`SourceControlError::Land`], naming why the draft did not land, with
     /// [`AccessError::PathsDenied`] naming every path the draft changes that `caller` may not
-    /// write; nothing moves `main` on an error, except that a failure to remove the draft is
-    /// reported after `main` advanced.
+    /// write and [`LandError::AttemptReused`] an `attempt` that did something else; nothing moves
+    /// `main` on an error, except that a failure to remove the draft is reported after `main`
+    /// advanced and that [`LandError::Unknown`] says it is not known.
     async fn land(
         &self,
         caller: &Caller,
         repository: RepositoryId,
         draft: &DraftName,
         landing: Landing,
-    ) -> Result<Address, SourceControlError>;
+        attempt: Option<Id>,
+    ) -> Result<Landed, SourceControlError>;
 
     /// Closes the caller's workspace `draft` without landing it, where its version is `version`,
     /// cancelling first each of its runs that has not ended (ADR 0075).
@@ -294,7 +305,8 @@ pub trait SourceControl: Send + Sync {
         version: u64,
     ) -> Result<(), SourceControlError>;
 
-    /// The file at `path` in `main`: its kind and a grant to download its content.
+    /// The file at `path` as of the changeset `at`, or in `main` where `at` is `None`: its kind
+    /// and a grant to download its content.
     ///
     /// # Errors
     ///
@@ -304,11 +316,12 @@ pub trait SourceControl: Send + Sync {
         &self,
         caller: &Caller,
         repository: RepositoryId,
+        at: Option<Address>,
         path: &Path,
     ) -> Result<FileContent, SourceControlError>;
 
     /// The versions of `path` as of the changeset `at`, or as of `main` where `at` is `None`,
-    /// newest first, each with its changeset's landing message.
+    /// newest first, each with its changeset's author, timestamp and landing message.
     ///
     /// # Errors
     ///
@@ -336,6 +349,91 @@ pub trait SourceControl: Send + Sync {
         at: Address,
         path: &Path,
     ) -> Result<FileBlame, SourceControlError>;
+
+    /// The changeset `id`: its parents, and who made it, when and why where the caller may read a
+    /// path it changes against its first parent (ADR 0112), or where it changes none.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not read the repository or a decision
+    /// could not be made, and [`SourceControlError::Changesets`] with
+    /// [`ChangesetLogError::NotFound`] for an unknown changeset.
+    async fn changeset(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+    ) -> Result<ChangesetInfo, SourceControlError>;
+
+    /// Up to `limit` changesets from `from`, or from `main` where it is `None`, following first
+    /// parents, newest first: those that change a path `under` covers which `caller` may read,
+    /// and, where `under` covers every path, those that change none.
+    /// A page ends after [`WALK_LIMIT`](crate::domain::index::browsing::WALK_LIMIT) changesets read, and says where the next starts; it is
+    /// empty while `main` is unset.
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::changeset`].
+    async fn changesets(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        from: Option<Address>,
+        under: &Prefix,
+        limit: usize,
+    ) -> Result<ChangesetPage, SourceControlError>;
+
+    /// The entries of the folder `folder` in the changeset `id` that `caller` is shown, in name
+    /// order, each with the changeset that last changed a path it may read there, looked for
+    /// among [`WALK_LIMIT`](crate::domain::index::browsing::WALK_LIMIT) changesets along first parents. A file is shown where the caller may
+    /// read it, a folder where it may read a file under it (ADR 0064). A
+    /// path that names no folder there, or one with nothing shown, has no entries.
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::changeset`], with [`DerivedDataError::NotFound`] for a changeset whose
+    /// tree is not derived.
+    async fn folder(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+        folder: &Prefix,
+    ) -> Result<Vec<FolderEntry>, SourceControlError>;
+
+    /// The difference of the changeset `id` from `base`, or from its first parent where `base` is
+    /// `None`, or from nothing for a first changeset: each file it differs in that `caller` may
+    /// read, or `path` alone where given, with the lines added and removed. Without `path`, beyond
+    /// [`MAX_DIFF_FILES`] such files no content is read, and each file is answered by its path and
+    /// status alone; beyond [`MAX_DIFF_BYTES`] of difference each file's difference is left out
+    /// and its counts kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::folder`], with [`SourceControlError::Workspace`] where a file's content
+    /// could not be read.
+    async fn changeset_diff(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+        base: Option<Address>,
+        path: Option<&Path>,
+    ) -> Result<ChangesetDiff, SourceControlError>;
+
+    /// Up to `limit` of `repository`'s proposals in name order, from the first after `after`, each
+    /// with what its changeset changes of the files `caller` may read (ADR 0112).
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::changeset_diff`].
+    async fn proposals(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        after: Option<&ProposalName>,
+        limit: usize,
+    ) -> Result<ProposalPage, SourceControlError>;
 
     /// The refs of `repository` the caller may read: `main`, `last-green`, the last-green of each
     /// folder it may read, the release refs and the proposal refs.
@@ -416,6 +514,35 @@ pub trait SourceControl: Send + Sync {
         name: &ProposalName,
         expected: Address,
     ) -> Result<(), SourceControlError>;
+}
+
+/// A proposal as a reader of its repository sees it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProposalSummary {
+    /// Its name.
+    pub name: ProposalName,
+    /// The changeset its ref points at.
+    pub changeset: Address,
+    /// Who made it, when and why; `None` where the reader may read none of the paths it changes
+    /// (ADR 0112).
+    pub about: Option<About>,
+    /// The files it changes of those the reader may read.
+    pub files: usize,
+    /// The lines it adds and removes in those files; `None` beyond [`MAX_DIFF_FILES`] of them.
+    pub lines: Option<LineCounts>,
+    /// Of the files it changes that the reader may read, those landing it on `main` as it is now
+    /// would refuse as conflicting, in path order; `None` beyond [`MAX_DIFF_FILES`] of them,
+    /// where they are not worked out.
+    pub conflicts: Option<Vec<Path>>,
+}
+
+/// One page of a repository's proposals.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProposalPage {
+    /// The proposals, in name order.
+    pub proposals: Vec<ProposalSummary>,
+    /// The name the next page starts after; `None` where the list ends.
+    pub next: Option<ProposalName>,
 }
 
 /// The refs of a repository as one read of them found them.
@@ -641,6 +768,47 @@ pub enum SourceControlError {
     Release(ReleaseError),
     /// A proposal ref was not changed.
     Proposal(ProposalError),
+    /// A changeset, a page of changesets, a folder or a changeset's difference was not read.
+    Changesets(ChangesetsError),
+}
+
+/// Why a changeset, a page of changesets, a folder or a changeset's difference could not be read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ChangesetsError {
+    /// The changeset log failed, or holds no such changeset.
+    Log(ChangesetLogError),
+    /// Derived data failed, or holds no tree for the changeset.
+    Derived(DerivedDataError),
+}
+
+impl fmt::Display for ChangesetsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ChangesetsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Log(error) => Some(error),
+            Self::Derived(error) => Some(error),
+        }
+    }
+}
+
+impl From<ChangesetLogError> for SourceControlError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Changesets(ChangesetsError::Log(error))
+    }
+}
+
+impl From<DerivedDataError> for SourceControlError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Changesets(ChangesetsError::Derived(error))
+    }
 }
 
 /// Which part of a discard failed, beyond the draft itself.
@@ -690,6 +858,7 @@ impl fmt::Display for SourceControlError {
             Self::Discard(error) => write!(f, "discard failed: {error}"),
             Self::Release(error) => write!(f, "release failed: {error}"),
             Self::Proposal(error) => write!(f, "proposal failed: {error}"),
+            Self::Changesets(error) => write!(f, "reading changesets failed: {error}"),
         }
     }
 }
@@ -708,6 +877,7 @@ impl std::error::Error for SourceControlError {
             Self::Discard(error) => Some(error),
             Self::Release(error) => Some(error),
             Self::Proposal(error) => Some(error),
+            Self::Changesets(error) => Some(error),
         }
     }
 }
@@ -781,6 +951,32 @@ pub struct Landing {
     pub timestamp: i64,
 }
 
+/// What a landing did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Landed {
+    /// The landed changeset's identifier.
+    pub changeset: Address,
+    /// The position of its move among those of `main` (ADR 0115).
+    pub position: u64,
+    /// The number of its change.
+    pub change: u64,
+    /// The version of the change that landed.
+    pub version: u64,
+    /// The id of the attempt that landed it.
+    pub attempt: Id,
+    /// What of the workspace landed; none for a revert, which has none.
+    pub workspace: Option<LandedWorkspace>,
+}
+
+/// What of a workspace landed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LandedWorkspace {
+    /// Which opening of the workspace.
+    pub instance: u64,
+    /// The version of it that landed, though more may have been recorded since.
+    pub version: u64,
+}
+
 /// Which previous versions a history follows (ADR 0081).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Walk {
@@ -823,6 +1019,10 @@ pub struct Version {
     /// The nodes of the same path in the parent changesets, in parent order; empty where no
     /// parent has the path.
     pub previous: Vec<Address>,
+    /// The changeset's author.
+    pub author: String,
+    /// The changeset's timestamp, in seconds since 1970-01-01T00:00:00Z.
+    pub timestamp: i64,
     /// The changeset's landing message.
     pub message: String,
 }
@@ -857,18 +1057,44 @@ pub enum PathConflict {
 pub enum LandError {
     /// Paths conflict with what `main` changed since the draft's base; each with its reason.
     Conflicts(BTreeMap<Path, PathConflict>),
+    /// The same, and at least one of the paths is one the caller may not read; carries the others.
+    UnreadableConflicts(BTreeMap<Path, PathConflict>),
     /// `main` moved between the landing's read and its compare-and-swap; the landing was not
     /// applied.
     MainMoved {
         /// Where `main` points.
         current: Option<Address>,
     },
+    /// Something else the landing was judged on, the permissions it uses among them, kept changing
+    /// before `main` was moved; the landing was not applied.
+    Changed,
+    /// The store's hold on the commit had ended before `main` was moved (ADR 0113); the landing
+    /// was not applied.
+    Expired,
+    /// Whether the landing was applied is not known: the connection broke as `main` was moved, or
+    /// the caller of an attempt asked again could not be judged.
+    /// Asked again with `attempt` it is.
+    Unknown {
+        /// The id of the attempt.
+        attempt: Id,
+    },
+    /// An outside does not answer for every path before its first answers are too old to land by
+    /// (ADR 0117); the landing was not applied.
+    AnswersTooOld,
+    /// The attempt id was used for something else.
+    AttemptReused,
+    /// The draft changes no path, so there is nothing to judge and `main` does not move.
+    NothingChanged,
+    /// The draft's changes are on `main` already, made since its base, so `main` does not move.
+    AlreadyOnMain,
     /// The draft's base is not `main` or a first-parent ancestor of it.
     BaseNotOnMain,
     /// The draft's tree could not be derived.
     Tree(DerivationError<DeriveError>),
     /// The object store failed.
     Objects(ObjectStoreError),
+    /// What the store keeps of a repository's content could not be read or written.
+    Holds(ContentHoldsError),
     /// The changeset log failed.
     Log(ChangesetLogError),
     /// Derived data failed.
@@ -877,16 +1103,12 @@ pub enum LandError {
     Drafts(DraftStoreError),
     /// The landed changeset has no encoding.
     Encode(EncodeError),
+    /// The ledger failed.
+    Ledger(LedgerError),
+    /// No random bytes were to be had.
+    Entropy,
     /// The caller may not land the draft.
     Access(AccessError),
-    /// The draft landed and `main` advanced to `landed`, but its checks were not queued; carries
-    /// why. The landing is not undone.
-    ChecksNotQueued {
-        /// The changeset that landed.
-        landed: Address,
-        /// Why queuing its checks failed.
-        cause: String,
-    },
     /// The draft landed and its checks were queued, but its workspace cache refs were not
     /// removed. The landing is not undone.
     CacheRefs(CacheRefsError),
@@ -896,22 +1118,36 @@ impl fmt::Display for LandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Conflicts(paths) => write!(f, "{} conflicting paths", paths.len()),
+            Self::UnreadableConflicts(_) => {
+                write!(f, "conflicts on a path the caller may not read")
+            }
             Self::MainMoved {
                 current: Some(current),
             } => write!(f, "main moved to {current}"),
             Self::MainMoved { current: None } => write!(f, "main was unset"),
+            Self::Changed => write!(f, "what the landing was judged on changed"),
+            Self::Expired => write!(f, "the store's hold on the commit had ended"),
+            Self::Unknown { attempt } => {
+                write!(f, "the outcome of the attempt {attempt} is not known")
+            }
+            Self::AnswersTooOld => write!(
+                f,
+                "the answers that allow the landing grow too old before it is made"
+            ),
+            Self::AttemptReused => write!(f, "the attempt id was used for something else"),
+            Self::NothingChanged => write!(f, "the draft changes nothing"),
+            Self::AlreadyOnMain => write!(f, "main already has these changes"),
             Self::BaseNotOnMain => write!(f, "the draft's base is not on main"),
             Self::Tree(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
+            Self::Holds(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Drafts(error) => write!(f, "{error}"),
             Self::Encode(error) => write!(f, "{error}"),
+            Self::Ledger(error) => write!(f, "{error}"),
+            Self::Entropy => write!(f, "no random bytes were to be had"),
             Self::Access(error) => write!(f, "{error}"),
-            Self::ChecksNotQueued { landed, cause } => write!(
-                f,
-                "changeset {landed} landed and its checks were not queued: {cause}"
-            ),
             Self::CacheRefs(error) => write!(f, "landed, but the cache refs stay: {error}"),
         }
     }
@@ -922,6 +1158,12 @@ impl std::error::Error for LandError {}
 impl From<ObjectStoreError> for LandError {
     fn from(error: ObjectStoreError) -> Self {
         Self::Objects(error)
+    }
+}
+
+impl From<ContentHoldsError> for LandError {
+    fn from(error: ContentHoldsError) -> Self {
+        Self::Holds(error)
     }
 }
 
@@ -955,6 +1197,23 @@ impl From<AccessError> for LandError {
     }
 }
 
+impl From<LedgerError> for LandError {
+    fn from(error: LedgerError) -> Self {
+        if matches!(error, LedgerError::AttemptReused) {
+            Self::AttemptReused
+        } else {
+            Self::Ledger(error)
+        }
+    }
+}
+
+/// A number or an id the ledger does not take.
+impl From<FieldError> for LandError {
+    fn from(error: FieldError) -> Self {
+        Self::Ledger(LedgerError::Backend(error.to_string()))
+    }
+}
+
 impl From<EncodeError> for LandError {
     fn from(error: EncodeError) -> Self {
         Self::Encode(error)
@@ -964,7 +1223,7 @@ impl From<EncodeError> for LandError {
 /// Why a file could not be read.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ReadFileError {
-    /// `main` holds no file at the path.
+    /// The changeset read, `main`'s unless another was named, holds no file at the path.
     NotFound(Path),
     /// The object store failed.
     Objects(ObjectStoreError),
@@ -977,7 +1236,7 @@ pub enum ReadFileError {
 impl fmt::Display for ReadFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound(path) => write!(f, "main holds no file {path}"),
+            Self::NotFound(path) => write!(f, "there is no file {path}"),
             Self::Objects(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
@@ -1105,6 +1364,78 @@ pub struct PathDiff {
     /// The change of file kind, where the path is on both sides and its kind differs, whatever
     /// the content does.
     pub kind_change: Option<KindChange>,
+}
+
+/// The most files a changeset's difference answers with their difference; beyond them only the
+/// counts are answered.
+pub const MAX_DIFF_FILES: usize = 300;
+
+/// The most bytes of unified difference a changeset's difference answers; beyond them only the
+/// counts are answered.
+pub const MAX_DIFF_BYTES: usize = 1 << 20;
+
+/// What a changeset changed against the changeset it is compared with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChangesetDiff {
+    /// The changeset compared with; `None` for nothing, before a first changeset.
+    pub base: Option<Address>,
+    /// Each file that differs, in path order.
+    pub files: Vec<FileDiff>,
+}
+
+/// How one file differs between two changesets.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileDiff {
+    /// The path.
+    pub path: Path,
+    /// What the later changeset does to the path against the earlier.
+    pub status: ChangeStatus,
+    /// How the content differs; `None` where it was left out for the size of the whole.
+    pub diff: Option<ContentDiff>,
+    /// The change of file kind, where the path is on both sides and its kind differs; `None` also
+    /// where no content was read, for the number of files.
+    pub kind_change: Option<KindChange>,
+    /// The lines added and removed; `None` where a side is not text, or where no content was read,
+    /// for the number of files.
+    pub lines: Option<LineCounts>,
+}
+
+/// How many lines a file's difference adds and removes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LineCounts {
+    /// The lines added.
+    pub added: u64,
+    /// The lines removed.
+    pub removed: u64,
+}
+
+impl LineCounts {
+    /// The counts of `diff`; `None` where a side is not text.
+    #[must_use]
+    pub fn of(diff: &ContentDiff) -> Option<Self> {
+        match diff {
+            ContentDiff::Lines(unified) => {
+                let mut counts = Self {
+                    added: 0,
+                    removed: 0,
+                };
+                // The first two lines name the sides.
+                for line in unified.lines().skip(2) {
+                    if line.starts_with('+') {
+                        counts.added += 1;
+                    } else if line.starts_with('-') {
+                        counts.removed += 1;
+                    }
+                }
+                Some(counts)
+            }
+            ContentDiff::KindOnly => Some(Self {
+                added: 0,
+                removed: 0,
+            }),
+            ContentDiff::Binary => None,
+        }
+    }
 }
 
 /// A file of a changeset's tree.

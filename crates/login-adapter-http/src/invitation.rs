@@ -9,14 +9,11 @@ use axum::http::{StatusCode, Uri};
 use axum::response::Response;
 use login::port::driving::people::accounts::PeopleError;
 
-use crate::LoginRoutes;
 use crate::account::codes_list;
 use crate::form::{Form, query};
 use crate::pages::{escape, failed, form, page};
 use crate::sign_in::{ACCOUNT_PATH, bad_form, signed_in};
-
-/// The invitation page; an invitation's link is this path with its token as `token`.
-pub(crate) const INVITATION_PATH: &str = "/invitation";
+use crate::{INVITATION_PATH, LoginRoutes};
 
 /// The page that asks the person invited to accept.
 pub(crate) async fn show(uri: Uri) -> Response {
@@ -61,6 +58,7 @@ pub(crate) async fn accept(State(routes): State<Arc<LoginRoutes>>, body: Bytes) 
         Err(PeopleError::UnknownInvitation) => unknown(),
         Err(
             error @ (PeopleError::NotSignedIn
+            | PeopleError::NotRecent
             | PeopleError::NotAdmin
             | PeopleError::InvalidName(_)
             | PeopleError::UnknownPerson

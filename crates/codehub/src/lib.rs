@@ -27,11 +27,11 @@ use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCheckPlanning,
-    PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData, PostgresDirectoryOutbox,
-    PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation, PostgresJobQueue,
-    PostgresJobSecrets, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresCheckPositions, PostgresCollectionMarks, PostgresCommits, PostgresContentHolds,
+    PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
+    PostgresInstallation, PostgresJobQueue, PostgresJobSecrets, PostgresLedger, PostgresMembership,
+    PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance,
+    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
 use app::domain::organisation::deletion::Retention;
@@ -49,12 +49,14 @@ use app::port::driven::organisation::identity_verification::{IdentityError, Iden
 use app::port::driven::organisation::ownership::OwnershipError;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use app::port::driven::registry::repository_images::RepositoryImages;
+use app::port::driven::store::collection_marks::CollectionMarks;
 use app::port::driven::store::incoming_uploads::IncomingUploads;
 use app::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driving::registry::registry_token::RegistryToken;
-use app::use_case::assembly::Assembly;
+use app::use_case::assembly::{self, Assembly};
+use app::use_case::checks::check_follower::CheckFollower;
+use app::use_case::checks::check_statements::CheckStatements;
 use app::use_case::checks::jobs::IdentityTokens;
-use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
 use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
@@ -76,43 +78,70 @@ use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+mod access;
 mod bundle;
+mod checks;
 mod database_timing;
+mod ledger;
+mod listen;
 mod login_role;
 mod mtls;
 mod npm;
+mod organisation;
 mod overload;
 mod postgres;
 mod readiness;
+mod redact;
 mod registry;
 mod settings;
+mod signing;
+mod store;
 mod telemetry;
+#[cfg(test)]
+mod test_settings;
 mod web;
+mod workspaces;
 
-pub use login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
+pub use access::{
+    Authorisation, AuthorisationOptions, AuthzenClientAuthentication, AuthzenClientOptions,
+    AuthzenProfile, Identity, IdentityOptions,
+};
+use access::{AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode};
+pub use bundle::{
+    BackupOptions, BundleBackupOptions, BundleCommand, BundleDeploymentOptions, BundleDestination,
+    BundleDestinationOptions, BundleExportOptions, BundleImportOptions, BundleOptions,
+};
+pub use checks::{OwedChecksOptions, RunnerOptions, SealerKind, SecretsOptions};
+use checks::{SealerMode, UNUSED_RUNNER};
+pub use ledger::LandingOptions;
+pub use listen::ListenOptions;
+pub use login_role::{
+    LoginInviteAdminOptions, LoginMigrationOptions, LoginOptions, LoginRoleOptions,
+};
+use mtls::SpiffeOptions;
 pub use npm::{NpmError, NpmOptions};
+pub use organisation::{DeliveryOptions, DirectoryChangesMode, DirectoryOptions, PurgeOptions};
+use organisation::{UNUSED_DELIVERY_WAIT, select_delivery};
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
+pub use postgres::DatabaseOptions;
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
 use registry::Signing;
 pub use registry::{ImageRemovalOptions, RegistryError, RegistryOptions};
+use settings::Serving;
 pub use settings::{
-    AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
-    AuthzenClientOptions, AuthzenProfile, BackupOptions, BucketClaimOptions, BucketCommand,
-    BucketOptions, BundleBackupOptions, BundleCommand, BundleDeploymentOptions, BundleDestination,
-    BundleDestinationOptions, BundleExportOptions, BundleImportOptions, BundleOptions, Cli,
-    CollectionOptions, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
-    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
-    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
-    SealerKind, SecretsOptions, SignerKind, TransitOptions, WorkerOptions,
+    AllOptions, ApiOptions, Cli, MigrateOptions, Role, RunnerApiOptions, WorkerOptions,
 };
-use settings::{
-    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, PublicObjects, SealerMode,
-    Serving, SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
+use signing::SignerMode;
+pub use signing::{SignerKind, TransitOptions};
+use store::PublicObjects;
+pub use store::{
+    BucketClaimOptions, BucketCommand, BucketOptions, CollectionOptions, ObjectOptions,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
 pub use web::{WebOptions, WebRoleOptions, WebSealerKind};
+pub use workspaces::ExpiryOptions;
 
 /// Why the server did not start or stopped serving.
 #[derive(Debug)]
@@ -191,6 +220,8 @@ pub enum Error {
     Backup(String),
     /// A setting of the login module is refused; carries which and why.
     Login(String),
+    /// The operator's command could not invite an admin; carries why.
+    LoginInvitation(String),
     /// The web role's settings are refused, or it cannot be built (ADR 0127).
     Web(String),
     /// The login module's database could not be reached or schema `login` migrated.
@@ -293,6 +324,7 @@ impl fmt::Display for Error {
             ),
             Self::Backup(error) => write!(f, "the backup failed: {error}"),
             Self::Login(reason) => write!(f, "the login module's settings are refused: {reason}"),
+            Self::LoginInvitation(reason) => write!(f, "no admin was invited: {reason}"),
             Self::Web(reason) => write!(f, "the web role's settings are refused: {reason}"),
             Self::LoginDatabase(error) => error.fmt(f),
             Self::Spiffe(description) => write!(
@@ -433,7 +465,7 @@ fn token_client(
 }
 
 /// Builds the signer `mode` selects (ADR 0068).
-fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
+pub(crate) fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
     match mode {
         SignerMode::File { pem, kid } => FileSigner::new(&pem, kid.as_deref())
             .map(|signer| Arc::new(signer) as Arc<dyn Signer>)
@@ -617,7 +649,7 @@ struct Http<'a> {
     login: Option<&'a LoginOptions>,
     /// The web role's settings with the Transit session it may seal under, for `all`, which runs
     /// it where its public origin is given (ADR 0127).
-    web: Option<(&'a WebOptions, &'a settings::TransitOptions)>,
+    web: Option<(&'a WebOptions, &'a signing::TransitOptions)>,
     /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
     /// no user API.
     spiffe: SpiffeGrants,
@@ -630,7 +662,8 @@ struct Http<'a> {
 ///
 /// An [`Error`] naming the step that failed.
 pub async fn run(cli: Cli) -> Result<(), Error> {
-    let telemetry = Telemetry::install(cli.role.telemetry(), cli.role.name())?;
+    let telemetry =
+        Telemetry::install(cli.role.telemetry(), cli.role.name(), cli.role.log_output())?;
     let served = run_role(cli.role, &telemetry).await;
     telemetry.shutdown().await;
     served
@@ -664,6 +697,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
             )
             .await
         }
+        Role::LoginInviteAdmin(options) => login_role::invite_admin(&options).await,
         Role::Web(options) => {
             let built = web::server(&options.web, &options.transit)?;
             let listen = ListenOptions {
@@ -901,17 +935,26 @@ fn package_tarballs(
     .map_err(Error::PackageTarballs)
 }
 
-/// Builds the relay that queues the checks of the owed-checks entries older than `owed`'s grace.
-fn owed_checks_relay(
+/// Builds the follower that plans the checks of what arrives on `main`, and says where `owed`
+/// names a setting nothing uses any more.
+fn check_follower(
     adapters: PostLandChecksAdapters,
+    marks: Arc<dyn CollectionMarks>,
     attempts: LandingAttempts,
     owed: &OwedChecksOptions,
-) -> OwedChecksRelay<ServerEnvironment> {
-    OwedChecksRelay::new(
+) -> CheckFollower<ServerEnvironment> {
+    if owed.owed_checks_grace_seconds.is_some() {
+        tracing::warn!(
+            "--owed-checks-grace-seconds (CODEHUB_OWED_CHECKS_GRACE_SECONDS) is not used: the \
+             checks follow main by position and wait for no landing to queue them; the next \
+             version refuses it"
+        );
+    }
+    assembly::check_follower(
         adapters,
+        marks,
         attempts,
-        Arc::new(ServerEnvironment::new("owed-checks relay")),
-        Duration::from_secs(owed.owed_checks_grace_seconds),
+        Arc::new(ServerEnvironment::new("check follower")),
     )
 }
 
@@ -937,9 +980,18 @@ fn expiring(database: &Database, idle: Duration) -> Background {
     Box::pin(async move { expiry.run().await })
 }
 
-/// The owed-checks relay, as a background task.
-fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
-    Box::pin(async move { relay.run().await })
+/// The check follower, and what states the conclusions of the checks it queued, as one background
+/// task.
+fn following(follower: CheckFollower<ServerEnvironment>, database: &Database) -> Background {
+    let statements = CheckStatements::new(
+        Arc::new(PostgresCheckPlanning::new(database)),
+        Arc::new(PostgresLedger::new(database)),
+        Arc::new(PostgresLedger::new(database)),
+        Arc::new(ServerEnvironment::new("check statements")),
+    );
+    Box::pin(async move {
+        tokio::join!(follower.run(), statements.run());
+    })
 }
 
 /// The stores a purge removes from, beside the rows.
@@ -1114,17 +1166,22 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         "object_store",
         object_store(&options.objects, &options.object_timeouts)?,
     ));
-    let owed_checks = owed_checks_relay(
+    let checks_follower = check_follower(
         PostLandChecksAdapters {
             objects: objects.clone(),
+            holds: Arc::new(PostgresContentHolds::new(&database)),
             derived: Arc::new(PostgresDerivedData::new(&database)),
+            commits: Arc::new(PostgresCommits::new(&database)),
+            landings: Arc::new(PostgresLedger::new(&database)),
             log: Arc::new(PostgresChangesetLog::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             queue: Arc::new(PostgresJobQueue::new(&database)),
             planning: Arc::new(PostgresCheckPlanning::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
             owed: Arc::new(PostgresOwedChecks::new(&database)),
+            positions: Arc::new(PostgresCheckPositions::new(&database)),
         },
+        Arc::new(PostgresCollectionMarks::new(&database)),
         LandingAttempts::new(options.landing.landing_attempts),
         &options.owed_checks,
     );
@@ -1142,7 +1199,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
              old images; give this role the registry settings of the api"
         );
     }
-    let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
+    let mut background = vec![delivering(directory), following(checks_follower, &database)];
     background.extend(svid.map(mtls::reloading));
     background.extend(
         bundle::backups(
@@ -1427,7 +1484,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         holds: Arc::new(PostgresContentHolds::new(&database)),
         log: Arc::new(PostgresChangesetLog::new(&database)),
         owed: Arc::new(PostgresOwedChecks::new(&database)),
+        positions: Arc::new(PostgresCheckPositions::new(&database)),
         derived: Arc::new(PostgresDerivedData::new(&database)),
+        commits: Arc::new(PostgresCommits::new(&database)),
+        landings: Arc::new(PostgresLedger::new(&database)),
         drafts: Arc::new(PostgresDraftStore::new(&database)),
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
         authorisation,
@@ -1448,16 +1508,20 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         max_upload_size: object_options.max_object_size,
         max_file_size: object_options.max_file_size,
         attempts: LandingAttempts::new(landing.landing_attempts),
+        outside_limit: serving.authorisation.answer_limit(),
+        pause: |time| Box::pin(tokio::time::sleep(time)),
         lease: i64::from(runner.runner_lease.get()),
         idle_expiry,
         spiffe,
     };
-    let owed_relay = owed_checks.map(|owed| {
-        owed_checks_relay(
+    let follower = owed_checks.map(|owed| {
+        let follower = check_follower(
             assembly.post_land_checks_adapters(),
+            Arc::clone(&assembly.marks),
             assembly.attempts,
             owed,
-        )
+        );
+        following(follower, &database)
     });
     // The URL npm's registries are served at is the one clients reach the server at, which a DPoP
     // proof names (ADR 0102).
@@ -1472,6 +1536,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
+        repository_list: Arc::new(assembly.repository_list()),
         members: Arc::new(assembly.members()),
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
@@ -1528,7 +1593,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
         (Routes::All, with_mtls) => {
             let mut background = vec![marked, delivering(relay)];
-            background.extend(owed_relay.map(queuing_owed));
+            background.extend(follower);
             background.extend(expiry);
             background.extend(uploads);
             background.extend(naming);

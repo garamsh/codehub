@@ -1,0 +1,230 @@
+/* The settings screen, as the drawing `settings`. Class names begin with `set-`. */
+
+.settings {
+	width: 960px;
+	max-width: calc(100% - 32px);
+	margin: 32px auto;
+}
+
+.settings > section {
+	scroll-margin-top: 16px;
+}
+
+.settings > section + section {
+	margin-top: 32px;
+}
+
+.set-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 10px;
+}
+
+.set-head h2 {
+	font-size: 14px;
+	font-weight: 400;
+	color: var(--muted-foreground);
+}
+
+.set-rows li,
+.set-public {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 60px;
+	padding: 0 18px;
+	font-size: 15px;
+}
+
+.set-rows li + li {
+	border-top: 1px solid var(--border);
+}
+
+.set-who {
+	width: 180px;
+	flex: none;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.set-kind,
+.set-name,
+.set-about {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.set-kind {
+	font-size: 14px;
+	color: var(--muted-foreground);
+}
+
+.set-path,
+.set-kind [role="alert"] {
+	margin-left: 8px;
+}
+
+.set-about {
+	display: flex;
+	flex-direction: column;
+	white-space: normal;
+}
+
+.set-about small {
+	line-height: 22px;
+}
+
+.set-about small,
+.set-rows li > small {
+	font-size: 13px;
+	color: var(--muted-foreground);
+}
+
+.set-fixed {
+	min-width: 0;
+	padding: 0 10px;
+	font-size: 14px;
+	overflow-wrap: anywhere;
+	text-align: right;
+}
+
+.set-rows .popover .button {
+	padding: 0 10px;
+	font-size: 14px;
+}
+
+.set-rows .menu button[aria-pressed="true"] {
+	background: var(--accent);
+}
+
+.set-more {
+	width: 32px;
+	height: 32px;
+	flex: none;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted-foreground);
+	cursor: pointer;
+}
+
+.set-switch {
+	width: 36px;
+	height: 20px;
+	flex: none;
+	position: relative;
+	border: 0;
+	border-radius: 99px;
+	background: oklch(0.8 0.006 260);
+	cursor: pointer;
+}
+
+.set-switch::after {
+	content: "";
+	position: absolute;
+	left: 2px;
+	top: 2px;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: #fff;
+}
+
+@media (prefers-color-scheme: dark) {
+	.set-switch {
+		background: oklch(0.4 0.006 260);
+	}
+}
+
+.set-switch[aria-checked="true"] {
+	background: var(--brand);
+}
+
+.set-switch[aria-checked="true"]::after {
+	left: 18px;
+}
+
+.set-link {
+	text-decoration: underline;
+}
+
+.set-dialog {
+	width: 420px;
+	max-width: calc(100vw - 32px);
+	padding: 20px;
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	background: var(--popover);
+	color: var(--popover-foreground);
+}
+
+.set-dialog::backdrop {
+	background: rgb(0 0 0 / 0.5);
+}
+
+.set-dialog form,
+.set-dialog label {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.set-dialog label {
+	gap: 4px;
+}
+
+.set-dialog h2 {
+	font-size: 16px;
+	overflow-wrap: anywhere;
+}
+
+.set-dialog input,
+.set-dialog select,
+.set-dialog textarea {
+	font: inherit;
+	color: inherit;
+	background: var(--background);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 6px 10px;
+}
+
+.set-value {
+	-webkit-text-security: disc;
+	resize: vertical;
+}
+
+.set-dialog .actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+@media (max-width: 640px) {
+	.set-rows li {
+		flex-wrap: wrap;
+		padding: 8px 12px;
+	}
+
+	.set-who {
+		width: auto;
+		flex: 1;
+	}
+
+	.set-kind {
+		flex: 1 0 100%;
+		order: 1;
+		padding-left: 36px;
+	}
+
+	.set-fixed {
+		margin-left: auto;
+	}
+}

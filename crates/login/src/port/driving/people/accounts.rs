@@ -4,9 +4,10 @@
 
 use std::fmt;
 
-use crate::domain::people::attempt::RecoverySource;
+use crate::domain::people::attempt::RequestSource;
 use crate::domain::people::person::{InvalidName, Person};
 use crate::domain::people::recovery_code::RecoveryCode;
+use crate::domain::people::session::Session;
 use crate::domain::provider::device::DeviceRequest;
 use crate::domain::provider::id::Subject;
 use crate::domain::provider::secret::Secret;
@@ -40,7 +41,8 @@ pub trait People: Send + Sync {
     async fn accept(&self, token: &str, now: i64) -> Result<Accepted, PeopleError>;
 
     /// Signs in with the recovery code `code`, typed by whoever is at `source`: the session's
-    /// token. The code is used up.
+    /// token. The code is used up. `request` is the address of the authorization request that sent
+    /// them to sign in, where one did, which the session is then for ([`Session::is_for`]).
     ///
     /// # Errors
     ///
@@ -50,7 +52,8 @@ pub trait People: Send + Sync {
     async fn recover(
         &self,
         code: &str,
-        source: RecoverySource,
+        source: RequestSource,
+        request: Option<&str>,
         now: i64,
     ) -> Result<Secret, PeopleError>;
 
@@ -59,7 +62,8 @@ pub trait People: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`PeopleError::NotSignedIn`], [`PeopleError::Entropy`] or [`PeopleError::Store`].
+    /// [`PeopleError::NotSignedIn`], [`PeopleError::NotRecent`], [`PeopleError::Entropy`] or
+    /// [`PeopleError::Store`].
     async fn replace_recovery_codes(
         &self,
         session: &str,
@@ -71,7 +75,7 @@ pub trait People: Send + Sync {
     /// # Errors
     ///
     /// [`PeopleError::Store`] where the store fails.
-    async fn signed_in(&self, session: &str, now: i64) -> Result<Option<Person>, PeopleError>;
+    async fn signed_in(&self, session: &str, now: i64) -> Result<Option<SignedIn>, PeopleError>;
 
     /// Ends `session`.
     ///
@@ -114,8 +118,16 @@ pub trait People: Send + Sync {
         now: i64,
     ) -> Result<(), PeopleError>;
 
+    /// Every person, by name, for the admin signed in by `session`.
+    ///
+    /// # Errors
+    ///
+    /// [`PeopleError::NotSignedIn`], [`PeopleError::NotAdmin`] and [`PeopleError::Store`].
+    async fn list(&self, session: &str, now: i64) -> Result<Vec<Person>, PeopleError>;
+
     /// Suspends the person named `subject` on behalf of the admin signed in by `session`: their
-    /// sessions and the invitations they made are forgotten and their grants revoked at once, and
+    /// sessions, the invitations they made and what they approved and no token was issued for yet
+    /// are forgotten and their grants revoked at once, and
     /// no recovery code signs them in, the provider issues them no token and introspection answers
     /// their tokens inactive, until [`People::unsuspend`]. An admin suspended since `session` was
     /// read suspends nobody.
@@ -128,8 +140,8 @@ pub trait People: Send + Sync {
 
     /// Ends the suspension of the person named `subject` on behalf of the admin signed in by
     /// `session`, unless that admin was suspended since `session` was read. They sign in again
-    /// with a recovery code: the sessions the suspension forgot stay forgotten, and the grants it
-    /// revoked revoked.
+    /// with a passkey they had or a recovery code: the sessions the suspension forgot stay
+    /// forgotten, and the grants it revoked revoked.
     ///
     /// # Errors
     ///
@@ -141,6 +153,15 @@ pub trait People: Send + Sync {
         subject: &Subject,
         now: i64,
     ) -> Result<(), PeopleError>;
+}
+
+/// A signed-in person.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SignedIn {
+    /// The person.
+    pub person: Person,
+    /// The session they are signed in by.
+    pub session: Session,
 }
 
 /// An accepted invitation: the new person, the token of their session and their recovery codes.
@@ -160,6 +181,9 @@ pub struct Accepted {
 pub enum PeopleError {
     /// No session that has not ended has the token.
     NotSignedIn,
+    /// The person signed in longer ago than replacing their recovery codes takes; they sign in
+    /// again first.
+    NotRecent,
     /// The signed-in person is not an admin.
     NotAdmin,
     /// The name is refused.
@@ -182,6 +206,7 @@ impl fmt::Display for PeopleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotSignedIn => f.write_str("not signed in"),
+            Self::NotRecent => f.write_str("sign in again first"),
             Self::NotAdmin => f.write_str("only an admin may do this"),
             Self::InvalidName(error) => write!(f, "{error}"),
             Self::UnknownInvitation => f.write_str("the invitation is unknown, used or expired"),

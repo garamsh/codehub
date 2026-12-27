@@ -1,6 +1,6 @@
 //! The ledger's adapters: the records of the `ledger` crate in the schema `ledger` (ADR 0114,
 //! ADR 0115), migration `0045_ledger.sql`, and, in the modules declared below, the changeset log
-//! and the release refs that `app` keeps in the schema `public` until #508.
+//! and the release refs that `app` keeps in the schema `public` until #497.
 //!
 //! Every write is one transaction under READ COMMITTED that first takes the term's advisory lock
 //! shared, in a statement of its own, then compares the database's timeline with the one the term
@@ -8,6 +8,7 @@
 //! takeover takes the term's lock exclusive.
 
 pub(crate) mod changeset_log;
+pub(crate) mod landings;
 pub(crate) mod release_refs;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +16,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
-use ledger::domain::body::{Body, named_exactly};
+use ledger::domain::body::{Body, named_exactly, says_whose};
 use ledger::domain::digest::{BodyDigest, EditsDigest, RecordDigest};
 use ledger::domain::field::{Bytes, Count, Id, Spelled, Text, Time, Word};
 use ledger::domain::lock::LockKey;
@@ -187,6 +188,11 @@ fn time(row: &PgRow, column: &str) -> Result<Time, LedgerError> {
     time_some(row, column)?.ok_or_else(|| unparsed(column, "it is empty"))
 }
 
+/// The bytes a text column keeps.
+fn text_column(text: Option<&Text>) -> Option<Vec<u8>> {
+    text.map(|text| text.as_bytes().to_vec())
+}
+
 fn text_some(row: &PgRow, column: &str) -> Result<Option<Text>, LedgerError> {
     Ok(get::<Option<Vec<u8>>>(row, column)?.map(Text::new))
 }
@@ -280,6 +286,7 @@ static STATEMENTS: LazyLock<String> = LazyLock::new(|| {
         "statements",
         "id::text as id, change, generation, about_version, about_name, about_digest, \
          about_change, about_id::text as about_id, kind, content_conclusion, \
+         content_check, content_path, content_definition, content_key, content_report, \
          replaces::text as replaces, body, used, signature, timestamp",
     )
 });
@@ -425,6 +432,11 @@ fn statement_from(row: &PgRow) -> Result<Recorded<StatementRecord>, LedgerError>
                 kind: Kind::from(parsed_required::<Word>(row, "kind")?),
                 content: Content {
                     conclusion: parsed(row, "content_conclusion")?,
+                    check: text_some(row, "content_check")?,
+                    path: text_some(row, "content_path")?,
+                    definition: text_some(row, "content_definition")?,
+                    key: text_some(row, "content_key")?,
+                    report: text_some(row, "content_report")?,
                 },
                 replaces: parsed(row, "replaces")?,
                 body: parsed(row, "body")?,
@@ -518,20 +530,26 @@ fn version_refs(
         .collect())
 }
 
+/// The landing the move of `row` undoes.
+fn undoes(row: &PgRow) -> Result<Option<RefPosition>, LedgerError> {
+    Ok(
+        match (
+            text_some(row, "undoes_ref")?,
+            count_some(row, "undoes_position")?,
+        ) {
+            (Some(reference), Some(position)) => Some(RefPosition {
+                reference,
+                position,
+            }),
+            _ => None,
+        },
+    )
+}
+
 fn move_from(row: &PgRow, filled: Filled) -> Result<Recorded<MoveRecord>, LedgerError> {
     let previous = get::<Option<Vec<u8>>>(row, "previous")?
         .map(|bytes| digest_bytes("previous", bytes))
         .transpose()?;
-    let undoes = match (
-        text_some(row, "undoes_ref")?,
-        count_some(row, "undoes_position")?,
-    ) {
-        (Some(reference), Some(position)) => Some(RefPosition {
-            reference,
-            position,
-        }),
-        _ => None,
-    };
     let edits_read = get::<Vec<String>>(row, "edits_read_edits")?
         .iter()
         .zip(counts(row, "edits_read_counts")?)
@@ -556,7 +574,7 @@ fn move_from(row: &PgRow, filled: Filled) -> Result<Recorded<MoveRecord>, Ledger
                 after: commit(row, "after_name", "after_digest")?,
                 arrived: version_refs(row, "arrived_changes", "arrived_versions")?,
                 left: version_refs(row, "left_changes", "left_versions")?,
-                undoes,
+                undoes: undoes(row)?,
                 carried_by: who_some(row, "carried_by")?,
                 rules: count_some(row, "rules_position")?,
                 judge: count_some(row, "judge")?,
@@ -778,6 +796,7 @@ impl PostgresLedger {
         &self,
         transaction: &mut PgConnection,
         attempt: Option<Attempt>,
+        repository: Count,
         request: RecordDigest,
         table: Table,
     ) -> Result<Option<RecordDigest>, LedgerError> {
@@ -787,12 +806,13 @@ impl PostgresLedger {
         let taken: Option<bool> = self
             .statements
             .query_scalar(
-                "insert into ledger.attempts (principal, id, request) \
-                 values ($1::uuid, $2::uuid, $3) on conflict do nothing returning true",
+                "insert into ledger.attempts (principal, id, request, repository) \
+                 values ($1::uuid, $2::uuid, $3, $4) on conflict do nothing returning true",
             )
             .bind(attempt.principal.to_string())
             .bind(attempt.id.to_string())
             .bind(request.bytes().to_vec())
+            .bind(i64::from(repository))
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -950,6 +970,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
+                change.header.repository,
                 change.request(&[]),
                 Table::Changes,
             )
@@ -1000,6 +1021,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
+                version.header.repository,
                 version.request(&[]),
                 Table::Versions,
             )
@@ -1144,11 +1166,15 @@ impl Ledger for PostgresLedger {
         if !named_exactly(&[statement.body, statement.used], &bodies) {
             return Err(LedgerError::Bodies);
         }
+        if !says_whose(statement.used, &bodies) {
+            return Err(LedgerError::Nobodys);
+        }
         let (mut transaction, term) = self.begin(statement.header.at).await?;
         if let Some(done) = self
             .claim(
                 &mut transaction,
                 attempt,
+                statement.header.repository,
                 statement.request(&bodies),
                 Table::Statements,
             )
@@ -1252,9 +1278,10 @@ impl Ledger for PostgresLedger {
             self.statements.query(AssertSqlSafe(insert(
                 "statements",
                 "id, change, generation, about_version, about_name, about_digest, about_change, \
-                 about_id, kind, content_conclusion, replaces, body, used, signature, timestamp",
+                 about_id, kind, content_conclusion, replaces, body, used, signature, timestamp, \
+                 content_check, content_path, content_definition, content_key, content_report",
                 "$15::uuid, $16, $17, $18, $19, $20, $21, $22::uuid, $23, $24, $25::uuid, $26, \
-                 $27, $28, $29",
+                 $27, $28, $29, $30, $31, $32, $33, $34",
             ))),
             &given.header,
             term,
@@ -1275,6 +1302,11 @@ impl Ledger for PostgresLedger {
         .bind(given.used.map(|used| used.to_string()))
         .bind(given.signature.as_ref().map(|bytes| bytes.0.clone()))
         .bind(given.timestamp.as_ref().map(|bytes| bytes.0.clone()))
+        .bind(text_column(given.content.check.as_ref()))
+        .bind(text_column(given.content.path.as_ref()))
+        .bind(text_column(given.content.definition.as_ref()))
+        .bind(text_column(given.content.key.as_ref()))
+        .bind(text_column(given.content.report.as_ref()))
         .execute(&mut *transaction)
         .await
         .map_err(backend)?;
@@ -1311,6 +1343,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
+                session.header.repository,
                 session.request(&[]),
                 Table::Sessions,
             )
@@ -1401,11 +1434,15 @@ impl Ledger for PostgresLedger {
         if !named_exactly(&[movement.used], &bodies) {
             return Err(LedgerError::Bodies);
         }
+        if !says_whose(movement.used, &bodies) {
+            return Err(LedgerError::Nobodys);
+        }
         let (mut transaction, term) = self.begin(movement.header.at).await?;
         if let Some(done) = self
             .claim(
                 &mut transaction,
                 attempt,
+                movement.header.repository,
                 movement.request(&bodies),
                 Table::Moves,
             )
@@ -1821,6 +1858,39 @@ impl Ledger for PostgresLedger {
                 move_from(row, own)
             })
             .collect()
+    }
+
+    async fn move_at(
+        &self,
+        repository: Count,
+        reference: &Text,
+        position: Count,
+    ) -> Result<Option<Recorded<MoveRecord>>, LedgerError> {
+        let Some(row) = self
+            .statements
+            .query(AssertSqlSafe(format!(
+                "{} where repository = $1 and ref = $2 and position = $3",
+                *MOVES
+            )))
+            .bind(i64::from(repository))
+            .bind(reference.as_bytes().to_vec())
+            .bind(i64::from(position))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+        else {
+            return Ok(None);
+        };
+        // The requirements filled are read from this position on, so its own come first.
+        let before = Count::try_from(i64::from(position).saturating_sub(1)).map_err(exhausted)?;
+        let filled = self
+            .filled(repository, reference, before)
+            .await?
+            .into_iter()
+            .take_while(|(at, _, _)| *at == position)
+            .map(|(_, requirement, statements)| (requirement, statements))
+            .collect();
+        move_from(&row, filled).map(Some)
     }
 
     async fn session(

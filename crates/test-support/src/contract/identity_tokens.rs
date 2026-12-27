@@ -184,10 +184,11 @@ pub async fn a_check_in_a_folder_whose_name_is_not_utf_8_is_refused_a_token<H: R
         timestamp: 0,
     };
     harness
-        .checked_source_control()
-        .land(&ada, repo.id, &work, landing)
+        .source_control()
+        .land(&ada, repo.id, &work, landing, None)
         .await
         .unwrap();
+    harness.follow().await;
     let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
     let issuance = Arc::new(MemoryIdentityTokenIssuance::default());
     let jobs = issuing(&harness, &issuance);

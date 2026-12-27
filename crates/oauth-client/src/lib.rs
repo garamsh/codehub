@@ -310,13 +310,12 @@ impl TokenClient {
         let client_id = self
             .client_id_template
             .replace(ORGANISATION_PLACEHOLDER, organisation);
-        let assertion = sign_assertion(self.signer.as_ref(), &self.issuer, &client_id).await?;
+        let assertion = client_assertion(self.signer.as_ref(), &self.issuer, &client_id).await?;
         let mut form = vec![
             ("grant_type", "client_credentials".to_owned()),
             ("client_id", client_id),
-            ("client_assertion_type", CLIENT_ASSERTION_TYPE.to_owned()),
-            ("client_assertion", assertion),
         ];
+        form.extend(assertion);
         if let Some(audience) = &self.audience {
             form.push(("audience", audience.clone()));
         }
@@ -356,12 +355,19 @@ impl TokenClient {
     }
 }
 
-/// The assertion by which the client `client_id` authenticates, signed by `signer`.
-async fn sign_assertion(
+/// The form parameters by which the client `client_id` authenticates to the authorization server
+/// whose issuer identifier is `issuer` (`private_key_jwt`): `client_assertion_type` and a new
+/// `client_assertion` signed by `signer`, as the module's documentation describes it, with a
+/// `jti` of its own on each call.
+///
+/// # Errors
+///
+/// [`TokenError::Failed`] where the assertion cannot be made or signed.
+pub async fn client_assertion(
     signer: &dyn Signer,
     issuer: &str,
     client_id: &str,
-) -> Result<String, TokenError> {
+) -> Result<[(&'static str, String); 2], TokenError> {
     let issued_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(failed)?
@@ -375,7 +381,11 @@ async fn sign_assertion(
         jti: jti()?,
     };
     let claims = serde_json::to_value(&claims).map_err(failed)?;
-    signer.sign(ASSERTION_TYPE, &claims).await.map_err(failed)
+    let assertion = signer.sign(ASSERTION_TYPE, &claims).await.map_err(failed)?;
+    Ok([
+        ("client_assertion_type", CLIENT_ASSERTION_TYPE.to_owned()),
+        ("client_assertion", assertion),
+    ])
 }
 
 /// A random identifier for one assertion, 128 bits in hexadecimal.

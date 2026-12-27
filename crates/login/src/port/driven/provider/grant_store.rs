@@ -100,7 +100,11 @@ pub trait GrantStore: Send + Sync {
     /// token, all or none of them. Where `code` is the hash of the authorization code the grant
     /// is created for, the grant is recorded as that code's, so that the code presented again
     /// revokes it; nothing is kept, and `false` is said, where that code is no longer kept or was
-    /// presented again since it was redeemed.
+    /// presented again since it was redeemed, or where the person the grant names is suspended.
+    ///
+    /// The suspension is read in the step that keeps the grant, so that one made beside it either
+    /// is found here or finds the grant and revokes it (issue #611). A subject no person has is
+    /// not suspended.
     ///
     /// # Errors
     ///
@@ -126,7 +130,9 @@ pub trait GrantStore: Send + Sync {
 
     /// Marks the refresh token that hashes to `used` used and keeps `next` and `access` under its
     /// grant, whose expiry becomes the later of theirs, all or none of it; does nothing and says
-    /// `false` where that token was already used, expired at `now` or its grant was revoked.
+    /// `false` where that token was already used, expired at `now`, its grant was revoked or the
+    /// person the grant names is suspended, read in the same step as in
+    /// [`GrantStore::create_grant`].
     ///
     /// # Errors
     ///

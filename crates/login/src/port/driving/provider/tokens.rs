@@ -5,9 +5,9 @@ use std::fmt;
 
 use crate::domain::provider::scope::Scope;
 use crate::domain::provider::secret::{REDACTED, Secret};
-use crate::port::driven::provider::access_token_signing::SigningError;
+use crate::port::driven::provider::directory::DirectoryError;
 use crate::port::driven::provider::grant_store::GrantStoreError;
-use crate::port::driven::provider::suspensions::SuspensionsError;
+use crate::port::driven::provider::token_signing::SigningError;
 
 /// What a client asks of the token endpoint.
 #[async_trait::async_trait]
@@ -17,12 +17,23 @@ pub trait Tokens: Send + Sync {
     /// # Errors
     ///
     /// [`TokenError`]: a refusal the client is answered with its error code, or a failure of the
-    /// store, the suspensions, the signing key or the random number generator.
+    /// store, the directory, the signing key or the random number generator.
     async fn exchange(
         &self,
         request: TokenRequest<'_>,
         now: i64,
     ) -> Result<TokenAnswer, TokenError>;
+
+    /// Revokes the grant `token` was issued under, with every token issued under it, where `token`
+    /// is a refresh token issued to the client `client_id`, whether or not it was rotated since
+    /// (RFC 7009). Any other token, an access token or another client's included, revokes nothing
+    /// and is answered alike, so that the answer tells nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenError::InvalidRequest`] where either is missing, [`TokenError::InvalidClient`] where
+    /// no client has the id, and [`TokenError::Store`].
+    async fn revoke(&self, client_id: Option<&str>, token: Option<&str>) -> Result<(), TokenError>;
 }
 
 /// A token request, by its grant type, each parameter as the request carries it, if it does. Its
@@ -70,6 +81,9 @@ pub struct TokenAnswer {
     pub scope: Scope,
     /// The refresh token, where the scope holds `offline_access`. It is rotated at each use.
     pub refresh_token: Option<Secret>,
+    /// The ID token, a JWT for the client, where the scope holds `openid` and a person approved
+    /// just now; a refresh answers none (OpenID Connect Core 1.0, section 12.2).
+    pub id_token: Option<String>,
 }
 
 /// Each impl below destructures without `..`, so a field added later does not compile until it is
@@ -119,12 +133,14 @@ impl fmt::Debug for TokenAnswer {
             expires_in,
             scope,
             refresh_token,
+            id_token,
         } = self;
         f.debug_struct("TokenAnswer")
             .field("access_token", &REDACTED)
             .field("expires_in", expires_in)
             .field("scope", scope)
             .field("refresh_token", refresh_token)
+            .field("id_token", &id_token.as_ref().map(|_| REDACTED))
             .finish()
     }
 }
@@ -158,8 +174,8 @@ pub enum TokenError {
     Signing(SigningError),
     /// The store failed.
     Store(GrantStoreError),
-    /// Whether the person is suspended could not be read, so nothing is issued.
-    Suspensions(SuspensionsError),
+    /// Whether the person is suspended, or their name, could not be read, so nothing is issued.
+    Directory(DirectoryError),
 }
 
 impl TokenError {
@@ -177,7 +193,7 @@ impl TokenError {
             Self::SlowDown => Some("slow_down"),
             Self::AccessDenied => Some("access_denied"),
             Self::ExpiredToken => Some("expired_token"),
-            Self::Entropy | Self::Signing(_) | Self::Store(_) | Self::Suspensions(_) => None,
+            Self::Entropy | Self::Signing(_) | Self::Store(_) | Self::Directory(_) => None,
         }
     }
 }
@@ -189,7 +205,7 @@ impl fmt::Display for TokenError {
             Self::Entropy => f.write_str("no random bytes for the tokens"),
             Self::Signing(error) => write!(f, "{error}"),
             Self::Store(error) => write!(f, "{error}"),
-            Self::Suspensions(error) => write!(f, "{error}"),
+            Self::Directory(error) => write!(f, "{error}"),
             Self::InvalidClient
             | Self::InvalidGrant
             | Self::UnauthorizedClient
@@ -259,12 +275,14 @@ mod tests {
             expires_in: 3_600,
             scope: Scope::default(),
             refresh_token: Some(refresh_token.clone()),
+            id_token: Some("header.identity.signature".to_owned()),
         };
 
         let printed = format!("{answer:?}");
         assert!(!printed.contains("header.claims.signature"), "{printed}");
         assert!(!printed.contains(refresh_token.as_str()), "{printed}");
-        assert_eq!(printed.matches("<redacted>").count(), 2, "{printed}");
+        assert!(!printed.contains("header.identity.signature"), "{printed}");
+        assert_eq!(printed.matches("<redacted>").count(), 3, "{printed}");
         assert!(printed.contains("3600"), "{printed}");
     }
 }

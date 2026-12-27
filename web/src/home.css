@@ -1,0 +1,223 @@
+/* The repository list and the column beside it, after home-1920-dark of the branch
+   design/web-ui. */
+
+.home {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 440px;
+	gap: 40px;
+	width: min(1480px, 100% - 32px);
+	margin: 36px auto 36px;
+}
+
+.home .heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 14px;
+}
+
+.home h1 {
+	font-size: 24px;
+	line-height: 36px;
+	font-weight: 650;
+}
+
+.repo-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	min-height: 84px;
+	padding: 0 20px;
+}
+
+.repo-row + .repo-row {
+	border-top: 1px solid var(--border);
+}
+
+.repo-row .title {
+	width: 300px;
+	flex: none;
+	min-width: 0;
+}
+
+.repo-row .title > a {
+	display: block;
+	font-size: 16px;
+	line-height: 24px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+/* The whole row leads to the repository. */
+.repo-row .title > a::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+
+.repo-row .title .muted {
+	display: block;
+	line-height: 21px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.repo-row .change {
+	flex: 1;
+	min-width: 0;
+}
+
+.repo-row .change span {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.repo-row .change .message {
+	line-height: 22px;
+}
+
+.repo-row .change .muted {
+	font-size: 13px;
+	line-height: 19px;
+}
+
+.repo-row .status-dot {
+	width: 12px;
+	flex: none;
+	display: grid;
+	place-items: center;
+}
+
+.repo-row .status-label {
+	width: 52px;
+	flex: none;
+}
+
+.new-repository {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px;
+	padding: 16px 20px;
+	margin-bottom: 14px;
+}
+
+.new-repository label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1;
+	min-width: 220px;
+	white-space: nowrap;
+}
+
+.new-repository input {
+	flex: 1;
+	min-width: 0;
+	height: 32px;
+	padding: 0 10px;
+	border: 1px solid var(--input);
+	border-radius: 7px;
+	background: var(--background);
+}
+
+.new-repository [role="alert"] {
+	width: 100%;
+	order: 1;
+	color: var(--danger);
+}
+
+.new-repository .actions {
+	display: flex;
+	gap: 8px;
+}
+
+.home-aside section + section {
+	margin-top: 32px;
+}
+
+.home-aside h2 {
+	height: 36px;
+	display: flex;
+	align-items: center;
+	margin-bottom: 6px;
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.home-aside li {
+	position: relative;
+	min-height: 58px;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	border-top: 1px solid var(--border);
+}
+
+.home-aside .mark {
+	width: 24px;
+	flex: none;
+	display: grid;
+	place-items: center;
+}
+
+.home-aside .about {
+	flex: 1;
+	min-width: 0;
+}
+
+.home-aside .about > a {
+	display: block;
+	line-height: 21px;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The message's link covers its row. */
+.home-aside .about > a::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+
+.home-aside small {
+	display: block;
+	font-size: 13px;
+	line-height: 19px;
+	color: var(--muted-foreground);
+}
+
+@media (max-width: 1400px) {
+	.home {
+		grid-template-columns: minmax(0, 1fr);
+		width: min(1000px, 100% - 32px);
+	}
+}
+
+@media (max-width: 700px) {
+	.home {
+		margin-top: 20px;
+	}
+
+	.repo-row {
+		flex-wrap: wrap;
+		column-gap: 12px;
+		row-gap: 4px;
+		padding: 14px 16px;
+	}
+
+	.repo-row .title {
+		width: calc(100% - 32px);
+	}
+
+	.repo-row .change {
+		flex-basis: calc(100% - 140px);
+	}
+}
