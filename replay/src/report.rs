@@ -97,6 +97,7 @@ struct Totals<'a> {
     concluded: Vec<u64>,
     waiting: Vec<u64>,
     machine: Vec<u64>,
+    planned: Vec<u64>,
     unseen: usize,
     unended: usize,
     codehub_broken: Option<u64>,
@@ -199,6 +200,7 @@ impl<'a> Totals<'a> {
                 Event::Checked {
                     commit,
                     after_ms,
+                    planned_after_ms,
                     checks,
                     reverted,
                 } => {
@@ -222,6 +224,8 @@ impl<'a> Totals<'a> {
                             }
                         }
                         self.concluded.extend(after_ms.map(|after| after / 1000));
+                        self.planned
+                            .extend(planned_after_ms.map(|after| after / 1000));
                         self.machine.extend(machine);
                         self.waiting.extend(
                             checks
@@ -301,6 +305,11 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
             spread(&all.asked_to_main),
         ),
         ("Check conclusion", spread(&checks), spread(&all.concluded)),
+        (
+            "Landing to its checks planned",
+            String::new(),
+            spread(&all.planned),
+        ),
         (
             "Waiting for a runner",
             spread(&waiting),
@@ -421,6 +430,7 @@ mod tests {
         Event::Checked {
             commit: commit.to_owned(),
             after_ms: Some((waited + ran) * 1000),
+            planned_after_ms: Some(1000),
             checks: vec![CheckRun {
                 name: "test".to_owned(),
                 state: if reverted { "failed" } else { "passed" }.to_owned(),
@@ -501,6 +511,7 @@ mod tests {
             // The seeds' 70 s and 900 s are in no column.
             "| Asking to `main` | 100 s / 200 s (n=2) | 5 s / 7 s (n=3) |",
             "| Check conclusion | 100 s / 200 s (n=2) | 40 s / 100 s (n=3) |",
+            "| Landing to its checks planned |  | 1 s / 1 s (n=3) |",
             "| Waiting for a runner |  | 2 s / 4 s (n=3) |",
             "| Machine time of checks | 300 s on average (n=2) | 45 s on average (n=3) |",
             "| Reverts of an innocent change | 0 | 1 |",

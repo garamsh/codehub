@@ -78,9 +78,14 @@ impl Check {
     }
 }
 
-#[derive(Deserialize)]
-struct Checks {
-    checks: Vec<Check>,
+/// The checks of a changeset as codehub answers them.
+#[derive(Default, Deserialize)]
+pub struct Checks {
+    /// The checks so far.
+    pub checks: Vec<Check>,
+    /// Whether they are all the changeset gets. False until codehub has planned them, the list
+    /// then saying nothing yet; none from a server that plans them as it lands.
+    pub planned: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -421,10 +426,9 @@ impl Caller<'_> {
     /// # Errors
     ///
     /// Fails where codehub cannot answer now; a refusal is the inner error.
-    pub async fn checks(&self, changeset: &str) -> Answer<Vec<Check>> {
+    pub async fn checks(&self, changeset: &str) -> Answer<Checks> {
         let request = self.get(&format!("changesets/{changeset}/checks"));
-        let checks: Result<Checks, Refusal> = self.read(request, "reading the checks").await?;
-        Ok(checks.map(|checks| checks.checks))
+        self.read(request, "reading the checks").await
     }
 }
 

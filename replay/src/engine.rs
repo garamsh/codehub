@@ -8,7 +8,7 @@ use loadtest::api::address;
 use serde_json::{Value, json};
 
 use crate::Stop;
-use crate::codehub::{Caller, Check, Codehub, Listed, Refusal};
+use crate::codehub::{Caller, Check, Checks, Codehub, Listed, Refusal};
 use crate::git::{Change, FileEntry, Repository};
 use crate::record::{CheckRun, Event, Record};
 use crate::targets;
@@ -26,6 +26,41 @@ const EMPTY_LOOKS: u32 = 3;
 
 /// The looks a failed blocking check gets to show its revert.
 const REVERT_LOOKS: u32 = 3;
+
+/// What the answers about one landing's checks have told so far.
+#[derive(Default)]
+struct Looks {
+    /// How long after the landing codehub first said it had planned the checks.
+    planned_after_ms: Option<u64>,
+    empty: u32,
+    unreverted: u32,
+}
+
+impl Looks {
+    /// Takes an answer read `after_ms` after the landing; true where it is how the checks ended.
+    fn conclude(&mut self, answer: &Checks, after_ms: u64) -> bool {
+        match answer.planned {
+            Some(false) => return false,
+            Some(true) => {
+                self.planned_after_ms.get_or_insert(after_ms);
+            }
+            None => {}
+        }
+        if answer.checks.is_empty() {
+            self.empty += 1;
+            return answer.planned.is_some() || self.empty == EMPTY_LOOKS;
+        }
+        if !answer.checks.iter().all(Check::ended) {
+            return false;
+        }
+        let owed = answer
+            .checks
+            .iter()
+            .any(|check| check.blocking && check.state == "failed" && !reverted(check));
+        self.unreverted += 1;
+        !owed || self.unreverted == REVERT_LOOKS
+    }
+}
 
 /// The most of a check's output the record keeps.
 const TAIL: usize = 1000;
@@ -259,21 +294,27 @@ impl Replay {
         let began = now_ms();
         let mut started: HashMap<String, u64> = HashMap::new();
         let mut ran: HashMap<String, u64> = HashMap::new();
-        let mut last: Vec<Check> = Vec::new();
-        let (mut empty, mut unreverted) = (0, 0);
+        let mut last = Checks::default();
+        let mut looks = Looks::default();
         let ended = loop {
             let caller = self.codehub.caller(self.token.read().await?);
-            match caller.checks(&changeset).await {
-                Ok(Ok(checks)) => last = checks,
+            let answered = match caller.checks(&changeset).await {
+                Ok(Ok(answer)) => {
+                    last = answer;
+                    true
+                }
                 Ok(Err(refusal)) => return Err(Stop::Failed(refusal.detail)),
-                Err(Stop::Unavailable(detail)) => self.record.add(Event::Unavailable {
-                    at_ms: now_ms(),
-                    detail,
-                })?,
+                Err(Stop::Unavailable(detail)) => {
+                    self.record.add(Event::Unavailable {
+                        at_ms: now_ms(),
+                        detail,
+                    })?;
+                    false
+                }
                 Err(stop) => return Err(stop),
-            }
+            };
             let after = now_ms().saturating_sub(landed_ms);
-            for check in &last {
+            for check in &last.checks {
                 if check.state == "running" {
                     started.entry(check.name.clone()).or_insert(after);
                 } else if check.ended()
@@ -283,27 +324,17 @@ impl Replay {
                         .or_insert(after.saturating_sub(*start));
                 }
             }
-            if last.is_empty() {
-                empty += 1;
-                if empty == EMPTY_LOOKS {
-                    break Some(after);
-                }
-            } else if last.iter().all(Check::ended) {
-                let owed = last
-                    .iter()
-                    .any(|check| check.blocking && check.state == "failed" && !reverted(check));
-                unreverted += 1;
-                if !owed || unreverted == REVERT_LOOKS {
-                    break Some(after);
-                }
+            if answered && looks.conclude(&last, after) {
+                break Some(after);
             }
             if u128::from(now_ms().saturating_sub(began)) >= wait.limit.as_millis() {
                 break None;
             }
             tokio::time::sleep(wait.every).await;
         };
-        let reverted = last.iter().any(reverted);
+        let reverted = last.checks.iter().any(reverted);
         let checks = last
+            .checks
             .into_iter()
             .map(|check| CheckRun {
                 started_after_ms: started.get(&check.name).copied(),
@@ -320,6 +351,7 @@ impl Replay {
         self.record.add(Event::Checked {
             commit: commit.to_owned(),
             after_ms: ended,
+            planned_after_ms: looks.planned_after_ms,
             checks,
             reverted,
         })
@@ -589,4 +621,49 @@ fn differing(
         .filter(|path| !extra.contains_key(*path) && held.get(*path) != git.get(*path))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(planned: Option<bool>, states: &[&str]) -> Checks {
+        Checks {
+            checks: states
+                .iter()
+                .map(|state| Check {
+                    name: "test".to_owned(),
+                    blocking: true,
+                    exit_code: None,
+                    output_tail: None,
+                    state: (*state).to_owned(),
+                    revert: None,
+                })
+                .collect(),
+            planned,
+        }
+    }
+
+    #[test]
+    fn concludes_nothing_before_codehub_has_planned_the_checks() {
+        let mut looks = Looks::default();
+        for after in 0..EMPTY_LOOKS + 1 {
+            assert!(!looks.conclude(&answer(Some(false), &[]), u64::from(after)));
+        }
+        assert!(!looks.conclude(&answer(Some(false), &["passed"]), 800));
+        assert_eq!(looks.planned_after_ms, None);
+        assert!(!looks.conclude(&answer(Some(true), &["running"]), 900));
+        assert!(looks.conclude(&answer(Some(true), &["passed"]), 1500));
+        assert_eq!(looks.planned_after_ms, Some(900));
+        assert!(Looks::default().conclude(&answer(Some(true), &[]), 5));
+    }
+
+    #[test]
+    fn takes_an_empty_list_for_none_after_a_few_looks_where_the_server_says_no_more() {
+        let mut looks = Looks::default();
+        let told: Vec<bool> = (0..EMPTY_LOOKS)
+            .map(|_| looks.conclude(&answer(None, &[]), 0))
+            .collect();
+        assert_eq!(told, [false, false, true]);
+    }
 }

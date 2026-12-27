@@ -74,6 +74,10 @@ pub enum Event {
         /// How long after the landing they were first seen all ended; none where the replay
         /// stopped waiting first.
         after_ms: Option<u64>,
+        /// How long after the landing codehub first said it had planned them; none from a server
+        /// that does not say.
+        #[serde(default)]
+        planned_after_ms: Option<u64>,
         /// The checks, as last read.
         checks: Vec<CheckRun>,
         /// Whether a failing check reverted the landing.
