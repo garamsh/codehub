@@ -68,12 +68,12 @@ export function RepoScreen({
 		return <Problem error={loaded.error} />;
 	}
 	if (loaded.kind === "loading") {
-		return <RepoTabs org={org} repo={name} />;
+		return <RepoTabs api={api} org={org} repo={name} />;
 	}
 	const { repo, head } = loaded.value;
 	return (
 		<>
-			<RepoTabs org={org} repo={name} />
+			<RepoTabs api={api} org={org} repo={name} />
 			<main className="repo">
 				<h1 className="visually-hidden">{name}</h1>
 				<div>

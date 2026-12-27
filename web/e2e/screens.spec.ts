@@ -428,3 +428,83 @@ test("passes the accessibility check on changes and overflows at no width", asyn
 		}
 	}
 });
+
+test("lists the open changes, searches them in the address and opens one", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/changes`);
+	await expect(page).toHaveTitle("변경 · 가람/codehub · codehub");
+	const main = page.getByRole("main");
+	const rows = main.getByRole("list").first().getByRole("listitem");
+	await expect(rows).toHaveCount(2);
+	await expect(rows.nth(0)).not.toContainText("겹");
+	await expect(rows.nth(1)).toContainText("main과 겹침");
+	await expect(main).toContainText("최근에 합친 변경");
+	const entries = await page.evaluate(() => history.length);
+	await page.getByRole("searchbox", { name: "변경 찾기" }).fill("그림");
+	await expect(rows).toHaveCount(1);
+	await expect(page).toHaveURL(/\/changes\?q=/);
+	expect(await page.evaluate(() => history.length)).toBe(entries);
+
+	await rows
+		.getByRole("link", { name: "첫 설치 안내에 그림 더하기" })
+		.press("Enter");
+	await expect(page).toHaveURL(/\/proposals\/install\/pictures$/);
+	await expect(page).toHaveTitle(
+		"변경 install/pictures · 가람/codehub · codehub",
+	);
+	await page.goBack();
+	await expect(rows).toHaveCount(1);
+	await page.getByRole("link", { name: "합침", exact: true }).press("Enter");
+	await expect(page).toHaveURL(/\?state=merged$/);
+	await expect(main.getByRole("listitem")).toHaveCount(5);
+	await page.reload();
+	await expect(main.getByRole("listitem")).toHaveCount(5);
+});
+
+test("shows one open change with its difference and the checks it would run", async ({
+	page,
+}) => {
+	await answerApi(page);
+	// Opened by its link.
+	await open(page, `/${ORG}/codehub/proposals/database-version`);
+	const side = page.getByRole("complementary");
+	await expect(side.getByRole("listitem")).toHaveText([
+		"빌드와 시험약 6분",
+		"DB 시험이미 통과",
+		"문서 링크알 수 없음",
+	]);
+	await expect(side).toContainText("<img src=x");
+	await expect(page.getByRole("region", { name: "내용" })).toContainText(
+		"const OLD",
+	);
+	await page.getByRole("link", { name: "deployment.md" }).press("Enter");
+	await expect(page).toHaveURL(/\/proposals\/database-version\?file=/);
+});
+
+test("passes the accessibility check on open changes and overflows at no width", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/changes`);
+	for (const width of [1920, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const path of [
+			`/${ORG}/codehub/changes`,
+			`/${ORG}/codehub/changes?state=merged`,
+			`/${ORG}/codehub/proposals/install/pictures`,
+		]) {
+			await page.goto(path);
+			await page.waitForLoadState("networkidle");
+			const found = await new AxeBuilder({ page }).analyze();
+			expect(found.violations, `${path} at ${width}`).toEqual([]);
+			expect(
+				await page.evaluate(
+					() => document.documentElement.scrollWidth - innerWidth,
+				),
+				`${path} at ${width}`,
+			).toBeLessThanOrEqual(0);
+		}
+	}
+});
