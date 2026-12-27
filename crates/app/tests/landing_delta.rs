@@ -1,5 +1,5 @@
-//! A landing whose delta since its base cannot be read: a base the log lacks is not on `main`,
-//! and any other changeset the log lacks on the chain is the log's failure.
+//! A landing whose base or `main` cannot be read: a base the log lacks is not on `main`, and a
+//! `main` that is not stored is a failure.
 
 pub mod common;
 
@@ -9,6 +9,7 @@ use app::domain::ledger::changeset::Changeset;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::domain::workspaces::draft::{Draft, Instance};
+use app::port::driven::index::derived_data::DerivedDataError;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driving::workspaces::source_control::{LandError, Landing};
 use app::use_case::ledger::land::land;
@@ -37,6 +38,7 @@ async fn land_on(harness: &Harness, base: Option<Address>) -> Result<Address, La
         &*harness.objects,
         &*harness.log,
         &*harness.derived,
+        &*harness.commits,
         REPOSITORY,
         "ada",
         staged,
@@ -74,7 +76,7 @@ async fn a_base_the_log_lacks_is_not_on_main() {
 }
 
 #[tokio::test]
-async fn a_changeset_the_log_lacks_on_the_chain_is_the_logs_failure() {
+async fn a_main_that_is_not_stored_is_a_failure() {
     let harness = Harness::start().await;
     let ghost = Address::of(b"absent head");
     harness
@@ -87,6 +89,6 @@ async fn a_changeset_the_log_lacks_on_the_chain_is_the_logs_failure() {
 
     assert_eq!(
         landed,
-        Err(LandError::Log(ChangesetLogError::NotFound(ghost)))
+        Err(LandError::Derived(DerivedDataError::NotFound(ghost)))
     );
 }

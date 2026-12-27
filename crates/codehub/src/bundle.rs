@@ -7,7 +7,7 @@ use std::sync::Arc;
 use adapter_filesystem::{FilesystemBundleDestination, FilesystemBundleStore};
 use adapter_oci_layout::OciBundleFormat;
 use adapter_postgres::{
-    Database, PostgresBackupSchedule, PostgresChangesetLog, PostgresDerivedData,
+    Database, PostgresBackupSchedule, PostgresChangesetLog, PostgresCommits, PostgresDerivedData,
     PostgresRepositoryDirectory,
 };
 use adapter_s3::{S3BundleDestination, S3BundleStore, S3ObjectStore};
@@ -222,6 +222,7 @@ async fn import(options: &BundleImportOptions) -> Result<(), Error> {
         directory: &PostgresRepositoryDirectory::new(&database),
         log: &PostgresChangesetLog::new(&database),
         derived: &PostgresDerivedData::new(&database),
+        commits: &PostgresCommits::new(&database),
         objects: &object_store(&deployment.objects, &deployment.timeouts)?,
         store: store.as_ref(),
         format: &OciBundleFormat,

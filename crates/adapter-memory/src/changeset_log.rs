@@ -26,6 +26,11 @@ impl MemoryChangesetLog {
     pub fn owed_checks(&self) -> MemoryOwedChecks {
         MemoryOwedChecks::new(Arc::clone(&self.owed))
     }
+
+    /// Stores `changeset` under `id`, its identifier.
+    pub(crate) fn write(&self, repository: RepositoryId, id: Address, changeset: Changeset) {
+        lock(&self.changesets).insert((repository, id), changeset);
+    }
 }
 
 #[async_trait::async_trait]
@@ -36,7 +41,7 @@ impl ChangesetLog for MemoryChangesetLog {
         changeset: Changeset,
     ) -> Result<Address, ChangesetLogError> {
         let id = changeset.id().map_err(ChangesetLogError::Encode)?;
-        lock(&self.changesets).insert((repository, id), changeset);
+        self.write(repository, id, changeset);
         Ok(id)
     }
 

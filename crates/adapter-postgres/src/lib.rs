@@ -39,5 +39,6 @@ pub use organisation::rate_allowance::PostgresRateAllowance;
 pub use organisation::repository_directory::PostgresRepositoryDirectory;
 pub use registry::package_index::PostgresPackageIndex;
 pub use store::collection_marks::PostgresCollectionMarks;
+pub use store::commits::PostgresCommits;
 pub use store::content_holds::PostgresContentHolds;
 pub use workspaces::draft_store::PostgresDraftStore;

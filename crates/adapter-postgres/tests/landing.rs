@@ -69,11 +69,16 @@ async fn a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_landing
 }
 
 #[tokio::test]
-async fn an_attempt_reads_the_chain_from_its_base_to_main_in_one_call() {
-    landing::an_attempt_reads_the_chain_from_its_base_to_main_in_one_call::<Harness>().await;
+async fn an_attempt_reads_no_changeset_between_its_base_and_main() {
+    landing::an_attempt_reads_no_changeset_between_its_base_and_main::<Harness>().await;
 }
 
 #[tokio::test]
 async fn the_first_parent_chain_runs_from_head_back_to_base_exclusive() {
     landing::the_first_parent_chain_runs_from_head_back_to_base_exclusive::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_path_main_put_back_since_the_base_does_not_conflict() {
+    landing::a_path_main_put_back_since_the_base_does_not_conflict::<Harness>().await;
 }

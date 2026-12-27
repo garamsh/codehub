@@ -2,7 +2,7 @@
 //! "An applicative random-access stack" (1983), and the step of the level-ancestor query over
 //! them (ADR 0081).
 
-use crate::domain::store::address::Address;
+use super::address::Address;
 
 /// A pointer to a first-parent ancestor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

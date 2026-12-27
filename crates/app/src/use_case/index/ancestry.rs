@@ -1,9 +1,9 @@
-//! First-parent ancestry through the skip lists (ADR 0081): recording a changeset's entry when it
-//! is appended, and asking whether one changeset is on another's first-parent chain.
+//! First-parent ancestry through the skip lists (ADR 0081): the entry a changeset is written with,
+//! and asking whether one changeset is on another's first-parent chain.
 
-use crate::domain::index::ancestry::Skip;
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
+use crate::domain::store::ancestry::Skip;
 use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError};
 
@@ -52,16 +52,16 @@ where
     Ok(skip_of::<E>(log, derived, repository, id).await?.depth)
 }
 
-/// Records the entry of the appended changeset `id`, whose first parent is `parent`.
+/// The entry of a changeset whose first parent is `parent`, for it to be written with. The
+/// parent's own is recorded first where it lacks one.
 ///
 /// # Errors
 ///
 /// The failure of the changeset log or of derived data.
-pub(crate) async fn record<E>(
+pub(crate) async fn entry_on<E>(
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
     repository: RepositoryId,
-    id: Address,
     parent: Option<Address>,
 ) -> Result<Skip, E>
 where
@@ -70,9 +70,7 @@ where
     if let Some(parent) = parent {
         skip_of::<E>(log, derived, repository, parent).await?;
     }
-    put_child(derived, repository, id, parent)
-        .await
-        .map_err(E::from)
+    child_of(derived, repository, parent).await.map_err(E::from)
 }
 
 /// The entry of `id`. Where it is not recorded, as for a changeset appended by a server that
@@ -102,31 +100,28 @@ where
     // The entry of `id` is the last one derived, and the loop above ran at least once.
     let mut skip = Skip::ROOT;
     for (changeset, parent) in lacking.into_iter().rev() {
-        skip = put_child(derived, repository, changeset, parent).await?;
+        skip = child_of(derived, repository, parent).await?;
+        derived.put_skip(repository, changeset, skip).await?;
     }
     Ok(skip)
 }
 
-/// Derives and records the entry of `id` from its first parent's, which is recorded.
-async fn put_child(
+/// The entry of a changeset whose first parent is `parent`, derived from the parent's, which is
+/// recorded.
+async fn child_of(
     derived: &dyn DerivedData,
     repository: RepositoryId,
-    id: Address,
     parent: Option<Address>,
 ) -> Result<Skip, DerivedDataError> {
-    let skip = match parent {
-        None => Skip::ROOT,
-        Some(parent_id) => {
-            let parent = recorded(derived, repository, parent_id).await?;
-            let jumped = match parent.jump {
-                Some(jump) => Some(recorded(derived, repository, jump.changeset).await?),
-                None => None,
-            };
-            Skip::child(parent_id, &parent, jumped.as_ref())
-        }
+    let Some(id) = parent else {
+        return Ok(Skip::ROOT);
     };
-    derived.put_skip(repository, id, skip).await?;
-    Ok(skip)
+    let parent = recorded(derived, repository, id).await?;
+    let jumped = match parent.jump {
+        Some(jump) => Some(recorded(derived, repository, jump.changeset).await?),
+        None => None,
+    };
+    Ok(Skip::child(id, &parent, jumped.as_ref()))
 }
 
 /// The entry of a changeset that has to be recorded already: every ancestor of a recorded

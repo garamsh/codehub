@@ -11,12 +11,14 @@ use adapter_postgres::{Database, PostgresChangesetLog, PostgresDerivedData, Post
 use app::domain::index::file_version::FileVersionNode;
 use app::domain::ledger::changeset::Changeset;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::Skip;
 use app::domain::store::file::{File, FileKind};
 use app::domain::store::path::Path;
 use app::domain::store::tree::Tree;
 use app::domain::workspaces::draft::DraftId;
 use app::port::driven::index::derived_data::{DerivedData, DerivedDataError};
 use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driven::store::commits::{Commits, NewCommit};
 use app::port::driven::workspaces::draft_store::DraftStore;
 use app::port::driving::workspaces::source_control::LandError;
 use app::port::driving::workspaces::source_control::SourceControlError;
@@ -240,14 +242,17 @@ async fn a_repository_reads_nothing_another_repository_wrote() {
     let b = harness.repository(&ada, "bolt").await.id;
     assert_ne!(a, b);
 
-    let id = harness.log.append(a, changeset(0)).await.unwrap();
+    let id = changeset(0).id().unwrap();
     let tree = Tree::default();
     let tree_address = Address::of(&tree.encode().unwrap());
-    harness
-        .derived
-        .put_trees(a, id, tree_address, BTreeMap::from([(tree_address, tree)]))
-        .await
-        .unwrap();
+    let commit = NewCommit {
+        encoding: changeset(0).encode().unwrap(),
+        root: tree_address,
+        folders: BTreeMap::from([(tree_address, tree)]),
+        skip: Skip::ROOT,
+        adds: Vec::new(),
+    };
+    harness.commits.write(a, &commit).await.unwrap();
     let path: Path = "f".parse().unwrap();
     let node = FileVersionNode {
         changeset: id,

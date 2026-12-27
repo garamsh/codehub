@@ -1,7 +1,8 @@
-//! Landing: a staged draft rebased onto the current `main`, its tree derived, appended to the log, and
-//! `main` advanced to it by compare-and-swap (ADR 0012).
+//! Landing: a staged draft rebased onto the current `main`, its tree derived, the commit written to
+//! the store with all it carries (ADR 0113), and `main` advanced to it by compare-and-swap
+//! (ADR 0012).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::future::Future;
 
@@ -20,11 +21,12 @@ use crate::domain::workspaces::draft::Draft;
 use crate::observability;
 use crate::port::driven::index::derived_data::DerivedData;
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use crate::port::driven::store::commits::{Commits, NewCommit};
 use crate::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::index::ancestry;
-use crate::use_case::index::read_file::file_at;
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
+use crate::use_case::ledger::overlap::{Meeting, meetings};
 
 /// Lands the staged draft `staged` of `repository` on its `main` and returns the landed
 /// changeset's identifier. The changeset's author is the text of `author`: the identity the
@@ -33,6 +35,9 @@ use crate::use_case::ledger::landing_attempts::LandingAttempts;
 /// The draft's delta is rebased onto `main` as it is read; its parent becomes `main`, and `main`
 /// advances to it only where it still points where it was read. Where `main` moved first, `main`
 /// is read again and the same delta rebased onto it, up to `attempts` times in all (ADR 0036).
+///
+/// The commit is in the store before `main` moves to it, so a server that stops between the two
+/// leaves `main` where it was, and a commit no ref reaches.
 ///
 /// # Errors
 ///
@@ -48,6 +53,7 @@ pub async fn land(
     objects: &dyn ObjectStore,
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
+    commits: &dyn Commits,
     repository: RepositoryId,
     author: &(impl Display + ?Sized),
     staged: Draft,
@@ -55,7 +61,7 @@ pub async fn land(
     attempts: LandingAttempts,
 ) -> Result<Address, LandError> {
     land_judged(
-        objects, log, derived, repository, author, staged, landing, attempts, &Unjudged,
+        objects, log, derived, commits, repository, author, staged, landing, attempts, &Unjudged,
     )
     .await
 }
@@ -102,6 +108,7 @@ pub(crate) async fn land_judged(
     objects: &dyn ObjectStore,
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
+    commits: &dyn Commits,
     repository: RepositoryId,
     author: &(impl Display + ?Sized),
     staged: Draft,
@@ -114,7 +121,7 @@ pub(crate) async fn land_judged(
     for tried in 1..=attempts.get() {
         let span = tracing::info_span!("landing.attempt", attempt = tried);
         match attempt(
-            objects, log, derived, repository, author, &staged, &landing, judge,
+            objects, log, derived, commits, repository, author, &staged, &landing, judge,
         )
         .instrument(span)
         .await
@@ -133,7 +140,7 @@ pub(crate) async fn land_judged(
     Err(moved)
 }
 
-/// One try at landing `staged`: rebase onto `main` as read now, judge, append, and swap.
+/// One try at landing `staged`: rebase onto `main` as read now, judge, write, and swap.
 #[expect(
     clippy::too_many_arguments,
     reason = "land_judged's arguments, passed once per attempt"
@@ -142,6 +149,7 @@ async fn attempt(
     objects: &dyn ObjectStore,
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
+    commits: &dyn Commits,
     repository: RepositoryId,
     author: &(impl Display + ?Sized),
     staged: &Draft,
@@ -175,20 +183,17 @@ async fn attempt(
         changes,
     };
 
-    let trees = derive_trees(derived, repository, &changeset)
+    let added = added_objects(objects, repository, &changeset).await?;
+    let commit = new_commit(log, derived, repository, &changeset, added)
         .instrument(tracing::info_span!("landing.derive_trees"))
         .await?;
-    let id = changeset.id()?;
-    derived
-        .put_trees(repository, id, trees.value, trees.objects)
-        .instrument(tracing::info_span!("landing.put_trees"))
-        .await?;
-    log.append(repository, changeset)
+    let id = commit.id();
+    // The swap checks no hold, so the time it ends is not read.
+    commits
+        .write(repository, &commit)
         .instrument(tracing::info_span!("landing.append"))
-        .await?;
-    ancestry::record::<LandError>(log, derived, repository, id, main)
-        .instrument(tracing::info_span!("landing.record_skip"))
-        .await?;
+        .await
+        .map_err(ObjectStoreError::from)?;
     log.compare_and_swap(repository, Ref::Main, main, id)
         .instrument(tracing::info_span!("landing.swap"))
         .await
@@ -202,7 +207,8 @@ async fn attempt(
 }
 
 /// The landing's delta against `main`: unchanged where no path overlaps what `main` changed since
-/// `base`, and merged where paths overlap.
+/// `base`, and merged where paths overlap. What `main` changed is the difference between the
+/// folders of the two, whatever was landed and undone between them (ADR 0113).
 pub(crate) async fn rebase(
     objects: &dyn ObjectStore,
     log: &dyn ChangesetLog,
@@ -212,31 +218,36 @@ pub(crate) async fn rebase(
     main: Option<Address>,
     landing: BTreeMap<Path, Change>,
 ) -> Result<BTreeMap<Path, Change>, LandError> {
-    let since = delta_since(log, repository, base, main).await?;
-    let root = match base {
-        Some(base) => Some(derived.root(repository, base).await?),
-        None => None,
-    };
+    if base == main {
+        return Ok(landing);
+    }
+    require_on_main(log, derived, repository, base, main).await?;
+    let mut roots = [None, None];
+    for (root, at) in roots.iter_mut().zip([base, main]) {
+        if let Some(at) = at {
+            *root = Some(derived.root(repository, at).await?);
+        }
+    }
 
-    // Blobs are loaded only for the paths both deltas change.
+    // Blobs are loaded only for the paths both sides change.
     let mut base_versions = BTreeMap::new();
     let mut ours = BTreeMap::new();
     let mut theirs = BTreeMap::new();
-    for (path, change) in &landing {
-        let Some(main_change) = since.get(path) else {
+    for (path, Meeting { before, after }) in
+        meetings(derived, repository, roots, landing.keys()).await?
+    {
+        let Some(change) = landing.get(&path) else {
             continue;
         };
-        if let Some(file) = file_at(derived, repository, root, path).await? {
+        if let Some(file) = before {
             base_versions.insert(path.clone(), version(objects, repository, file).await?);
         }
+        let main_change = after.map_or(Change::Deletion, Change::File);
         ours.insert(
             path.clone(),
-            merge_change(objects, repository, *main_change).await?,
+            merge_change(objects, repository, main_change).await?,
         );
-        theirs.insert(
-            path.clone(),
-            merge_change(objects, repository, *change).await?,
-        );
+        theirs.insert(path, merge_change(objects, repository, *change).await?);
     }
 
     match merge::rebase(&base_versions, &ours, &theirs) {
@@ -259,31 +270,29 @@ pub(crate) async fn rebase(
     }
 }
 
-/// What the changesets from `base`, exclusive, to `main`, inclusive, changed, following first
-/// parents; a later change to a path replaces an earlier one.
-async fn delta_since(
+/// Refuses a `base` that is neither `main` nor a first-parent ancestor of it.
+async fn require_on_main(
     log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
     repository: RepositoryId,
     base: Option<Address>,
     main: Option<Address>,
-) -> Result<BTreeMap<Path, Change>, LandError> {
-    let chain = match log
-        .first_parent_chain(repository, main, base, usize::MAX)
+) -> Result<(), LandError> {
+    let Some(base) = base else { return Ok(()) };
+    let Some(main) = main else {
+        return Err(LandError::BaseNotOnMain);
+    };
+    match ancestry::is_first_parent_ancestor::<LandError>(log, derived, repository, base, main)
         .await
     {
-        Ok(Some(chain)) => chain,
-        Ok(None) => return Err(LandError::BaseNotOnMain),
+        Ok(true) => Ok(()),
+        Ok(false) => Err(LandError::BaseNotOnMain),
         // A base the log does not hold is not on main either.
-        Err(ChangesetLogError::NotFound(missing)) if Some(missing) == base => {
-            return Err(LandError::BaseNotOnMain);
+        Err(LandError::Log(ChangesetLogError::NotFound(missing))) if missing == base => {
+            Err(LandError::BaseNotOnMain)
         }
-        Err(error) => return Err(error.into()),
-    };
-    let mut delta = BTreeMap::new();
-    for changeset in chain.into_iter().rev() {
-        delta.extend(changeset.changes);
+        Err(error) => Err(error),
     }
-    Ok(delta)
 }
 
 async fn version(
@@ -354,8 +363,50 @@ async fn put_chunked(
     objects.put(repository, list.encode()).await
 }
 
+/// Every object of the files `changeset` writes: their contents, and the chunks of the chunked ones.
+pub(crate) async fn added_objects(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    changeset: &Changeset,
+) -> Result<Vec<Address>, ObjectStoreError> {
+    let mut added = BTreeSet::new();
+    for file in changeset.files() {
+        added.insert(file.content);
+        if file.chunked {
+            let bytes = objects.get(repository, file.content).await?;
+            let list = ChunkList::decode(&bytes).map_err(|error| {
+                ObjectStoreError::Backend(format!("chunk list {}: {error}", file.content))
+            })?;
+            let chunks = list.chunks().iter();
+            added.extend(chunks.map(|chunk| Address::from_digest(chunk.digest)));
+        }
+    }
+    Ok(added.into_iter().collect())
+}
+
+/// `changeset` as the store takes it: with the trees derived for it and its skip list entry.
+/// `adds` are the objects of the files it writes.
+pub(crate) async fn new_commit(
+    log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    changeset: &Changeset,
+    adds: Vec<Address>,
+) -> Result<NewCommit, LandError> {
+    let trees = derive_trees(derived, repository, changeset).await?;
+    let parent = changeset.parents.first().copied();
+    let skip = ancestry::entry_on::<LandError>(log, derived, repository, parent).await?;
+    Ok(NewCommit {
+        encoding: changeset.encode()?,
+        root: trees.value,
+        folders: trees.objects,
+        skip,
+        adds,
+    })
+}
+
 /// Derives `changeset`'s trees, loading each tree the derivation asks for.
-pub(crate) async fn derive_trees(
+async fn derive_trees(
     derived: &dyn DerivedData,
     repository: RepositoryId,
     changeset: &Changeset,

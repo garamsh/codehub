@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapter_memory::{
-    MemoryBundleDestination, MemoryBundleStore, MemoryChangesetLog, MemoryDerivedData,
-    MemoryObjectStore, MemoryRepositoryDirectory,
+    MemoryBundleDestination, MemoryBundleStore, MemoryChangesetLog, MemoryCommits,
+    MemoryDerivedData, MemoryObjectStore, MemoryRepositoryDirectory,
 };
 use adapter_oci_layout::OciBundleFormat;
 use app::domain::ledger::changeset::{Change, Changeset};
@@ -48,7 +48,7 @@ fn name(text: &str) -> RepositoryName {
 struct Deployment {
     directory: Arc<MemoryRepositoryDirectory>,
     log: Arc<MemoryChangesetLog>,
-    derived: MemoryDerivedData,
+    derived: Arc<MemoryDerivedData>,
     objects: Arc<MemoryObjectStore>,
     id: RepositoryId,
 }
@@ -68,7 +68,7 @@ impl Deployment {
         Self {
             directory,
             log: Arc::default(),
-            derived: MemoryDerivedData::default(),
+            derived: Arc::default(),
             objects: Arc::default(),
             id,
         }
@@ -217,7 +217,12 @@ impl Deployment {
         Import {
             directory: self.directory.as_ref(),
             log: self.log.as_ref(),
-            derived: &self.derived,
+            derived: self.derived.as_ref(),
+            commits: &MemoryCommits::new(
+                Arc::clone(&self.log),
+                Arc::clone(&self.derived),
+                Arc::default(),
+            ),
             objects: self.objects.as_ref(),
             store,
             format: &OciBundleFormat,
@@ -231,7 +236,12 @@ impl Deployment {
         Import {
             directory: self.directory.as_ref(),
             log: self.log.as_ref(),
-            derived: &self.derived,
+            derived: self.derived.as_ref(),
+            commits: &MemoryCommits::new(
+                Arc::clone(&self.log),
+                Arc::clone(&self.derived),
+                Arc::default(),
+            ),
             objects: self.objects.as_ref(),
             store,
             format: &OciBundleFormat,

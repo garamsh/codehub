@@ -6,6 +6,7 @@ use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 
 use crate::statements::Statements;
+use crate::store::cache::StoreCache;
 use crate::{primary, retry};
 
 /// How often the supervisor asks the primary whether it is still the writable primary: the floor
@@ -48,8 +49,8 @@ pub struct Database {
     pub(crate) pool: PgPool,
     pub(crate) statements: Statements,
     replica: Option<Replica>,
-    /// Held so the supervisor, which holds it weakly, ends when the last clone is dropped.
-    _shared: Arc<Shared>,
+    /// The supervisor, which holds it weakly, ends when the last clone is dropped.
+    shared: Arc<Shared>,
 }
 
 /// The pool of the read replica, and when reads may try it again after it failed them.
@@ -83,6 +84,8 @@ struct Shared {
     /// When the pool last moved to another primary. A connection made before is closed on its next
     /// use, so a pool never keeps a session to a server that is no longer the primary.
     switched: Mutex<Instant>,
+    /// What the adapters over this database keep of what never changes.
+    cache: StoreCache,
 }
 
 impl Shared {
@@ -234,6 +237,7 @@ impl Database {
             statements,
             hosts,
             switched: Mutex::new(Instant::now()),
+            cache: StoreCache::default(),
         });
         let held = Arc::downgrade(&shared);
         let pool = PgPoolOptions::new()
@@ -279,8 +283,13 @@ impl Database {
             pool,
             statements,
             replica,
-            _shared: shared,
+            shared,
         })
+    }
+
+    /// What the adapters over this database keep of what never changes.
+    pub(crate) fn cache(&self) -> &StoreCache {
+        &self.shared.cache
     }
 
     /// Whether the connected server is a writable primary: false while it is a standby.
@@ -444,6 +453,7 @@ async fn supervise(
             pool.set_connect_options(found.clone());
             current = found;
         }
+        shared.cache.clear();
         *shared
             .switched
             .lock()
@@ -454,6 +464,8 @@ async fn supervise(
 
 #[cfg(test)]
 mod tests {
+    use app::domain::organisation::repository::RepositoryId;
+    use app::domain::store::address::Address;
     use sqlx::{Connection, Executor};
     use test_support::TestDatabase;
 
@@ -631,9 +643,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_primary_that_changed_behind_the_same_address_gets_a_new_pool() {
+    async fn a_primary_that_changed_behind_the_same_address_gets_a_new_pool_and_an_empty_cache() {
         let (test, database) = supervised(Duration::from_millis(100)).await;
         let old = backend_of(&database).await;
+        let (repository, commit) = (RepositoryId::new(1), Address::of(b"commit"));
+        database.cache().put_root(repository, commit, commit);
+        assert_eq!(database.cache().root(repository, commit), Some(commit));
 
         end_the_probe(&test.url(), old).await;
 
@@ -641,6 +656,7 @@ mod tests {
             replaced(&database, old, || {}).await,
             "the connections made before the failover were kept"
         );
+        assert_eq!(database.cache().root(repository, commit), None);
     }
 
     #[tokio::test]

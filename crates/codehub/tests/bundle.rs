@@ -1,8 +1,10 @@
 //! Export and import over the in-process adapters and the OCI format: a repository exported and
 //! imported under another name, and the bundles an import refuses.
 
+use std::sync::Arc;
+
 use adapter_memory::{
-    MemoryBundleStore, MemoryChangesetLog, MemoryDerivedData, MemoryObjectStore,
+    MemoryBundleStore, MemoryChangesetLog, MemoryCommits, MemoryDerivedData, MemoryObjectStore,
     MemoryRepositoryDirectory,
 };
 use adapter_oci_layout::OciBundleFormat;
@@ -26,8 +28,8 @@ use chunking::ChunkList;
 #[derive(Default)]
 struct Deployment {
     directory: MemoryRepositoryDirectory,
-    log: MemoryChangesetLog,
-    derived: MemoryDerivedData,
+    log: Arc<MemoryChangesetLog>,
+    derived: Arc<MemoryDerivedData>,
     objects: MemoryObjectStore,
 }
 
@@ -97,7 +99,7 @@ impl Deployment {
     async fn export(&self, store: &MemoryBundleStore, layer_limit: u64) {
         Export {
             directory: &self.directory,
-            log: &self.log,
+            log: self.log.as_ref(),
             objects: &self.objects,
             store,
             format: &OciBundleFormat,
@@ -116,8 +118,13 @@ impl Deployment {
     ) -> Result<RepositoryId, ImportError> {
         Import {
             directory: &self.directory,
-            log: &self.log,
-            derived: &self.derived,
+            log: self.log.as_ref(),
+            derived: self.derived.as_ref(),
+            commits: &MemoryCommits::new(
+                Arc::clone(&self.log),
+                Arc::clone(&self.derived),
+                Arc::default(),
+            ),
             objects: &self.objects,
             store,
             format: &OciBundleFormat,
