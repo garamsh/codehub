@@ -383,11 +383,15 @@ mod tests {
             assert!(started.elapsed() >= delay, "{:?}", started.elapsed());
         }
 
-        // The control: the same exchange on the same connection, once the delay is set to none,
-        // is answered sooner.
-        delayed.set_delay(Duration::ZERO);
-        let started = Instant::now();
-        assert_eq!(exchange(&mut stream, b"ping").await, b"ping");
-        assert!(started.elapsed() < delay, "{:?}", started.elapsed());
+        // The control: a relay whose delay of an hour is set to none answers, so what is set is
+        // what delays.
+        let reset = Relay::start(&upstream, Duration::from_secs(3600))
+            .await
+            .unwrap();
+        let mut stream = TcpStream::connect(&reset.address).await.unwrap();
+        reset.set_delay(Duration::ZERO);
+        let answered =
+            tokio::time::timeout(Duration::from_secs(30), exchange(&mut stream, b"ping"));
+        assert_eq!(answered.await.expect("still delayed"), b"ping");
     }
 }

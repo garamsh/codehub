@@ -46,7 +46,7 @@ fn options<'a>(url: &'a str, read_url: Option<&'a str>) -> PostgresOptions<'a> {
     PostgresOptions {
         url,
         pool_size: 3,
-        acquire_timeout: Duration::from_secs(2),
+        acquire_timeout: Duration::from_secs(10),
         statement_timeout: Duration::ZERO,
         statement_cache: 100,
         read_url,

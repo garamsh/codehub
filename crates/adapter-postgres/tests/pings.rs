@@ -63,8 +63,9 @@ impl Setup {
     }
 
     /// The pings that `times` reads one after another make, each taking the connection and
-    /// returning it.
-    async fn pings(&self, times: u64) -> u64 {
+    /// returning it, once there are at least `expected`: the ping of a return follows its read,
+    /// in the background.
+    async fn pings(&self, times: u64, expected: u64) -> u64 {
         let before = self.proxy.pings();
         for _ in 0..times {
             let address = Address::from_digest([1; 32]);
@@ -72,9 +73,16 @@ impl Setup {
                 self.log.get(RepositoryId::new(1), address).await,
                 Err(ChangesetLogError::NotFound(address))
             );
-            // The ping of its return follows the read, in the background.
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while self.proxy.pings() - before < expected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fewer pings than expected");
+        // One ping more than expected would show within this.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         self.proxy.pings() - before
     }
 }
@@ -85,12 +93,12 @@ impl Setup {
 async fn a_connection_is_asked_before_use_only_where_it_was_idle_for_a_second() {
     for pool in [Pool::Primary, Pool::Replica] {
         let setup = Setup::new(pool).await;
-        setup.pings(1).await;
+        setup.pings(1, 1).await;
 
         let returns = 5;
-        assert_eq!(setup.pings(returns).await, returns, "{pool:?}");
+        assert_eq!(setup.pings(returns, returns).await, returns, "{pool:?}");
 
         tokio::time::sleep(Duration::from_millis(1_200)).await;
-        assert_eq!(setup.pings(1).await, 1 + 1, "{pool:?}");
+        assert_eq!(setup.pings(1, 1 + 1).await, 1 + 1, "{pool:?}");
     }
 }

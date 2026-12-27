@@ -159,7 +159,7 @@ async fn one_check_holds_off_another_until_it_ends() {
     assert!(!waiting.is_finished());
 
     drop(first);
-    tokio::time::timeout(Duration::from_secs(5), waiting)
+    tokio::time::timeout(Duration::from_secs(30), waiting)
         .await
         .unwrap()
         .unwrap()

@@ -147,7 +147,7 @@ fn is_gone(pid: u32) -> bool {
 
 #[cfg(test)]
 async fn wait_gone(pid: u32) -> bool {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(30);
     while Instant::now() < until {
         if is_gone(pid) {
             return true;

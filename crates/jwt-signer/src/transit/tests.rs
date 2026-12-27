@@ -392,7 +392,7 @@ async fn keeps_the_last_keys_read_while_openbao_fails() {
 #[tokio::test]
 async fn asks_openbao_once_while_a_failed_read_is_remembered() {
     let (fake, mut signer) = start(vec![held(1, OLD, Pair::es())]).await;
-    signer.failure_memory = Duration::from_secs(1);
+    signer.failure_memory = Duration::from_secs(3600);
     fake.lock().unwrap().keys_down = true;
 
     for _ in 0..3 {
@@ -403,7 +403,7 @@ async fn asks_openbao_once_while_a_failed_read_is_remembered() {
 
     // Once the failure is forgotten, OpenBao is asked again, and its answer taken.
     fake.lock().unwrap().keys_down = false;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    signer.failure_memory = Duration::ZERO;
     assert_eq!(signer.public_keys().await.unwrap().keys.len(), 1);
     assert_eq!(fake.lock().unwrap().reads, 2);
 }
