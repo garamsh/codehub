@@ -3,6 +3,10 @@
 #[cfg(test)]
 pub mod common;
 
+use std::collections::BTreeSet;
+
+use app::domain::checks::check::{CheckDefinition, Command, Timeout};
+use app::domain::store::path::{Path, Prefix};
 use axum::http::{Method, StatusCode};
 use common::Api;
 use serde_json::json;
@@ -188,4 +192,82 @@ async fn lists_proposals_by_name_a_page_at_a_time_with_what_each_changes() {
         let refused = api.get(&uri, &ada).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{limit}");
     }
+}
+
+#[tokio::test]
+async fn plans_a_proposal_and_answers_a_null_outcome_for_a_check_read_in_part() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    let checks = api.checks_file(&[("lint", &[])]);
+    api.stage(&ada, "acme", "seed", ".codehub/checks.toml", &checks)
+        .await;
+    // `unit` of `src` needs the root's `lint`, which reads the whole repository.
+    let mut unit = CheckDefinition::new(
+        "unit".parse().unwrap(),
+        Command::new("true").unwrap(),
+        BTreeSet::new(),
+        true,
+        Timeout::new(60).unwrap(),
+    );
+    unit.folder = Prefix::from("src".parse::<Path>().unwrap());
+    unit.needs = vec!["//:lint".parse().unwrap()];
+    api.stores.definitions.teach("unit", Ok(vec![unit]));
+    api.stage(&ada, "acme", "seed", "src/.codehub/checks.toml", "unit")
+        .await;
+    api.stage(&ada, "acme", "seed", "src/a.txt", "one\n").await;
+    api.land(&ada, "acme", "seed").await;
+    api.stage(&ada, "acme", "d", "src/a.txt", "two\n").await;
+    let created = api
+        .put(
+            "/v1/orgs/acme/repos/app/refs/proposal/fix/one",
+            &ada,
+            json!({"draft": "d", "message": "try"}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let member = api
+        .put(
+            "/v1/orgs/acme/members",
+            &ada,
+            json!({"principal": api.principal_id("bob").await, "role": "member"}),
+        )
+        .await;
+    assert_eq!(member.status, StatusCode::NO_CONTENT, "{}", member.body);
+    let granted = api
+        .put(
+            "/v1/orgs/acme/repos/app/grants",
+            &ada,
+            json!({"principal": api.principal_id("bob").await, "prefix": "src", "access": "read"}),
+        )
+        .await;
+    assert_eq!(granted.status, StatusCode::NO_CONTENT, "{}", granted.body);
+
+    // A `/` in a proposal's name is one segment of this route.
+    let uri = "/v1/orgs/acme/repos/app/proposals/fix%2Fone/checks/plan";
+    let whole = api.get(uri, &ada).await;
+    assert_eq!(whole.status, StatusCode::OK, "{}", whole.body);
+    assert_eq!(
+        whole.body["checks"][1]["name"], "src:unit",
+        "{}",
+        whole.body
+    );
+    assert_eq!(whole.body["checks"][1]["outcome"], "run");
+    let part = api.get(uri, &bob).await;
+    assert_eq!(part.status, StatusCode::OK, "{}", part.body);
+    assert_eq!(
+        part.body,
+        json!({"checks": [{
+            "name": "src:unit",
+            "blocking": true,
+            "inputs": whole.body["checks"][1]["inputs"],
+            "outcome": null,
+            "reasons": [],
+        }]})
+    );
+    let missing = api
+        .get("/v1/orgs/acme/repos/app/proposals/none/checks/plan", &ada)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
 }
