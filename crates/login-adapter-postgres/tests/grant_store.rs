@@ -743,6 +743,61 @@ async fn a_refresh_beside_a_suspension_waits_for_it_and_rotates_nothing() {
 }
 
 #[tokio::test]
+async fn a_refresh_beside_a_revocation_of_its_grant_waits_for_it_and_rotates_nothing() {
+    let (store, database) = store().await;
+    let grant = grant(1, NOW + 100);
+    assert_eq!(
+        store
+            .create_grant(
+                &grant,
+                Some(&refresh("first", &grant, NOW + 100)),
+                &access("access", &grant, NOW + 100),
+                None,
+                NOW,
+            )
+            .await,
+        Ok(true)
+    );
+    // Not committed yet, so the refresh reads a grant that stands and marks its token used, then
+    // waits for the grant's row.
+    let mut revoking = PgConnection::connect(&database.url()).await.unwrap();
+    revoking.execute("begin").await.unwrap();
+    revoking
+        .execute(AssertSqlSafe(format!(
+            "update login.grants set revoked = true where id = '{}'",
+            grant.id
+        )))
+        .await
+        .unwrap();
+    let rotating = {
+        let (store, grant) = (store.clone(), grant.clone());
+        tokio::spawn(async move {
+            store
+                .rotate_refresh_token(
+                    &SecretHash::of("first"),
+                    &refresh("second", &grant, NOW + 200),
+                    &access("access-2", &grant, NOW + 200),
+                    NOW,
+                )
+                .await
+        })
+    };
+    assert!(one_waits_for_a_lock(&database).await, "it did not wait");
+
+    revoking.execute("commit").await.unwrap();
+
+    assert_eq!(rotating.await.unwrap(), Ok(false));
+    assert_eq!(
+        store.refresh_token(&SecretHash::of("second")).await,
+        Ok(None)
+    );
+    assert_eq!(
+        store.access_token(&SecretHash::of("access-2")).await,
+        Ok(None)
+    );
+}
+
+#[tokio::test]
 async fn a_code_the_version_before_kept_redeems_without_a_nonce_or_a_sign_in_time() {
     let (store, database) = store().await;
     // As the version before migration 0005 writes one, naming none of its columns.

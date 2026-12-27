@@ -74,6 +74,24 @@ impl Tokens for Provider {
             }
         }
     }
+
+    async fn revoke(&self, client_id: Option<&str>, token: Option<&str>) -> Result<(), TokenError> {
+        let client = self.client(client_id)?;
+        let token = token.ok_or(TokenError::InvalidRequest("token is required"))?;
+        let kept = self
+            .store
+            .refresh_token(&SecretHash::of(token))
+            .await
+            .map_err(TokenError::Store)?;
+        match kept {
+            Some((_, grant)) if grant.client_id == *client.id() => self
+                .store
+                .revoke_grant(&grant.id)
+                .await
+                .map_err(TokenError::Store),
+            Some(_) | None => Ok(()),
+        }
+    }
 }
 
 impl Provider {
@@ -231,8 +249,8 @@ impl Provider {
             .await
             .map_err(TokenError::Store)?;
         if !rotated {
-            // Another request used the token since it was read, which is a reuse too, or the person
-            // was suspended since then, whose grants are revoked already.
+            // Another request used the token since it was read, which is a reuse too, or the grant
+            // was revoked since then or the person suspended, whose grants are revoked already.
             self.store
                 .revoke_grant(&grant.id)
                 .await

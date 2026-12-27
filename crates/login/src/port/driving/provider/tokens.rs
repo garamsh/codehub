@@ -23,6 +23,17 @@ pub trait Tokens: Send + Sync {
         request: TokenRequest<'_>,
         now: i64,
     ) -> Result<TokenAnswer, TokenError>;
+
+    /// Revokes the grant `token` was issued under, with every token issued under it, where `token`
+    /// is a refresh token issued to the client `client_id`, whether or not it was rotated since
+    /// (RFC 7009). Any other token, an access token or another client's included, revokes nothing
+    /// and is answered alike, so that the answer tells nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenError::InvalidRequest`] where either is missing, [`TokenError::InvalidClient`] where
+    /// no client has the id, and [`TokenError::Store`].
+    async fn revoke(&self, client_id: Option<&str>, token: Option<&str>) -> Result<(), TokenError>;
 }
 
 /// A token request, by its grant type, each parameter as the request carries it, if it does. Its
