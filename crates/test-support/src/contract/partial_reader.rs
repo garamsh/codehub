@@ -1008,6 +1008,12 @@ pub async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_rea
         .await
         .unwrap();
     assert_eq!(conflicts(&rae).await[1], named("clash", &["a/c"]));
+    // Who may read `a/c/x` alone may not read the file `a/c`, so the clash is not named to them.
+    let nell = member(&harness, &ada, "nell", &[("a/c/x", Access::Read)]).await;
+    assert_eq!(
+        conflicts(&nell).await,
+        [named("both", &[]), named("clash", &[]), named("mine", &[])]
+    );
     let missing = plan(&rae, "none").await;
     assert!(
         matches!(
