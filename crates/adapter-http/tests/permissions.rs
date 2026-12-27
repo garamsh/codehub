@@ -274,7 +274,7 @@ async fn plans_a_proposal_and_answers_a_null_outcome_for_a_check_read_in_part() 
         let hidden = api.get(&format!("{route}?name={name}"), &eve).await;
         assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
     }
-    for query in ["", "?name="] {
+    for query in ["", "?name=", "?name=fix%2Fone&name=none"] {
         let refused = api.get(&format!("{route}{query}"), &ada).await;
         assert_eq!(
             refused.status,
@@ -371,6 +371,19 @@ async fn lists_members_teams_and_grants_to_an_admin() {
     );
     let garbled = api.get(&format!("{grants}?cursor=%21"), &ada).await;
     assert_eq!(garbled.status, StatusCode::BAD_REQUEST, "{}", garbled.body);
+
+    // One outside the organisation is told nothing of which teams there are.
+    let eve = api.token("eve");
+    for team in ["web", "ops"] {
+        let uri = format!("/v1/orgs/acme/teams/{team}/members");
+        let refused = api.get(&uri, &eve).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::FORBIDDEN,
+            "{uri} {}",
+            refused.body
+        );
+    }
 
     for uri in [
         "/v1/orgs/acme/members",
