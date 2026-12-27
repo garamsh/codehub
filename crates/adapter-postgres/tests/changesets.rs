@@ -63,8 +63,28 @@ async fn binary_large_and_mode_changes_are_marked_and_not_counted() {
 }
 
 #[tokio::test]
-async fn a_difference_of_too_many_files_answers_only_their_counts() {
-    changesets::a_difference_of_too_many_files_answers_only_their_counts::<Harness>().await;
+async fn a_difference_of_too_many_files_reads_no_content() {
+    changesets::a_difference_of_too_many_files_reads_no_content::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_difference_counts_only_the_files_the_caller_may_read() {
+    changesets::a_difference_counts_only_the_files_the_caller_may_read::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_difference_of_too_many_bytes_answers_only_its_counts() {
+    changesets::a_difference_of_too_many_bytes_answers_only_its_counts::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_folder_with_nothing_readable_under_it_is_not_shown() {
+    changesets::a_folder_with_nothing_readable_under_it_is_not_shown::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_changeset_that_changes_nothing_is_told_to_a_reader() {
+    changesets::a_changeset_that_changes_nothing_is_told_to_a_reader::<Harness>().await;
 }
 
 #[tokio::test]

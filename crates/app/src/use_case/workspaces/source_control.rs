@@ -1364,28 +1364,48 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 })
             })
             .collect();
-        let diffs = diffs(&*self.objects, repository, &changed).await?;
-        let bytes: usize = diffs
-            .iter()
-            .map(|one| match &one.diff {
-                ContentDiff::Lines(unified) => unified.len(),
-                ContentDiff::Binary | ContentDiff::KindOnly => 0,
-            })
-            .sum();
-        let whole = path.is_some() || (diffs.len() <= MAX_DIFF_FILES && bytes <= MAX_DIFF_BYTES);
-        Ok(ChangesetDiff {
-            base,
-            files: diffs
+        // More files than are answered whole: no content is read, so the answer costs what the
+        // list of them does.
+        if path.is_none() && changed.len() > MAX_DIFF_FILES {
+            let files = changed
                 .into_iter()
                 .map(|one| FileDiff {
-                    lines: LineCounts::of(&one.diff),
+                    path: one.path.clone(),
+                    status: one.status,
+                    diff: None,
+                    kind_change: None,
+                    lines: None,
+                })
+                .collect();
+            return Ok(ChangesetDiff { base, files });
+        }
+        // One file at a time, so no more than one file's content and the difference answered are
+        // held at once.
+        let mut files: Vec<FileDiff> = Vec::new();
+        let mut bytes = 0;
+        for one in &changed {
+            for one in diffs(&*self.objects, repository, std::slice::from_ref(one)).await? {
+                if path.is_none()
+                    && let ContentDiff::Lines(unified) = &one.diff
+                {
+                    bytes += unified.len();
+                }
+                let lines = LineCounts::of(&one.diff);
+                files.push(FileDiff {
                     path: one.path,
                     status: one.status,
-                    diff: whole.then_some(one.diff),
+                    diff: (bytes <= MAX_DIFF_BYTES).then_some(one.diff),
                     kind_change: one.kind_change,
-                })
-                .collect(),
-        })
+                    lines,
+                });
+            }
+            if bytes > MAX_DIFF_BYTES {
+                for file in &mut files {
+                    file.diff = None;
+                }
+            }
+        }
+        Ok(ChangesetDiff { base, files })
     }
 
     async fn refs(

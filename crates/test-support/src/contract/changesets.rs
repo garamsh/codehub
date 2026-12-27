@@ -3,6 +3,7 @@
 //! of the whole repository and as one of part of it is shown them (ADR 0064, ADR 0112).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::contract::merged::merged;
 use crate::contract::runner_deployment::{RunnerDeployment, check, land_checks, organisation};
@@ -21,6 +22,9 @@ use app::domain::workspaces::diff::ContentDiff;
 use app::domain::workspaces::draft::ChangeStatus;
 use app::port::driven::index::derived_data::DerivedData;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+use app::port::driven::organisation::authorisation_decision::{
+    Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
+};
 use app::port::driven::organisation::membership::{Access, Role};
 use app::port::driving::checks::Checks;
 use app::port::driving::checks::jobs::Jobs;
@@ -30,6 +34,7 @@ use app::port::driving::workspaces::source_control::{
 };
 use app::use_case::organisation::administration::Administration;
 use app::use_case::organisation::members::{MembersAdapters, MembersService};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 
 fn path(text: &str) -> Path {
     text.parse().unwrap()
@@ -682,42 +687,213 @@ pub async fn binary_large_and_mode_changes_are_marked_and_not_counted<H: Deploym
     assert!(by_path["tool"].kind_change.is_some());
 }
 
-/// Beyond the most files a difference answers whole, each file's difference is left out and its
-/// counts kept, and asking for one path answers it whole.
-pub async fn a_difference_of_too_many_files_answers_only_their_counts<H: Deployment>() {
+/// Beyond the most files a difference answers whole, each file is answered by its path and status
+/// with no content read, and asking for one path answers it whole.
+pub async fn a_difference_of_too_many_files_reads_no_content<H: Deployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
     let names: Vec<String> = (0..=MAX_DIFF_FILES).map(|n| format!("f/{n:04}")).collect();
-    let content = repo.upload("x\n").await;
+    // Content the store does not hold, so an answer that read any of it would fail.
+    let absent = Address::of(b"never uploaded");
     let changes = names
         .iter()
-        .map(|name| (path(name), regular(content)))
+        .map(|name| (path(name), regular(absent)))
         .collect();
     let wide = commit(&repo, &[], "https://id.test ada", "wide", changes).await;
-    let narrow = commit(
+
+    let listed = diff(&repo, &ada, wide, None, None).await;
+    assert_eq!(listed.files.len(), MAX_DIFF_FILES + 1);
+    assert!(
+        listed
+            .files
+            .iter()
+            .all(|file| file.status == ChangeStatus::Added
+                && file.diff.is_none()
+                && file.lines.is_none()
+                && file.kind_change.is_none())
+    );
+    // The control: asking for one of them reads it, and fails.
+    let one = harness
+        .source_control()
+        .changeset_diff(&ada, repo.id, wide, None, Some(&path("f/0007")))
+        .await;
+    assert!(one.is_err(), "{one:?}");
+}
+
+/// The files counted against the most a difference answers whole are those the caller may read.
+pub async fn a_difference_counts_only_the_files_the_caller_may_read<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let content = repo.upload("x\n").await;
+    let mut changes: BTreeMap<Path, Change> = (0..MAX_DIFF_FILES)
+        .map(|n| (path(&format!("f/{n:04}")), regular(content)))
+        .collect();
+    changes.insert(path("g/hidden"), regular(content));
+    let wide = commit(&repo, &[], "https://id.test ada", "wide", changes).await;
+    let bea = reader(&harness, &ada, "bea", &["f"]).await;
+
+    let readable = diff(&repo, &bea, wide, None, None).await;
+    assert_eq!(readable.files.len(), MAX_DIFF_FILES);
+    assert!(readable.files.iter().all(|file| file.diff.is_some()));
+    assert!(readable.files.iter().all(|file| file.lines == counts(1, 0)));
+    // The control: one more file readable, and no content is answered.
+    let all = diff(&repo, &ada, wide, None, None).await;
+    assert_eq!(all.files.len(), MAX_DIFF_FILES + 1);
+    assert!(all.files.iter().all(|file| file.diff.is_none()));
+    let one = diff(&repo, &ada, wide, None, Some("f/0007")).await;
+    assert!(matches!(one.files[0].diff, Some(ContentDiff::Lines(_))));
+}
+
+/// Beyond the most bytes of difference, each file's difference is left out and its counts kept.
+pub async fn a_difference_of_too_many_bytes_answers_only_its_counts<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let lines = 300_000;
+    let content = repo.upload(&"x\n".repeat(lines)).await;
+    let under = commit(
         &repo,
         &[],
         "https://id.test ada",
-        "narrow",
-        names
-            .iter()
-            .take(MAX_DIFF_FILES)
-            .map(|name| (path(name), regular(content)))
-            .collect(),
+        "under",
+        BTreeMap::from([(path("a"), regular(content))]),
     )
     .await;
+    let over = commit(
+        &repo,
+        &[],
+        "https://id.test ada",
+        "over",
+        BTreeMap::from([(path("a"), regular(content)), (path("b"), regular(content))]),
+    )
+    .await;
+    let added = counts(u64::try_from(lines).unwrap(), 0);
 
-    let whole = diff(&repo, &ada, wide, None, None).await;
-    assert_eq!(whole.files.len(), MAX_DIFF_FILES + 1);
-    assert!(whole.files.iter().all(|file| file.diff.is_none()));
-    assert!(whole.files.iter().all(|file| file.lines == counts(1, 0)));
-    let one = diff(&repo, &ada, wide, None, Some("f/0007")).await;
-    assert!(matches!(one.files[0].diff, Some(ContentDiff::Lines(_))));
-    // The control: at the most files, each difference is answered.
-    let answered = diff(&repo, &ada, narrow, None, None).await;
-    assert_eq!(answered.files.len(), MAX_DIFF_FILES);
-    assert!(answered.files.iter().all(|file| file.diff.is_some()));
+    let counted = diff(&repo, &ada, over, None, None).await;
+    assert_eq!(counted.files.len(), 2);
+    assert!(counted.files.iter().all(|file| file.diff.is_none()));
+    assert!(counted.files.iter().all(|file| file.lines == added));
+    // The control: one of them alone is within the bytes, and is answered whole.
+    let whole = diff(&repo, &ada, under, None, None).await;
+    assert!(whole.files[0].diff.is_some());
+}
+
+/// Source control over `harness` that asks `decision` about what the built-in decision is asked.
+fn deciding<H: Deployment>(harness: &H, denied: &'static [&'static str]) -> SourceControlService {
+    let assembly = harness.assembly();
+    let authorisation: Arc<dyn AuthorisationDecision> = assembly.authorisation;
+    SourceControlService::new(
+        SourceControlAdapters {
+            objects: assembly.objects,
+            incoming: assembly.incoming,
+            holds: assembly.holds,
+            log: assembly.log,
+            derived: assembly.derived,
+            drafts: assembly.drafts,
+            cache_refs: assembly.cache_refs,
+            queue: assembly.queue,
+            releases: assembly.releases,
+            directory: assembly.directory,
+            authorisation: Arc::new(Denying {
+                inner: authorisation,
+                denied,
+            }),
+            definitions: assembly.definitions,
+        },
+        assembly.max_upload_size,
+    )
+}
+
+/// A decision point that never answers for a repository's whole contents, denies the paths
+/// `denied`, and otherwise answers as `inner` does.
+struct Denying {
+    inner: Arc<dyn AuthorisationDecision>,
+    denied: &'static [&'static str],
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for Denying {
+    async fn decide(
+        &self,
+        subject: &Caller,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        match resource {
+            Resource::Contents { .. } => Ok(Decision::Deny),
+            Resource::Path { path, .. } if self.denied.contains(&path.to_string().as_str()) => {
+                Ok(Decision::Deny)
+            }
+            _ => self.inner.decide(subject, action, resource).await,
+        }
+    }
+}
+
+/// A folder is shown for a file under it that the caller may read, not for its own path: a
+/// decision point that allows a folder's path and denies everything in it leaves it untold.
+pub async fn a_folder_with_nothing_readable_under_it_is_not_shown<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let one = land(
+        &repo,
+        &ada,
+        "one",
+        &[("open/a", "1\n"), ("secret/s", "1\n")],
+    )
+    .await;
+    let shown = |entries: Vec<FolderEntry>| {
+        entries
+            .into_iter()
+            .map(|entry| String::from_utf8_lossy(entry.name.as_bytes()).into_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let denying = deciding(&harness, &["secret/s"]);
+    let root = denying.folder(&ada, repo.id, one, &Prefix::whole()).await;
+    assert_eq!(shown(root.unwrap()), ["open"]);
+    // The control: with the file readable, the folder is shown.
+    let allowing = deciding(&harness, &[]);
+    let root = allowing.folder(&ada, repo.id, one, &Prefix::whole()).await;
+    assert_eq!(shown(root.unwrap()), ["open", "secret"]);
+}
+
+/// A changeset that changes no path is told to whoever may read the repository, one reading part
+/// of it and one an outside decision point answers included, and is listed only without a path.
+pub async fn a_changeset_that_changes_nothing_is_told_to_a_reader<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let one = land(&repo, &ada, "one", &[("open/a", "1\n")]).await;
+    let empty = commit(
+        &repo,
+        &[one],
+        "https://id.test ada",
+        "empty",
+        BTreeMap::new(),
+    )
+    .await;
+    let bea = reader(&harness, &ada, "bea", &["open"]).await;
+
+    for (source_control, caller) in [
+        (harness.source_control(), &bea),
+        (deciding(&harness, &[]), &ada),
+    ] {
+        let told = source_control.changeset(caller, repo.id, empty).await;
+        assert_eq!(told.unwrap().about.unwrap().message, "empty");
+        let all = source_control
+            .changesets(caller, repo.id, Some(empty), &Prefix::whole(), 10)
+            .await
+            .unwrap();
+        assert_eq!(messages(&all.changesets), ["empty", "one"]);
+        let under = source_control
+            .changesets(caller, repo.id, Some(empty), &prefix("open"), 10)
+            .await
+            .unwrap();
+        assert_eq!(messages(&under.changesets), ["one"]);
+    }
 }
 
 /// A folder entry last changed further back than the walk reads has no last change, and a

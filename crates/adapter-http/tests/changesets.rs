@@ -124,6 +124,22 @@ async fn lists_changesets_newest_first_a_page_at_a_time() {
             .await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{limit}");
     }
+    let nothing = app::domain::store::address::Address::of(b"nothing");
+    let foreign = api
+        .get(
+            &format!("/v1/orgs/acme/repos/app/changesets?cursor={nothing}"),
+            &ada,
+        )
+        .await;
+    assert_eq!(foreign.status, StatusCode::BAD_REQUEST);
+    assert_eq!(foreign.content_type, PROBLEM);
+    let unknown_at = api
+        .get(
+            &format!("/v1/orgs/acme/repos/app/changesets?at={nothing}"),
+            &ada,
+        )
+        .await;
+    assert_eq!(unknown_at.status, StatusCode::NOT_FOUND);
     // The control: the largest page is taken.
     let largest = api
         .get("/v1/orgs/acme/repos/app/changesets?limit=100", &ada)

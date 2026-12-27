@@ -87,8 +87,28 @@ async fn binary_large_and_mode_changes_are_marked_and_not_counted() {
 }
 
 #[tokio::test]
-async fn a_difference_of_too_many_files_answers_only_their_counts() {
-    changesets::a_difference_of_too_many_files_answers_only_their_counts::<Harness>().await;
+async fn a_difference_of_too_many_files_reads_no_content() {
+    changesets::a_difference_of_too_many_files_reads_no_content::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_difference_counts_only_the_files_the_caller_may_read() {
+    changesets::a_difference_counts_only_the_files_the_caller_may_read::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_difference_of_too_many_bytes_answers_only_its_counts() {
+    changesets::a_difference_of_too_many_bytes_answers_only_its_counts::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_folder_with_nothing_readable_under_it_is_not_shown() {
+    changesets::a_folder_with_nothing_readable_under_it_is_not_shown::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_changeset_that_changes_nothing_is_told_to_a_reader() {
+    changesets::a_changeset_that_changes_nothing_is_told_to_a_reader::<Harness>().await;
 }
 
 #[tokio::test]
@@ -352,11 +372,10 @@ impl AuthorisationDecision for Counted<dyn AuthorisationDecision> {
     }
 }
 
-/// The calls a folder at the root, the folder `docs` and a page of history each make in a
-/// repository holding `bulk` files under `bulk/` beside `README`, `docs/a` and `docs/b`, after
-/// three further landings, as its owner asks for them.
+/// A repository holding `bulk` files under `bulk/` beside `README`, `docs/a` and `docs/b`, after
+/// three further landings, and its owner.
 #[cfg(test)]
-async fn calls_with(bulk: usize) -> [usize; 4] {
+async fn filled(bulk: usize) -> (Harness, Caller, RepositoryId) {
     let harness = Harness::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
@@ -391,7 +410,16 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
         repo.stage(&ada, &draft, &[(path, message)]).await;
         repo.land(&ada, &draft, message).await.unwrap();
     }
+    let id = repo.id;
+    (harness, ada, id)
+}
 
+/// The calls a folder at the root, the folder `docs` and a page of history each make in a
+/// repository holding `bulk` files under `bulk/` beside `README`, `docs/a` and `docs/b`, after
+/// three further landings, as its owner asks for them.
+#[cfg(test)]
+async fn calls_with(bulk: usize) -> [usize; 4] {
+    let (harness, ada, repo) = filled(bulk).await;
     let calls = Arc::new(Calls::default());
     let assembly = harness.assembly();
     let log: Arc<dyn ChangesetLog> = assembly.log;
@@ -423,12 +451,17 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
         },
         assembly.max_upload_size,
     );
-    let main = repo.main().await.unwrap();
+    let main = harness
+        .log()
+        .read_ref(repo, Ref::Main)
+        .await
+        .unwrap()
+        .unwrap();
     let one_folder = harness
         .source_control()
         .folder(
             &ada,
-            repo.id,
+            repo,
             main,
             &Prefix::from("bulk/7".parse::<Path>().unwrap()),
         )
@@ -436,7 +469,7 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
         .unwrap();
     assert_eq!(one_folder.len(), (0..bulk).filter(|n| n % 100 == 7).count());
     let root = counted
-        .folder(&ada, repo.id, main, &Prefix::whole())
+        .folder(&ada, repo, main, &Prefix::whole())
         .await
         .unwrap();
     assert_eq!(root.len(), 3);
@@ -444,7 +477,7 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
     let docs = counted
         .folder(
             &ada,
-            repo.id,
+            repo,
             main,
             &Prefix::from("docs".parse::<Path>().unwrap()),
         )
@@ -453,7 +486,7 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
     assert_eq!(docs.len(), 2);
     let docs = calls.taken();
     let page = counted
-        .changesets(&ada, repo.id, None, &Prefix::whole(), 2)
+        .changesets(&ada, repo, None, &Prefix::whole(), 2)
         .await
         .unwrap();
     assert_eq!(page.changesets.len(), 2);
@@ -461,7 +494,7 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
     let filtered = counted
         .changesets(
             &ada,
-            repo.id,
+            repo,
             None,
             &Prefix::from("docs".parse::<Path>().unwrap()),
             2,
@@ -481,6 +514,171 @@ async fn a_folder_and_a_page_of_history_ask_no_more_as_the_repository_grows() {
     assert_eq!(small, large, "{small:?} against {large:?}");
     // The control: each read asks the ports at all, so the counts measure them.
     assert!(small.iter().all(|calls| *calls > 0), "{small:?}");
+}
+
+/// What one read asked the authorisation decision about paths: how many paths in all, and the most
+/// in one question.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Asked {
+    paths: usize,
+    most: usize,
+}
+
+/// A decision point that records what it is asked about paths, never allows a repository's whole
+/// contents, denies the paths under `bulk/` where `refuse_bulk`, and otherwise answers as `inner`
+/// does.
+#[cfg(test)]
+struct Recording {
+    inner: Arc<dyn AuthorisationDecision>,
+    refuse_bulk: bool,
+    asked: std::sync::Mutex<Asked>,
+}
+
+#[cfg(test)]
+impl Recording {
+    fn taken(&self) -> Asked {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+
+    fn refuses(&self, resource: &Resource) -> bool {
+        match resource {
+            Resource::Contents { .. } => true,
+            Resource::Path { path, .. } => {
+                self.refuse_bulk && path.to_string().starts_with("bulk/")
+            }
+            _ => false,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for Recording {
+    async fn decide(
+        &self,
+        subject: &Caller,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        if self.refuses(resource) {
+            return Ok(Decision::Deny);
+        }
+        self.inner.decide(subject, action, resource).await
+    }
+
+    async fn decide_all(
+        &self,
+        subject: &Caller,
+        action: Action,
+        resources: &[Resource],
+    ) -> Result<Vec<Decision>, AuthorisationError> {
+        let paths = resources
+            .iter()
+            .filter(|resource| matches!(resource, Resource::Path { .. }))
+            .count();
+        {
+            let mut asked = self.asked.lock().unwrap();
+            asked.paths += paths;
+            asked.most = asked.most.max(paths);
+        }
+        let allowed = self.inner.decide_all(subject, action, resources).await?;
+        Ok(resources
+            .iter()
+            .zip(allowed)
+            .map(|(resource, decision)| {
+                if self.refuses(resource) {
+                    Decision::Deny
+                } else {
+                    decision
+                }
+            })
+            .collect())
+    }
+}
+
+/// What the root folder, the folder `docs` and a page of history each ask about paths of a reader
+/// whom a decision point answers path by path, in a repository holding `bulk` files under `bulk/`
+/// beside `README`, `docs/a` and `docs/b`; and the names the root folder shows.
+#[cfg(test)]
+async fn asked_with(bulk: usize, refuse_bulk: bool) -> ([Asked; 3], Vec<String>) {
+    let (harness, ada, repo) = filled(bulk).await;
+    let assembly = harness.assembly();
+    let recording = Arc::new(Recording {
+        inner: assembly.authorisation,
+        refuse_bulk,
+        asked: std::sync::Mutex::default(),
+    });
+    let source_control = SourceControlService::new(
+        SourceControlAdapters {
+            objects: assembly.objects,
+            incoming: assembly.incoming,
+            holds: assembly.holds,
+            log: assembly.log,
+            derived: assembly.derived,
+            drafts: assembly.drafts,
+            cache_refs: assembly.cache_refs,
+            queue: assembly.queue,
+            releases: assembly.releases,
+            directory: assembly.directory,
+            authorisation: recording.clone(),
+            definitions: assembly.definitions,
+        },
+        assembly.max_upload_size,
+    );
+    let main = harness
+        .log()
+        .read_ref(repo, Ref::Main)
+        .await
+        .unwrap()
+        .unwrap();
+    let root = source_control
+        .folder(&ada, repo, main, &Prefix::whole())
+        .await
+        .unwrap();
+    let names = root
+        .iter()
+        .map(|entry| String::from_utf8_lossy(entry.name.as_bytes()).into_owned())
+        .collect();
+    let root = recording.taken();
+    let docs = Prefix::from("docs".parse::<Path>().unwrap());
+    let entries = source_control
+        .folder(&ada, repo, main, &docs)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    let docs = recording.taken();
+    source_control
+        .changesets(&ada, repo, None, &Prefix::whole(), 2)
+        .await
+        .unwrap();
+    ([root, docs, recording.taken()], names)
+}
+
+/// A reader answered path by path is asked about no more paths for a folder in a repository of
+/// 100,000 files than in one of ten, and a page of history puts at most 100 to a question.
+#[tokio::test]
+async fn a_reader_answered_path_by_path_is_asked_no_more_as_the_repository_grows() {
+    let (small, names) = asked_with(10, false).await;
+    let (large, _) = asked_with(100_000, false).await;
+    assert_eq!(names, ["README", "bulk", "docs"]);
+    let [small_root, small_docs, small_page] = small;
+    let [large_root, large_docs, large_page] = large;
+    assert_eq!(small_root, large_root);
+    assert_eq!(small_docs, large_docs);
+    assert!(large_page.most <= 100, "{large_page:?}");
+    assert!(large_page.paths <= small_page.paths + 100, "{large_page:?}");
+    // The control: each read asks about paths at all.
+    assert!(small.iter().all(|asked| asked.paths > 0), "{small:?}");
+}
+
+/// A folder whose every file is refused is asked about 100 paths to a question.
+#[tokio::test]
+async fn a_refused_folder_is_asked_about_a_hundred_paths_at_a_time() {
+    let ([root, _, page], names) = asked_with(1_000, true).await;
+    assert_eq!(names, ["README", "docs"]);
+    assert!(root.paths > 1_000, "{root:?}");
+    assert!(root.most <= 100, "{root:?}");
+    assert!(page.most <= 100, "{page:?}");
 }
 
 #[tokio::test]

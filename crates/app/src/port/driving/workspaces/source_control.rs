@@ -339,7 +339,7 @@ pub trait SourceControl: Send + Sync {
     ) -> Result<FileBlame, SourceControlError>;
 
     /// The changeset `id`: its parents, and who made it, when and why where the caller may read a
-    /// path it changes against its first parent (ADR 0112).
+    /// path it changes against its first parent (ADR 0112), or where it changes none.
     ///
     /// # Errors
     ///
@@ -354,7 +354,8 @@ pub trait SourceControl: Send + Sync {
     ) -> Result<ChangesetInfo, SourceControlError>;
 
     /// Up to `limit` changesets from `from`, or from `main` where it is `None`, following first
-    /// parents, newest first: those that change a path `under` covers which `caller` may read.
+    /// parents, newest first: those that change a path `under` covers which `caller` may read,
+    /// and, where `under` covers every path, those that change none.
     /// A page ends after [`WALK_LIMIT`](crate::domain::index::browsing::WALK_LIMIT) changesets read, and says where the next starts; it is
     /// empty while `main` is unset.
     ///
@@ -373,7 +374,7 @@ pub trait SourceControl: Send + Sync {
     /// The entries of the folder `folder` in the changeset `id` that `caller` is shown, in name
     /// order, each with the changeset that last changed a path it may read there, looked for
     /// among [`WALK_LIMIT`](crate::domain::index::browsing::WALK_LIMIT) changesets along first parents. A file is shown where the caller may
-    /// read it, a folder where it may read the folder's path or a file under it (ADR 0064). A
+    /// read it, a folder where it may read a file under it (ADR 0064). A
     /// path that names no folder there, or one with nothing shown, has no entries.
     ///
     /// # Errors
@@ -390,9 +391,10 @@ pub trait SourceControl: Send + Sync {
 
     /// The difference of the changeset `id` from `base`, or from its first parent where `base` is
     /// `None`, or from nothing for a first changeset: each file it differs in that `caller` may
-    /// read, or `path` alone where given, with the lines added and removed. Beyond
-    /// [`MAX_DIFF_FILES`] files or [`MAX_DIFF_BYTES`] of difference, and without `path`, each
-    /// file's difference is left out and its counts kept.
+    /// read, or `path` alone where given, with the lines added and removed. Without `path`, beyond
+    /// [`MAX_DIFF_FILES`] such files no content is read, and each file is answered by its path and
+    /// status alone; beyond [`MAX_DIFF_BYTES`] of difference each file's difference is left out
+    /// and its counts kept.
     ///
     /// # Errors
     ///
@@ -1250,9 +1252,11 @@ pub struct FileDiff {
     pub status: ChangeStatus,
     /// How the content differs; `None` where it was left out for the size of the whole.
     pub diff: Option<ContentDiff>,
-    /// The change of file kind, where the path is on both sides and its kind differs.
+    /// The change of file kind, where the path is on both sides and its kind differs; `None` also
+    /// where no content was read, for the number of files.
     pub kind_change: Option<KindChange>,
-    /// The lines added and removed; `None` where a side is not text.
+    /// The lines added and removed; `None` where a side is not text, or where no content was read,
+    /// for the number of files.
     pub lines: Option<LineCounts>,
 }
 

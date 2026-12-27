@@ -4874,7 +4874,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets": {
       "get": {
         "summary": "List changesets newest first along first parents, from `main` or a named changeset, a page at a time.",
-        "description": "Only changesets that change a path the caller may read are listed, and with `path` only those that change that path or one under it; the rest are omitted with nothing to tell they exist. A request reads at most 10,000 changesets along the chain, so a page filtered by `path` may hold fewer than `limit` and still name a `next`.",
+        "description": "Only changesets that change a path the caller may read are listed, and with `path` only those that change that path or one under it; the rest are omitted with nothing to tell they exist. A changeset that changes no path is listed only without `path`. A request reads at most 10,000 changesets along the chain, so a page filtered by `path` may hold fewer than `limit` and still name a `next`.",
         "parameters": [
           {
             "name": "org",
@@ -4916,7 +4916,7 @@
             "name": "cursor",
             "in": "query",
             "required": false,
-            "description": "The `next` of the page before, which this page starts at in place of `at`. Opaque: a client passes it on as given.",
+            "description": "The `next` of the page before, which this page starts at in place of `at`. Opaque: a client passes it on as given. One this repository did not give is a 400.",
             "schema": {
               "type": "string"
             }
@@ -4945,7 +4945,7 @@
             }
           },
           "400": {
-            "description": "A name, path, address or body is malformed.",
+            "description": "A name, path, address or body is malformed, or `cursor` is not one this repository gave.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4995,7 +4995,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}": {
       "get": {
         "summary": "Read a changeset: its parents, who made it, when and why, and where its checks stand.",
-        "description": "Who made it, when and why are `null` where the caller may read none of the paths it changes against its first parent (ADR 0112).",
+        "description": "Who made it, when and why are `null` where the caller may read none of the paths it changes against its first parent (ADR 0112). A changeset that changes no path is told whole to whoever may read the repository.",
         "parameters": [
           {
             "name": "org",
@@ -5087,7 +5087,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/tree": {
       "get": {
         "summary": "List one folder of a changeset, each entry with the changeset that last changed it.",
-        "description": "A file is listed where the caller may read it, and a folder where it may read the folder's path or a file under it; the rest are omitted with nothing to tell they exist. A path that names a file, nothing or nothing the caller is shown is answered with no entries. An entry's `last` is the newest changeset along first parents, among 10,000, that changed a path at or under it which the caller may read.",
+        "description": "A file is listed where the caller may read it, and a folder where it may read a file under it; the rest are omitted with nothing to tell they exist. A path that names a file, nothing or nothing the caller is shown is answered with no entries. An entry's `last` is the newest changeset along first parents, among 10,000, that changed a path at or under it which the caller may read.",
         "parameters": [
           {
             "name": "org",
@@ -5188,7 +5188,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/diff": {
       "get": {
         "summary": "Read what a changeset changed against its first parent, or against a base, with the lines each file adds and removes.",
-        "description": "Only the files the caller may read are answered; the rest are omitted with nothing to tell they exist. A moved file is a deletion and an addition. Beyond 300 files or 1 MiB of difference, and without `path`, each file's difference is `omitted` and its counts kept; asking with `path` answers that file whole.",
+        "description": "Only the files the caller may read are answered; the rest are omitted with nothing to tell they exist. A moved file is a deletion and an addition. Without `path`, beyond 300 such files no content is read: each file is answered by its `path` and `status`, its `diff` `omitted`, `added` and `removed` `null` and no `kind_change`. Beyond 1 MiB of difference, each file's `diff` is `omitted` and its counts kept. Asking with `path` answers that file whole.",
         "parameters": [
           {
             "name": "org",
@@ -11229,7 +11229,7 @@
                 "type": "null"
               }
             ],
-            "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none."
+            "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none. A value to show, not proof of who acted: it can come from the text of an imported commit."
           },
           "timestamp": {
             "type": [
@@ -11248,7 +11248,7 @@
             "$ref": "#/components/schemas/ChangesetChecks"
           }
         },
-        "description": "`author`, `actor`, `timestamp` and `message` are `null` where the caller may read none of the paths the changeset changes."
+        "description": "`author`, `actor`, `timestamp` and `message` are `null` where the caller may read none of the paths the changeset changes, of which there is at least one."
       },
       "ChangesetPage": {
         "type": "object",
@@ -11327,7 +11327,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none."
+                    "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none. A value to show, not proof of who acted: it can come from the text of an imported commit."
                   },
                   "timestamp": {
                     "type": "integer"
@@ -11445,21 +11445,21 @@
                 "$ref": "#/components/schemas/Kind"
               }
             },
-            "description": "Present where the path is on both sides and its file kind differs, whatever the content does."
+            "description": "Present where the path is on both sides and its file kind differs, whatever the content does; absent where no content was read, for the number of files."
           },
           "added": {
             "type": [
               "integer",
               "null"
             ],
-            "description": "The lines added; `null` where a side is not text."
+            "description": "The lines added; `null` where a side is not text, or where no content was read, for the number of files."
           },
           "removed": {
             "type": [
               "integer",
               "null"
             ],
-            "description": "The lines removed; `null` where a side is not text."
+            "description": "The lines removed; `null` where a side is not text, or where no content was read, for the number of files."
           }
         }
       },
