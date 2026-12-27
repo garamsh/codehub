@@ -1708,7 +1708,9 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         // A large file whose SHA-256 nothing kept is read for the digest of the edits before the
         // gate, so that no other landing waits for it.
         let whole = WholeFiles::default();
-        whole.read_ahead(ports, repository, &staged.changes).await?;
+        whole
+            .read_ahead(ports, repository, staged.base, &staged.changes)
+            .await?;
         // The gate covers the attempts at the move alone (ADR 0039). The draft was read before it,
         // so removing the draft after it orders nothing a landing reads.
         let recorded = {

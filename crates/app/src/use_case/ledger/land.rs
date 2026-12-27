@@ -33,7 +33,7 @@ use crate::domain::store::path::Path;
 use crate::domain::store::tree::{DeriveError, Tree, Trees};
 use crate::domain::workspaces::draft::Draft;
 use crate::observability;
-use crate::port::driven::index::derived_data::DerivedData;
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use crate::port::driven::store::commits::{Commits, NewCommit};
 use crate::port::driven::store::content_holds::ContentHolds;
@@ -299,21 +299,28 @@ impl WholeFiles {
         Ok(sha256)
     }
 
-    /// Learns the SHA-256 of each file `changes` writes to `main` and of each it replaces there, so
-    /// that what has to be read for one is read before the landing is let through.
+    /// Learns the SHA-256 of each file `changes` writes and of each it replaces in `base`, the
+    /// draft's, so that what has to be read for one is read before the landing is let through. The
+    /// base is read and not `main`, whose ref would be one more round trip of every landing: what
+    /// `main` changed since at these paths is merged or refused.
     ///
     /// # Errors
     ///
-    /// The failure of the log, of derived data, of the object store or of what is kept.
+    /// The failure of derived data, of the object store or of what is kept.
     pub(crate) async fn read_ahead(
         &self,
         ports: LandingPorts<'_>,
         repository: RepositoryId,
+        base: Option<Address>,
         changes: &BTreeMap<Path, Change>,
     ) -> Result<(), LandError> {
-        let main = ports.log.read_ref(repository, Ref::Main).await?;
-        let root = match main {
-            Some(main) => Some(ports.derived.root(repository, main).await?),
+        let root = match base {
+            Some(base) => match ports.derived.root(repository, base).await {
+                Ok(root) => Some(root),
+                // A base the log lacks is refused by the attempt, as not on `main`.
+                Err(DerivedDataError::NotFound(_)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            },
             None => None,
         };
         for (path, change) in changes {
