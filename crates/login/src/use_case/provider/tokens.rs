@@ -249,8 +249,8 @@ impl Provider {
             .await
             .map_err(TokenError::Store)?;
         if !rotated {
-            // Another request used the token since it was read, which is a reuse too, or the person
-            // was suspended since then, whose grants are revoked already.
+            // Another request used the token since it was read, which is a reuse too, or the grant
+            // was revoked since then or the person suspended, whose grants are revoked already.
             self.store
                 .revoke_grant(&grant.id)
                 .await

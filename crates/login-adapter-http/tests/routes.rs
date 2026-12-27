@@ -50,7 +50,7 @@ async fn discovery_names_the_served_endpoints_under_the_issuer() {
     );
     assert_eq!(
         document["revocation_endpoint"],
-        json!(format!("{ISSUER}/revoke"))
+        json!(format!("{ISSUER}/oauth/revoke"))
     );
     assert_eq!(
         document["introspection_endpoint"],
@@ -217,7 +217,7 @@ async fn a_revoked_refresh_token_is_refused_and_another_clients_is_answered_the_
         ("ch", StatusCode::BAD_REQUEST),
     ] {
         let body = format!("token={token}&token_type_hint=refresh_token&client_id={client_id}");
-        let revoked = send(router, post("/revoke", &body, None)).await;
+        let revoked = send(router, post("/oauth/revoke", &body, None)).await;
         assert_eq!(revoked.status, StatusCode::OK, "{client_id}");
         assert_eq!(revoked.text, "", "{client_id}");
 
@@ -229,7 +229,7 @@ async fn a_revoked_refresh_token_is_refused_and_another_clients_is_answered_the_
         }
     }
 
-    let refused = send(router, post("/revoke", "client_id=ch", None)).await;
+    let refused = send(router, post("/oauth/revoke", "client_id=ch", None)).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert_eq!(refused.json()["error"], json!("invalid_request"));
 }

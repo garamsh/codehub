@@ -58,8 +58,8 @@ pub const TOKEN_PATH: &str = "/oauth/token";
 /// The device authorization endpoint (RFC 8628, section 3.1).
 pub const DEVICE_AUTHORIZATION_PATH: &str = "/oauth/device_authorization";
 
-/// The revocation endpoint (RFC 7009, section 2), where issue #630 puts it.
-pub const REVOCATION_PATH: &str = "/revoke";
+/// The revocation endpoint (RFC 7009, section 2).
+pub const REVOCATION_PATH: &str = "/oauth/revoke";
 
 /// The introspection endpoint (RFC 7662, section 2).
 pub const INTROSPECTION_PATH: &str = "/oauth/introspect";
