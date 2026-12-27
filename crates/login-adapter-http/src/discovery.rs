@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::{
     AUTHORIZATION_PATH, DEVICE_AUTHORIZATION_PATH, INTROSPECTION_PATH, JWKS_PATH, LoginRoutes,
-    TOKEN_PATH,
+    REVOCATION_PATH, TOKEN_PATH,
 };
 
 /// The provider's metadata (OpenID Connect Discovery 1.0, section 3; RFC 8414), or 503 where the
@@ -28,6 +28,7 @@ pub(crate) async fn document(State(routes): State<Arc<LoginRoutes>>) -> Response
         "authorization_endpoint": issuer.url(AUTHORIZATION_PATH),
         "token_endpoint": issuer.url(TOKEN_PATH),
         "device_authorization_endpoint": issuer.url(DEVICE_AUTHORIZATION_PATH),
+        "revocation_endpoint": issuer.url(REVOCATION_PATH),
         "introspection_endpoint": issuer.url(INTROSPECTION_PATH),
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
@@ -44,6 +45,7 @@ pub(crate) async fn document(State(routes): State<Arc<LoginRoutes>>) -> Response
         "scopes_supported": ["openid", "profile", "offline_access"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
+        "revocation_endpoint_auth_methods_supported": ["none"],
         "introspection_endpoint_auth_methods_supported": ["client_secret_basic"],
     });
     (

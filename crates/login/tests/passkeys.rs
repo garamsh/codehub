@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{
-    ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _,
+    ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RSA_PKCS1_SHA256,
+    RsaKeyPair,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -24,7 +26,7 @@ use login::domain::passkey::ceremony::{
 use login::domain::passkey::credential::{
     Credential, CredentialId, InvalidTransports, PasskeyName,
 };
-use login::domain::passkey::public_key::{ALGORITHMS, EDDSA, ES256, PublicKeyError};
+use login::domain::passkey::public_key::{ALGORITHMS, EDDSA, ES256, PublicKeyError, RS256};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::passkey::passkey_store::{Deletion, PasskeyStore, PasskeyStoreError};
@@ -48,6 +50,7 @@ const AT: u8 = 0x40;
 enum Key {
     Es256(EcdsaKeyPair),
     Ed25519(Ed25519KeyPair),
+    Rs256(RsaKeyPair),
 }
 
 struct Authenticator {
@@ -72,6 +75,14 @@ impl Authenticator {
         }
     }
 
+    #[cfg(test)]
+    fn rs256(seed: u8) -> Self {
+        Self {
+            key: Key::Rs256(RsaKeyPair::generate(KeySize::Rsa2048).unwrap()),
+            id: vec![seed; 16],
+        }
+    }
+
     /// The COSE_Key of its public key.
     #[cfg(test)]
     fn cose_key(&self) -> Vec<u8> {
@@ -89,6 +100,19 @@ impl Authenticator {
                 key.extend(pair.public_key().as_ref());
                 key
             }
+            Key::Rs256(pair) => {
+                // {1: 3, 3: -257, -1: n, -2: 65537}.
+                let mut key = vec![
+                    0xa4, 0x01, 0x03, 0x03, 0x39, 0x01, 0x00, 0x20, 0x59, 0x01, 0x00,
+                ];
+                key.extend(
+                    pair.public_key()
+                        .modulus()
+                        .big_endian_without_leading_zero(),
+                );
+                key.extend([0x21, 0x43, 0x01, 0x00, 0x01]);
+                key
+            }
         }
     }
 
@@ -101,6 +125,17 @@ impl Authenticator {
                 .as_ref()
                 .to_vec(),
             Key::Ed25519(pair) => pair.sign(message).as_ref().to_vec(),
+            Key::Rs256(pair) => {
+                let mut signature = vec![0; pair.public_modulus_len()];
+                pair.sign(
+                    &RSA_PKCS1_SHA256,
+                    &SystemRandom::new(),
+                    message,
+                    &mut signature,
+                )
+                .unwrap();
+                signature
+            }
         }
     }
 }
@@ -320,6 +355,7 @@ async fn a_signed_in_person_registers_a_passkey_and_signs_in_with_it() {
     for (authenticator, algorithm) in [
         (Authenticator::es256(1), ES256),
         (Authenticator::ed25519(2), EDDSA),
+        (Authenticator::rs256(3), RS256),
     ] {
         let harness = harness().await;
         let (subject, session) = person(&harness, "Ada").await;

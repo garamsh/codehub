@@ -550,12 +550,18 @@ impl GrantStore for PostgresGrantStore {
         }
         insert_refresh_token(&mut transaction, next).await?;
         insert_access_token(&mut transaction, access).await?;
-        sqlx::query("update login.grants set expires_at = $2 where id = $1::uuid")
-            .bind(grant)
-            .bind(next.expires_at.max(access.expires_at))
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
+        // The update of the token locks no row of the grant, so a revocation may have come since.
+        let extended = sqlx::query(
+            "update login.grants set expires_at = $2 where id = $1::uuid and not revoked",
+        )
+        .bind(grant)
+        .bind(next.expires_at.max(access.expires_at))
+        .execute(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+        if extended.rows_affected() != 1 {
+            return Ok(false);
+        }
         transaction.commit().await.map_err(unavailable)?;
         Ok(true)
     }
