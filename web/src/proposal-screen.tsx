@@ -1,4 +1,4 @@
-import type { Api } from "./api";
+import { type Api, ApiError } from "./api";
 import { ChangeScreen } from "./change-screen";
 import { Conflicts } from "./changes-screen";
 import { about, lastDurations } from "./durations";
@@ -84,6 +84,17 @@ export function ProposalScreen({
 	);
 }
 
+/** What to say where the server makes no plan. */
+export function planProblem(error: unknown): string {
+	if (error instanceof ApiError && error.status === 409) {
+		return "main과 겹쳐 합치면 도는 검사를 알 수 없습니다.";
+	}
+	if (error instanceof ApiError && error.status === 422) {
+		return "검사 설정을 읽지 못했습니다.";
+	}
+	return problemText(error);
+}
+
 /** What the plan says will become of each check. */
 const OUTCOMES = { cached: "이미 통과", unknown: "알 수 없음" };
 
@@ -101,17 +112,21 @@ function Planned({
 	name: string;
 	changeset: string;
 }) {
-	const plan = useLoad(`plan:${org}/${repo}@${changeset}`, () =>
-		proposalPlan(api, org, repo, name),
+	// The web role forwards no path with an encoded `/`, which such a name's route has.
+	const unasked = name.includes("/");
+	const plan = useLoad(`plan:${org}/${repo}@${changeset}`, async () =>
+		unasked ? [] : proposalPlan(api, org, repo, name),
 	);
 	const names =
 		plan.kind === "ready" ? plan.value.map((check) => check.name) : [];
 	const times = useLoad(`times:${org}/${repo}@${names.join()}`, () =>
 		lastDurations(api, org, repo, names),
 	);
+	if (unasked) {
+		return <p className="muted">이 변경의 검사는 아직 볼 수 없습니다.</p>;
+	}
 	if (plan.kind === "failed") {
-		// A conflict is told above the difference; anything else has nothing to show.
-		return <p className="muted">{problemText(plan.error)}</p>;
+		return <p className="muted">{planProblem(plan.error)}</p>;
 	}
 	if (plan.kind !== "ready" || plan.value.length === 0) {
 		return null;

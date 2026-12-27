@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 
+import { ApiError } from "./api";
 import { Conflicts, chosen, when } from "./changes-screen";
+import { planProblem } from "./proposal-screen";
 import type { Proposal } from "./proposals";
 
 const proposal = (
@@ -47,4 +49,11 @@ test("never says that a change can be landed", () => {
 test("words when a change was put forward", () => {
 	expect(when(100, 1300, "올림")).toBe("20분 전에 올림");
 	expect(when(100, 110, "올림")).toBe("방금 올림");
+});
+
+test("says why the server planned no check", () => {
+	const said = (status: number) => planProblem(new ApiError(status, ""));
+	expect(said(409)).toContain("main과 겹쳐");
+	expect(said(422)).toBe("검사 설정을 읽지 못했습니다.");
+	expect(said(403)).toBe("볼 권한이 없습니다.");
 });

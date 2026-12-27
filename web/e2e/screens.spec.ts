@@ -453,7 +453,11 @@ test("lists the open changes, searches them in the address and opens one", async
 	await expect(page).toHaveURL(/\/proposals\/install\/pictures$/);
 	await expect(page).toHaveTitle(
 		"변경 install/pictures · 가람/codehub · codehub",
+	); // No check is asked of a name with a `/`, whose route the web role does not forward.
+	await expect(page.getByRole("complementary")).toContainText(
+		"이 변경의 검사는 아직 볼 수 없습니다.",
 	);
+
 	await page.goBack();
 	await expect(rows).toHaveCount(1);
 	await page.getByRole("link", { name: "합침", exact: true }).press("Enter");
