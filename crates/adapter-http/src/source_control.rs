@@ -301,6 +301,8 @@ pub struct VersionBody {
     chunked: bool,
     content: String,
     previous: Vec<String>,
+    author: String,
+    timestamp: i64,
     message: String,
 }
 
@@ -533,6 +535,8 @@ pub async fn history(
                 chunked: node.file.chunked,
                 content: node.file.content.to_string(),
                 previous: node.previous.iter().map(ToString::to_string).collect(),
+                author: node.author,
+                timestamp: node.timestamp,
                 message: node.message,
             })
             .collect(),

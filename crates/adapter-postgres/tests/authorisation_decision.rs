@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub mod common;
 
-use app::domain::organisation::name::{OrganisationName, RepositoryName};
+use app::domain::organisation::name::{OrganisationName, RepositoryName, TeamName};
 use app::domain::organisation::principal::Caller;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::path::{Path, Prefix};
@@ -257,4 +257,99 @@ async fn deciding_many_paths_reads_the_member_once() {
         .unwrap();
 
     assert_eq!(reads(&mut connection).await - before, one_read);
+}
+
+#[tokio::test]
+async fn deciding_many_repositories_of_two_organisations_answers_each_as_a_single_call_does() {
+    let harness = Harness::new().await;
+    let globex: OrganisationName = "globex".parse().unwrap();
+    for organisation in [acme(), globex.clone()] {
+        harness
+            .directory
+            .create_organisation(&organisation)
+            .await
+            .unwrap();
+    }
+    let mut asked = Vec::new();
+    for (organisation, name) in [
+        (acme(), "own"),
+        (acme(), "team"),
+        (acme(), "public"),
+        (acme(), "unread"),
+        (globex.clone(), "own"),
+        (globex.clone(), "public"),
+        (globex.clone(), "unread"),
+    ] {
+        let name: RepositoryName = name.parse().unwrap();
+        let repository = harness
+            .directory
+            .create_repository(&organisation, &name)
+            .await
+            .unwrap();
+        asked.push((organisation, name, repository));
+    }
+    let bob = principal(&harness, "bob").await;
+    // A member of `acme`, an admin of nothing, and no member of `globex`.
+    harness
+        .membership
+        .grant_role(&acme(), bob.principal().id(), Role::Member)
+        .await
+        .unwrap();
+    let grant = |repository| Grant {
+        repository,
+        prefix: Prefix::whole(),
+        access: Access::Read,
+    };
+    harness
+        .membership
+        .add_grant(&acme(), bob.principal().id(), grant(asked[0].2))
+        .await
+        .unwrap();
+    let team: TeamName = "readers".parse().unwrap();
+    harness
+        .membership
+        .create_team(&acme(), &team)
+        .await
+        .unwrap();
+    harness
+        .membership
+        .add_team_member(&acme(), &team, bob.principal().id())
+        .await
+        .unwrap();
+    harness
+        .membership
+        .add_team_grant(&acme(), &team, grant(asked[1].2))
+        .await
+        .unwrap();
+    for public in [asked[2].2, asked[5].2] {
+        harness.membership.set_public(public, true).await.unwrap();
+    }
+    let resources: Vec<Resource> = asked
+        .into_iter()
+        .map(|(organisation, name, repository)| Resource::Repository {
+            organisation,
+            name,
+            repository,
+        })
+        .collect();
+    let (allow, deny) = (Decision::Allow, Decision::Deny);
+
+    let batch = harness
+        .authorisation
+        .decide_all(&bob, Action::Read, &resources)
+        .await
+        .unwrap();
+
+    let mut singles = Vec::new();
+    for resource in &resources {
+        singles.push(
+            harness
+                .authorisation
+                .decide(&bob, Action::Read, resource)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(batch, singles);
+    assert_eq!(batch, [allow, allow, allow, deny, deny, allow, deny]);
 }

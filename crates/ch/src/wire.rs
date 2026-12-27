@@ -382,6 +382,13 @@ pub struct Version {
     pub content: String,
     /// The changesets this version follows.
     pub previous: Vec<String>,
+    /// Who made the changeset; empty from a server that does not answer it.
+    #[serde(default)]
+    pub author: String,
+    /// When the changeset was made, in seconds since 1970-01-01T00:00:00Z; 0 from a server that
+    /// does not answer it.
+    #[serde(default)]
+    pub timestamp: i64,
     /// Why the changeset landed.
     pub message: String,
 }
