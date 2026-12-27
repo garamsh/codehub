@@ -64,6 +64,8 @@ jobs:
         env:
           TARGETS: lint format web helm-check
         run: &run-targets |
+          # TARGETS is several target names, split on purpose.
+          # shellcheck disable=SC2086
           make $TARGETS
           echo "ran=$TARGETS" >> "$GITHUB_OUTPUT"
 
