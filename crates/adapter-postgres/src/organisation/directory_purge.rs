@@ -36,10 +36,11 @@ const REMOVE_POOL: &str = "with own as ( \
 /// A statement for each table holding a repository's rows, a table before those it refers to.
 /// `draft_changes` goes with its drafts. The directory outbox stays: the deletion it holds may not
 /// have been delivered yet. The history of permissions stays too (ADR 0117).
-const REMOVALS: [&str; 43] = [
+const REMOVALS: [&str; 44] = [
     batch!("upload_grants"),
     batch!("chunked_files"),
     batch!("content_holds"),
+    batch!("store.chunk_list_sha256"),
     batch!("collection_marks"),
     batch!("revert_reservations"),
     batch!("npm_dist_tags"),

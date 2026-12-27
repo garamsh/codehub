@@ -86,6 +86,7 @@ async fn report(
             objects: harness.objects.clone(),
             derived: harness.derived.clone(),
             commits: harness.commits.clone(),
+            holds: harness.holds.clone(),
             landings: losing.clone(),
             log: harness.log.clone(),
             directory: harness.directory.clone(),

@@ -3,7 +3,8 @@ name: release
 # A `vX.Y.Z`, `vX.Y.Z-dev.N` or `vX.Y.Z-rc.N` tag publishes codehub/server, codehub/runner,
 # codehub/ch (holding `ch` and `actions-to-checks`, ADR 0086 and 0104) and the Helm chart
 # codehub/charts/codehub to registry.garam.sh, each tagged with the version without its `v`, and no
-# other tag does. A tag with a suffix makes a pre-release that is not marked latest. The push
+# other tag does. Nothing is published unless ci, images and garam-e2e succeeded on a push of the
+# tagged commit, which runs the whole set. A tag with a suffix makes a pre-release that is not marked latest. The push
 # account is in the secrets OCI_REGISTRY_USERNAME and OCI_REGISTRY_PASSWORD of the environment
 # `releases`, which only `v*` tags may use, so a job on any other trigger receives no credential.
 # The account may read and create under `codehub/` and nothing else: the registry refuses to
@@ -25,7 +26,26 @@ env:
   REGISTRY: registry.garam.sh
 
 jobs:
+  # A commit whose run on main was replaced by a newer one has none, and is not released; the newer
+  # commit is. A pull request's runs are not counted: they are not of the whole set.
+  checked:
+    # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: The whole set passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for workflow in ci images garam-e2e; do
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count)
+            echo "$workflow: $passed successful push runs of $GITHUB_SHA"
+            test "$passed" -gt 0
+          done
+
   images:
+    needs: checked
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: ubuntu-24.04
     environment: releases

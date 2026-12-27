@@ -197,7 +197,7 @@ async fn bind(
         follower: Arc::new(check_follower(
             assembly.post_land_checks_adapters(),
             assembly.marks.clone(),
-            assembly.attempts.clone(),
+            assembly.attempts,
             Arc::new(At(0)),
         )),
         stalled: Arc::new(AtomicBool::new(false)),

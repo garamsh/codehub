@@ -33,6 +33,7 @@ use crate::port::driven::ledger::changeset_log::ChangesetLog;
 use crate::port::driven::ledger::changeset_log::ChangesetLogError;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
 use crate::port::driven::store::commits::Commits;
+use crate::port::driven::store::content_holds::ContentHolds;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driving::checks::jobs::JobsError;
 use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
@@ -230,6 +231,8 @@ impl From<ProgressError> for RevertError {
 pub struct PostLandChecksAdapters {
     /// Stores blobs.
     pub objects: Arc<dyn ObjectStore>,
+    /// Keeps the SHA-256 of the files stored as chunks.
+    pub holds: Arc<dyn ContentHolds>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
     /// Stores each commit with its folders.
@@ -650,6 +653,7 @@ impl PostLandChecks {
         };
         let ports = LandingPorts {
             objects: &*adapters.objects,
+            holds: &*adapters.holds,
             log: &*adapters.log,
             derived: &*adapters.derived,
             commits: &*adapters.commits,

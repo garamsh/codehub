@@ -623,6 +623,44 @@ impl ContentHolds for PostgresContentHolds {
             == 1)
     }
 
+    async fn keep_file_sha256(
+        &self,
+        repository_id: RepositoryId,
+        list: Address,
+        sha256: [u8; 32],
+    ) -> Result<(), ContentHoldsError> {
+        self.statements
+            .query(
+                "insert into store.chunk_list_sha256 (repository, list, sha256) \
+                 values ($1, $2, $3) on conflict do nothing",
+            )
+            .bind(repository(repository_id)?)
+            .bind(list.digest().to_vec())
+            .bind(sha256.to_vec())
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn file_sha256(
+        &self,
+        repository_id: RepositoryId,
+        list: Address,
+    ) -> Result<Option<[u8; 32]>, ContentHoldsError> {
+        self.statements
+            .query_as::<(Vec<u8>,)>(
+                "select sha256 from store.chunk_list_sha256 where repository = $1 and list = $2",
+            )
+            .bind(repository(repository_id)?)
+            .bind(list.digest().to_vec())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+            .map(|(sha256,)| <[u8; 32]>::try_from(sha256.as_slice()).map_err(backend))
+            .transpose()
+    }
+
     async fn finish_registration(
         &self,
         claimed: &ClaimedRegistration,

@@ -237,6 +237,16 @@ impl Deployment for Harness {
         &self.holds
     }
 
+    async fn forget_file_sha256(&self, repository: RepositoryId) {
+        let pool = sqlx::PgPool::connect(&self.url()).await.unwrap();
+        sqlx::query("delete from store.chunk_list_sha256 where repository = $1")
+            .bind(i64::try_from(repository.value()).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
     fn job_secrets(&self) -> &Arc<PostgresJobSecrets> {
         &self.job_secrets
     }

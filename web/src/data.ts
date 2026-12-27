@@ -372,7 +372,8 @@ function flag(value: unknown): boolean | null {
 	return typeof value === "boolean" ? value : null;
 }
 
-function parseBy(value: Record<string, unknown>): By {
+/** Who `value` says made a change. */
+export function parseBy(value: Record<string, unknown>): By {
 	const actor = value.actor;
 	return {
 		author: optionalText(value.author, "author"),

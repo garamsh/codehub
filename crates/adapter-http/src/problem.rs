@@ -650,7 +650,8 @@ impl From<LandError> for Problem {
             | LandError::Encode(_)
             | LandError::Ledger(_)
             | LandError::Entropy
-            | LandError::CacheRefs(_) => Self::failed(&error),
+            | LandError::CacheRefs(_)
+            | LandError::Holds(_) => Self::failed(&error),
         }
     }
 }

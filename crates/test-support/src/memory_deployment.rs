@@ -279,6 +279,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
         &self.holds
     }
 
+    async fn forget_file_sha256(&self, repository: RepositoryId) {
+        self.holds.forget_file_sha256(repository);
+    }
+
     fn job_secrets(&self) -> &Arc<MemoryJobSecrets> {
         &self.job_secrets
     }

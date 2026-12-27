@@ -166,6 +166,7 @@ fn jobs_over(harness: &Harness, objects: Arc<CountingObjects>) -> JobsService {
             objects: objects.clone(),
             derived: harness.derived.clone(),
             commits: harness.commits.clone(),
+            holds: harness.holds.clone(),
             landings: harness.landings(),
             log: harness.log.clone(),
             directory: harness.directory.clone(),

@@ -1144,6 +1144,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     let checks_follower = check_follower(
         PostLandChecksAdapters {
             objects: objects.clone(),
+            holds: Arc::new(PostgresContentHolds::new(&database)),
             derived: Arc::new(PostgresDerivedData::new(&database)),
             commits: Arc::new(PostgresCommits::new(&database)),
             landings: Arc::new(PostgresLedger::new(&database)),

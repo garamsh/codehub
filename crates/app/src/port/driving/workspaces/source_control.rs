@@ -32,6 +32,7 @@ use crate::port::driven::checks::job_queue::JobQueueError;
 use crate::port::driven::index::derived_data::DerivedDataError;
 use crate::port::driven::ledger::changeset_log::ChangesetLogError;
 use crate::port::driven::ledger::release_refs::ReleaseRefsError;
+use crate::port::driven::store::content_holds::ContentHoldsError;
 use crate::port::driven::store::content_holds::Registered;
 use crate::port::driven::store::object_store::{Grant, ObjectStoreError};
 use crate::port::driven::workspaces::draft_store::DraftStoreError;
@@ -1090,6 +1091,8 @@ pub enum LandError {
     Tree(DerivationError<DeriveError>),
     /// The object store failed.
     Objects(ObjectStoreError),
+    /// What the store keeps of a repository's content could not be read or written.
+    Holds(ContentHoldsError),
     /// The changeset log failed.
     Log(ChangesetLogError),
     /// Derived data failed.
@@ -1134,6 +1137,7 @@ impl fmt::Display for LandError {
             Self::BaseNotOnMain => write!(f, "the draft's base is not on main"),
             Self::Tree(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
+            Self::Holds(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),
             Self::Drafts(error) => write!(f, "{error}"),
@@ -1151,6 +1155,12 @@ impl std::error::Error for LandError {}
 impl From<ObjectStoreError> for LandError {
     fn from(error: ObjectStoreError) -> Self {
         Self::Objects(error)
+    }
+}
+
+impl From<ContentHoldsError> for LandError {
+    fn from(error: ContentHoldsError) -> Self {
+        Self::Holds(error)
     }
 }
 

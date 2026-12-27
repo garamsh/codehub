@@ -15,10 +15,10 @@ use app::port::driving::checks::{ChangesetChecks, Plan, PlanOutcome, RunReason};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ApiState;
-use crate::extract::{Authenticated, Params, find, parse};
+use crate::extract::{Authenticated, Params, Queried, find, parse};
 use crate::problem::Problem;
 use crate::source_control::now;
 
@@ -274,15 +274,21 @@ pub async fn plan(
     Ok(Json(plan.into()))
 }
 
-/// `GET /v1/orgs/{org}/repos/{repo}/proposals/{name}/checks/plan`, a `/` of the name sent as
-/// `%2F`.
+/// The proposal to plan, after `proposal/`. In the query, where the web role forwards a `/`.
+#[derive(Deserialize)]
+pub struct ProposalPlanQuery {
+    name: String,
+}
+
+/// `GET /v1/orgs/{org}/repos/{repo}/proposals/plan?name=<name>`.
 pub async fn proposal_plan(
     State(ports): State<Arc<ApiState>>,
     Authenticated(caller): Authenticated,
-    Params((organisation, repository, name)): Params<(String, String, String)>,
+    Params((organisation, repository)): Params<(String, String)>,
+    Queried(query): Queried<ProposalPlanQuery>,
 ) -> Result<Json<PlanBody>, Problem> {
     let repository = find(&ports, &caller, &organisation, &repository).await?;
-    let name: ProposalName = parse("proposal name", &name)?;
+    let name: ProposalName = parse("proposal name", &query.name)?;
     let plan = ports
         .checks
         .proposal_plan(&caller, repository, &name)

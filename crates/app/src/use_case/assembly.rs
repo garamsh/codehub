@@ -255,6 +255,7 @@ impl Assembly {
     pub fn post_land_checks_adapters(&self) -> PostLandChecksAdapters {
         PostLandChecksAdapters {
             objects: self.kept_objects(),
+            holds: Arc::clone(&self.holds),
             derived: Arc::clone(&self.derived),
             commits: Arc::clone(&self.commits),
             landings: Arc::clone(&self.landings),
