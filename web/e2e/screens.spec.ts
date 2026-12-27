@@ -188,7 +188,11 @@ test("moves between screens by their addresses, back and by reload", async ({
 test("goes to sign in once the session is gone", async ({ page, context }) => {
 	await answerApi(page);
 	await open(page, `/${ORG}`);
-	await expect(page.getByRole("heading", { name: "저장소" })).toBeVisible();
+	// Each row asks for its newest change after the list shows. A request the screen sends
+	// once the answers are 401 signs it out before the click below.
+	await expect(
+		page.getByRole("main").locator(".repo-row .message"),
+	).toHaveCount(6);
 	await context.clearCookies();
 	await page.route("**/web/api/**", (route) =>
 		route.fulfill({ status: 401, json: { detail: "signed out" } }),
