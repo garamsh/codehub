@@ -98,6 +98,7 @@ pub(crate) fn router(web: Arc<Web>) -> Router {
         .route("/auth/refresh", post(refresh))
         .route("/auth/logout", post(logout))
         .route("/auth/session", get(session))
+        .route("/auth/jwks.json", get(client_keys))
         .route(
             "/web/api/{*path}",
             any(forward).layer(DefaultBodyLimit::max(DEFAULT_BODY_SIZE.get())),
@@ -107,6 +108,15 @@ pub(crate) fn router(web: Arc<Web>) -> Router {
         .fallback(page)
         .layer(middleware::map_response(protected))
         .with_state(web)
+}
+
+/// The public keys of the client the role is at the issuer, for an issuer that reads them by
+/// `jwks_uri`; 404 for a public client, which has none.
+async fn client_keys(State(web): State<Arc<Web>>) -> Response {
+    match web.issuer.signer() {
+        Some(signer) => adapter_http::published_keys(signer).await,
+        None => text(StatusCode::NOT_FOUND, "the client has no keys"),
+    }
 }
 
 /// `response` with the headers every answer carries.

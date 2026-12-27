@@ -21,6 +21,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - The job agent
 - What the server needs
 - Identity provider and decision point
+  - The web role's client key
 - PostgreSQL
 - Health
 - Telemetry
@@ -512,6 +513,19 @@ These are tested or reference implementations, not requirements; any service mee
 | Keycloak | identity provider, introspection and token exchange | `compose.yaml`, `dev/keycloak/codehub-realm.json` |
 | Cerbos | reference decision point of the `plain` profile; leave `CODEHUB_AUTHZEN_EVALUATIONS` off, since 0.57.0 answers evaluations sharing a resource id with the first one's decision (ADR 0041) | `compose.yaml`, `dev/cerbos/policies/` |
 | garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.garam.yaml`, `e2e/tests/garam.rs` |
+
+### The web role's client key
+
+With `--web-client-auth private-key-jwt` the `web` role serves the public keys of its assertions at `GET /auth/jwks.json`, with the cache header of `/.well-known/jwks.json`, `Cache-Control: public, max-age=300`; a public client answers 404. The set is the role's alone: the AuthZEN client's keys stay at `/.well-known/jwks.json`. Each key's `kid` is its RFC 7638 thumbprint, or `CODEHUB_WEB_CLIENT_KEY_ID` where given.
+
+- **An issuer that reads keys by URL:** register `<CODEHUB_WEB_PUBLIC_URL>/auth/jwks.json` as the client's `jwks_uri`, with the client authentication method `private_key_jwt`.
+- **An issuer that does not:** register the public key itself, taken from that document or, for a key file, from `openssl pkey -in <key file> -pubout`, under the `kid` the document names.
+
+Rotating the key:
+
+- **`transit`:** rotate the Transit key. The new version is in the document within 5 minutes and signs 10 minutes after it was made, so an issuer reading `jwks_uri` needs nothing done. A key registered by hand is added at the issuer, beside the old one, within those 10 minutes; remove the old one once the new one signs.
+- **`file`, registered by hand:** add the new public key at the issuer beside the old one, replace the Secret, restart the role, then remove the old one.
+- **`file`, by `jwks_uri`:** the role publishes only the key it signs with, so the new key is published no earlier than it signs, and pods of both keys serve the URL during a rollout. Sign-in and refresh are refused while the issuer holds only the other key, sessions kept. To rotate without that, use `transit`.
 
 ## PostgreSQL
 

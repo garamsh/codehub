@@ -51,7 +51,7 @@ use jwt_signer::Signer;
 use crate::problem::Problem;
 
 pub use crate::extract::Workload;
-pub use crate::jwks::JobKeys;
+pub use crate::jwks::{JobKeys, published_keys};
 pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{AcceptRate, Admission, InFlight, Limits, registration_body_bytes};
 
