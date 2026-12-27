@@ -154,7 +154,7 @@ impl fmt::Debug for LoginOptions {
             login_trusted_proxies,
             login_web_redirect_uris,
         } = self;
-        let redacted = |value: &Option<String>| value.as_ref().map(|_| crate::settings::REDACTED);
+        let redacted = |value: &Option<String>| value.as_ref().map(|_| crate::redact::REDACTED);
         f.debug_struct("LoginOptions")
             .field("login_listen", login_listen)
             .field("login_issuer", login_issuer)
@@ -232,9 +232,7 @@ impl fmt::Debug for LoginInviteAdminOptions {
             .field("login_issuer", login_issuer)
             .field(
                 "login_postgres_url",
-                &login_postgres_url
-                    .as_ref()
-                    .map(|_| crate::settings::REDACTED),
+                &login_postgres_url.as_ref().map(|_| crate::redact::REDACTED),
             )
             .finish()
     }

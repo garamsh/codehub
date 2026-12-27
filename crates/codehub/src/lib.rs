@@ -78,45 +78,70 @@ use oauth_client::{Authentication, InvalidClient, PinnedCa, TokenClient};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+mod access;
 mod bundle;
+mod checks;
 mod database_timing;
+mod ledger;
+mod listen;
 mod login_role;
 mod mtls;
 mod npm;
+mod organisation;
 mod overload;
 mod postgres;
 mod readiness;
+mod redact;
 mod registry;
 mod settings;
+mod signing;
+mod store;
 mod telemetry;
+#[cfg(test)]
+mod test_settings;
 mod web;
+mod workspaces;
 
+pub use access::{
+    Authorisation, AuthorisationOptions, AuthzenClientAuthentication, AuthzenClientOptions,
+    AuthzenProfile, Identity, IdentityOptions,
+};
+use access::{AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode};
+pub use bundle::{
+    BackupOptions, BundleBackupOptions, BundleCommand, BundleDeploymentOptions, BundleDestination,
+    BundleDestinationOptions, BundleExportOptions, BundleImportOptions, BundleOptions,
+};
+pub use checks::{OwedChecksOptions, RunnerOptions, SealerKind, SecretsOptions};
+use checks::{SealerMode, UNUSED_RUNNER};
+pub use ledger::LandingOptions;
+pub use listen::ListenOptions;
 pub use login_role::{
     LoginInviteAdminOptions, LoginMigrationOptions, LoginOptions, LoginRoleOptions,
 };
+use mtls::SpiffeOptions;
 pub use npm::{NpmError, NpmOptions};
+pub use organisation::{DeliveryOptions, DirectoryChangesMode, DirectoryOptions, PurgeOptions};
+use organisation::{UNUSED_DELIVERY_WAIT, select_delivery};
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
+pub use postgres::DatabaseOptions;
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use readiness::Probe;
 use registry::Signing;
 pub use registry::{ImageRemovalOptions, RegistryError, RegistryOptions};
+use settings::Serving;
 pub use settings::{
-    AllOptions, ApiOptions, Authorisation, AuthorisationOptions, AuthzenClientAuthentication,
-    AuthzenClientOptions, AuthzenProfile, BackupOptions, BucketClaimOptions, BucketCommand,
-    BucketOptions, BundleBackupOptions, BundleCommand, BundleDeploymentOptions, BundleDestination,
-    BundleDestinationOptions, BundleExportOptions, BundleImportOptions, BundleOptions, Cli,
-    CollectionOptions, DatabaseOptions, DeliveryOptions, DirectoryChangesMode, DirectoryOptions,
-    ExpiryOptions, Identity, IdentityOptions, LandingOptions, ListenOptions, MigrateOptions,
-    ObjectOptions, OwedChecksOptions, PurgeOptions, Role, RunnerApiOptions, RunnerOptions,
-    SealerKind, SecretsOptions, SignerKind, TransitOptions, WorkerOptions,
+    AllOptions, ApiOptions, Cli, MigrateOptions, Role, RunnerApiOptions, WorkerOptions,
 };
-use settings::{
-    AuthorisationMode, AuthzenMode, ClientAuthentication, IdentityMode, PublicObjects, SealerMode,
-    Serving, SignerMode, SpiffeOptions, UNUSED_DELIVERY_WAIT, UNUSED_RUNNER, select_delivery,
+use signing::SignerMode;
+pub use signing::{SignerKind, TransitOptions};
+use store::PublicObjects;
+pub use store::{
+    BucketClaimOptions, BucketCommand, BucketOptions, CollectionOptions, ObjectOptions,
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
 pub use web::{WebOptions, WebRoleOptions, WebSealerKind};
+pub use workspaces::ExpiryOptions;
 
 /// Why the server did not start or stopped serving.
 #[derive(Debug)]
@@ -624,7 +649,7 @@ struct Http<'a> {
     login: Option<&'a LoginOptions>,
     /// The web role's settings with the Transit session it may seal under, for `all`, which runs
     /// it where its public origin is given (ADR 0127).
-    web: Option<(&'a WebOptions, &'a settings::TransitOptions)>,
+    web: Option<(&'a WebOptions, &'a signing::TransitOptions)>,
     /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
     /// no user API.
     spiffe: SpiffeGrants,

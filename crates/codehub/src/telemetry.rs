@@ -24,7 +24,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
-use crate::settings::{BucketCommand, Role};
+use crate::settings::Role;
+use crate::store::BucketCommand;
 use crate::{Error, database_timing};
 
 /// How often the database pool is sampled.
