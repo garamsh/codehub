@@ -5,6 +5,7 @@
 
 mod cpu;
 mod host;
+mod logs;
 mod proxy;
 mod remote;
 mod scenario;
@@ -22,7 +23,7 @@ use loadtest::api;
 use serde::Serialize;
 
 use crate::host::Host;
-use crate::scenario::{Limit, Pace, Plan, Scenario};
+use crate::scenario::{Limit, Pace, Plan, Scenario, Server};
 use crate::stats::Report;
 
 /// Why the harness could not finish.
@@ -38,7 +39,7 @@ impl Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&logs::redact(&self.0))
     }
 }
 
@@ -118,6 +119,11 @@ struct Cli {
     /// writes a file for each rate and delay, `-<rate>-<delay>` added to this name.
     #[arg(long)]
     json: Option<PathBuf>,
+    /// Write each replica's log to a file in this folder, with tokens and signed URLs cut out,
+    /// and its metrics after each measurement; the statuses and server errors it logged are
+    /// reported with the figures.
+    #[arg(long)]
+    logs: Option<PathBuf>,
     #[command(flatten)]
     remote: remote::Options,
 }
@@ -243,9 +249,16 @@ async fn run(cli: &Cli) -> Result<bool, Failure> {
     };
     let host = Host::read();
     println!("{}", host.line());
+    if let Some(folder) = &cli.logs {
+        std::fs::create_dir_all(folder)?;
+    }
+    let server = Server {
+        binary: &binary,
+        logs: cli.logs.as_deref(),
+    };
     let mut reports = Vec::new();
     for scenario in cli.scenario.scenarios() {
-        scenario::run(scenario, plan, &paces, &binary, |report| {
+        scenario::run(scenario, plan, &paces, server, |report| {
             println!("{}", report.table());
             if let (Some(path), Some(rate)) = (&cli.json, &report.rate) {
                 let (rate, delay_ms) = (rate.landings_per_second, rate.database_delay_ms);
