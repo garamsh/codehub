@@ -90,6 +90,23 @@ pub trait Members: Send + Sync {
         page: PageRequest<TeamName>,
     ) -> Result<Page<ListedTeam, TeamName>, MembersError>;
 
+    /// The members in the team `team` of `organisation` as [`Members::members`] lists them,
+    /// with their roles in the organisation.
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`,
+    /// [`MembersError::Directory`] with [`DirectoryError::OrganisationNotFound`] where it is
+    /// deleted, and [`MembersError::Membership`] with [`MembershipError::NoSuchTeam`] where it
+    /// has no team `team`.
+    async fn team_members(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        page: PageRequest<PrincipalId>,
+    ) -> Result<Page<ListedMember, PrincipalId>, MembersError>;
+
     /// Who holds a grant in `repository`, each with all its grants there, a page at a time:
     /// members by their ids, then teams by name. An admin holds every action by its role and is
     /// listed only for grants it also holds.

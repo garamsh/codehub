@@ -244,8 +244,7 @@ async fn plans_a_proposal_and_answers_a_null_outcome_for_a_check_read_in_part() 
         .await;
     assert_eq!(granted.status, StatusCode::NO_CONTENT, "{}", granted.body);
 
-    // A `/` in a proposal's name is one segment of this route.
-    let uri = "/v1/orgs/acme/repos/app/proposals/fix%2Fone/checks/plan";
+    let uri = "/v1/orgs/acme/repos/app/proposals/plan?name=fix%2Fone";
     let whole = api.get(uri, &ada).await;
     assert_eq!(whole.status, StatusCode::OK, "{}", whole.body);
     assert_eq!(
@@ -266,10 +265,24 @@ async fn plans_a_proposal_and_answers_a_null_outcome_for_a_check_read_in_part() 
             "reasons": [],
         }]})
     );
-    let missing = api
-        .get("/v1/orgs/acme/repos/app/proposals/none/checks/plan", &ada)
-        .await;
+    let route = "/v1/orgs/acme/repos/app/proposals/plan";
+    let missing = api.get(&format!("{route}?name=none"), &ada).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+    // A principal that may not read the repository is told nothing of which proposals there are.
+    let eve = api.token("eve");
+    for name in ["fix%2Fone", "none"] {
+        let hidden = api.get(&format!("{route}?name={name}"), &eve).await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+    }
+    for query in ["", "?name="] {
+        let refused = api.get(&format!("{route}{query}"), &ada).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{query} {}",
+            refused.body
+        );
+    }
 }
 
 #[tokio::test]
@@ -325,6 +338,12 @@ async fn lists_members_teams_and_grants_to_an_admin() {
         json!({"teams": [{"name": "web", "members": 1}], "next": null})
     );
 
+    let of_team = api.get("/v1/orgs/acme/teams/web/members", &ada).await;
+    assert_eq!(of_team.status, StatusCode::OK, "{}", of_team.body);
+    assert_eq!(of_team.body, json!({"members": [bob_listed], "next": null}));
+    let unknown = api.get("/v1/orgs/acme/teams/ops/members", &ada).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
+
     let grants = "/v1/orgs/acme/repos/app/grants";
     let first = api.get(&format!("{grants}?limit=1"), &ada).await;
     assert_eq!(
@@ -353,7 +372,12 @@ async fn lists_members_teams_and_grants_to_an_admin() {
     let garbled = api.get(&format!("{grants}?cursor=%21"), &ada).await;
     assert_eq!(garbled.status, StatusCode::BAD_REQUEST, "{}", garbled.body);
 
-    for uri in ["/v1/orgs/acme/members", "/v1/orgs/acme/teams", grants] {
+    for uri in [
+        "/v1/orgs/acme/members",
+        "/v1/orgs/acme/teams",
+        "/v1/orgs/acme/teams/web/members",
+        grants,
+    ] {
         let refused = api.get(uri, &bob).await;
         assert_eq!(
             refused.status,

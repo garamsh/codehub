@@ -856,6 +856,11 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
         (Method::GET, "/v1/orgs/acme/teams".to_owned(), None),
         (
             Method::GET,
+            "/v1/orgs/acme/teams/web/members".to_owned(),
+            None,
+        ),
+        (
+            Method::GET,
             "/v1/orgs/acme/repos/app/grants".to_owned(),
             None,
         ),
