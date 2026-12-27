@@ -48,6 +48,17 @@ export type Route =
 			name: string;
 			file: string | null;
 	  }
+	| {
+			kind: "checks";
+			org: string;
+			repo: string;
+			/** The changeset whose checks are shown, null for the newest listed. */
+			change: string | null;
+			/** The check whose output is shown, null for the screen's choice. */
+			check: string | null;
+			/** Where the page of the list shown starts, null for the newest. */
+			cursor: string | null;
+	  }
 	| { kind: "missing" };
 
 /** First segments that are the app's own paths, which no organisation's screen takes. */
@@ -89,6 +100,12 @@ export function parseRoute(path: string, query: string): Route {
 		const cursor = parameters.get("cursor");
 		return { kind: "history", org, repo, path: rest.join("/"), at, cursor };
 	}
+	if (screen === "checks" && rest.length === 0) {
+		const change = parameters.get("change");
+		const check = parameters.get("check");
+		const cursor = parameters.get("cursor");
+		return { kind: "checks", org, repo, change, check, cursor };
+	}
 	if (screen === "changes" && rest.length === 0) {
 		const merged = parameters.get("state") === "merged";
 		const cursor = parameters.get("cursor");
@@ -107,7 +124,8 @@ export function parseRoute(path: string, query: string): Route {
 }
 
 /** What tells one screen from another: the address without what its screen changes in place,
- * the view of a file, the file of a changeset shown, and the search and order of a list. */
+ * the view of a file, the file of a changeset shown, the search and order of a list, and the
+ * change and check the checks screen shows. */
 export function screenKey(path: string, query: string): string {
 	const parameters = new URLSearchParams(query);
 	parameters.delete("view");
@@ -115,6 +133,8 @@ export function screenKey(path: string, query: string): string {
 	parameters.delete("q");
 	parameters.delete("by");
 	parameters.delete("sort");
+	parameters.delete("change");
+	parameters.delete("check");
 	return `${path}?${parameters}`;
 }
 
@@ -143,6 +163,8 @@ function subject(route: Extract<Route, { repo: string }>): string {
 			return route.merged ? "합친 변경 · " : "변경 · ";
 		case "proposal":
 			return `변경 ${route.name} · `;
+		case "checks":
+			return route.change ? `검사 ${short(route.change)} · ` : "검사 · ";
 		case "repo":
 			return "";
 	}
@@ -258,6 +280,28 @@ export function proposalHref(
 ): string {
 	const shown = file ? `?file=${encodeURIComponent(file)}` : "";
 	return `${repoHref(org, repo)}/proposals/${encodePath(name)}${shown}`;
+}
+
+/** The address of a repository's checks: the change shown, its check shown and the page of
+ * the list, each where given. */
+export function checksHref(
+	org: string,
+	repo: string,
+	shown: {
+		change?: string;
+		check?: string;
+		cursor?: string | null;
+	} = {},
+): string {
+	const query = new URLSearchParams();
+	for (const name of ["change", "check", "cursor"] as const) {
+		const value = shown[name];
+		if (value) {
+			query.set(name, value);
+		}
+	}
+	const chosen = query.size > 0 ? `?${query}` : "";
+	return `${repoHref(org, repo)}/checks${chosen}`;
 }
 
 /** `?at=` of `at`, or nothing. */

@@ -887,10 +887,11 @@ async fn runner(
     }
 }
 
-/// `checks --json`: `last-green` and the checks of the changeset.
+/// `checks --json`: `last-green`, whether the checks of the changeset are queued, and the checks.
 #[derive(Serialize)]
 struct ChecksOutput<'a> {
     last_green: Option<&'a str>,
+    planned: bool,
     checks: &'a [Check],
 }
 
@@ -918,9 +919,13 @@ fn reverts(checks: &[Check]) -> Vec<String> {
 fn print_checks(
     out: &mut impl Write,
     last_green: Option<&str>,
+    planned: bool,
     checks: &[Check],
 ) -> Result<(), Failure> {
     writeln!(out, "last-green {}", last_green.unwrap_or("none"))?;
+    if !planned {
+        writeln!(out, "not yet planned")?;
+    }
     for check in checks {
         let blocking = if check.blocking {
             "blocking"
@@ -1024,14 +1029,16 @@ async fn checks(
     let started = Instant::now();
     let timeout = Duration::from_secs(arguments.timeout);
     let interval = Duration::from_millis(arguments.poll_interval_ms);
-    let (checks, timed_out) = loop {
-        let checks = api.checks(repository, &changeset).await?.checks;
-        if !arguments.wait || checks.iter().all(|check| check.state.ended()) {
-            break (checks, false);
+    let (planned, checks, timed_out) = loop {
+        let listed = api.checks(repository, &changeset).await?;
+        let (planned, checks) = (listed.planned, listed.checks);
+        // Until the checks are planned the list is not all of them, however they stand.
+        if !arguments.wait || (planned && checks.iter().all(|check| check.state.ended())) {
+            break (planned, checks, false);
         }
         let left = timeout.saturating_sub(started.elapsed());
         if left.is_zero() {
-            break (checks, true);
+            break (planned, checks, true);
         }
         tokio::time::sleep(interval.min(left)).await;
     };
@@ -1047,11 +1054,18 @@ async fn checks(
             out,
             &ChecksOutput {
                 last_green: last_green.as_deref(),
+                planned,
                 checks: &checks,
             },
         )?;
     } else {
-        print_checks(out, last_green.as_deref(), &checks)?;
+        print_checks(out, last_green.as_deref(), planned, &checks)?;
+    }
+    if timed_out && !planned {
+        return Err(Failure::ChecksNotPassed(format!(
+            "timed out after {} seconds; ended before the checks were planned",
+            arguments.timeout
+        )));
     }
     if timed_out {
         let running = names(&checks, |check| !check.state.ended());

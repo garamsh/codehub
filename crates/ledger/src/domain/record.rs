@@ -432,17 +432,40 @@ impl Conclusion {
     }
 }
 
-/// What a statement says: a conclusion. A kind's own fields join it when the kind is built.
+/// What a statement says: a conclusion, and a kind's own fields, which join it when the kind is
+/// built. A field with no value is left out of the record, so a record written before a field was
+/// added keeps its digest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Content {
     /// The conclusion.
     pub conclusion: Option<Spelled<Conclusion>>,
+    /// The check's name (ADR 0129); this and the four below are a check's.
+    pub check: Option<Text>,
+    /// The folder that declares it; none for the root.
+    pub path: Option<Text>,
+    /// The digest of its definition.
+    pub definition: Option<Text>,
+    /// Its key, where the job had one.
+    pub key: Option<Text>,
+    /// The digest of the output kept of the run.
+    pub report: Option<Text>,
 }
 
 impl Content {
     fn value(&self) -> Option<Value> {
         let mut object = Object::new();
         object.set_some("conclusion", self.conclusion.as_ref().map(Spelled::value));
+        for (name, text) in [
+            ("check", &self.check),
+            ("path", &self.path),
+            ("definition", &self.definition),
+            ("key", &self.key),
+            ("report", &self.report),
+        ] {
+            if let Some(text) = text {
+                text.set_in(&mut object, name);
+            }
+        }
         object.into_value()
     }
 }
@@ -1199,6 +1222,7 @@ mod tests {
                 kind: Kind::Approve,
                 content: Content {
                     conclusion: Some("yes".parse().unwrap()),
+                    ..Content::default()
                 },
                 replaces: None,
                 body: Some(Body::new([0x11; 32], b"Looks right.".to_vec()).digest()),
@@ -1219,6 +1243,29 @@ mod tests {
         assert_eq!(
             record.digest().to_string(),
             "record-v1:e6831a740e275de86564e3683179320f43dc69b6113a6d50de420817b49d310c"
+        );
+    }
+
+    /// A check's fields are written under `content`, and a record without them, as the approval
+    /// above, is written as it was before they were added.
+    #[test]
+    fn writes_a_checks_fields_under_content() {
+        let mut record = vector_statement();
+        record.given.kind = Kind::Check;
+        record.given.content = Content {
+            conclusion: Some("passed".parse().unwrap()),
+            check: Some(Text::from("unit")),
+            path: Some(Text::new(b"lib/\xff".to_vec())),
+            definition: Some(Text::from("definition-v1:00")),
+            key: Some(Text::from("key-v1:11")),
+            report: Some(Text::from("report-v1:22")),
+        };
+        let written = String::from_utf8(record.value().canonical()).unwrap();
+        assert!(
+            written.contains(
+                "\"content\":{\"check\":\"unit\",\"conclusion\":\"passed\",\"definition\":\"definition-v1:00\",\"key\":\"key-v1:11\",\"path\":\"lib/\u{fffd}\",\"path_base64\":\"bGliL/8=\",\"report\":\"report-v1:22\"}"
+            ),
+            "{written}"
         );
     }
 

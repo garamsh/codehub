@@ -27,6 +27,8 @@ use crate::runner_registry::{MemoryRunnerRegistry, Registrations};
 pub(crate) struct Jobs {
     issued: u64,
     pub(crate) held: BTreeMap<JobId, Job>,
+    /// The jobs the ledger has been told of.
+    pub(crate) stated: BTreeSet<JobId>,
     instances: BTreeMap<(RegistrationId, InstanceName), i64>,
     assigned: BTreeMap<JobId, InstanceName>,
     runs: BTreeMap<RunId, Run>,

@@ -104,6 +104,7 @@ fn approval(n: u16, change: Count, about: About) -> NewStatement {
         kind: Kind::Approve,
         content: Content {
             conclusion: Some("yes".parse().unwrap()),
+            ..Content::default()
         },
         replaces: None,
         body: None,

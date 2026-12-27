@@ -4,6 +4,7 @@ import {
 	blameHref,
 	changeHref,
 	changesHref,
+	checksHref,
 	fileHref,
 	historyHref,
 	parseRoute,
@@ -136,4 +137,27 @@ test("keeps a list's screen while its search and order change", () => {
 	const key = (query: string) => screenKey("/acme/app/changes", query);
 	expect(key("?q=a&by=b&sort=old")).toBe(key(""));
 	expect(key("?state=merged")).not.toBe(key(""));
+});
+
+test("leads to a change's checks and one check of them", () => {
+	const href = checksHref("acme", "app", {
+		change: "sha256:ab",
+		check: "crates:db test",
+		cursor: "a&b",
+	});
+	const [path = "", query = ""] = href.split("?");
+	expect(parseRoute(path, `?${query}`)).toEqual({
+		kind: "checks",
+		org: "acme",
+		repo: "app",
+		change: "sha256:ab",
+		check: "crates:db test",
+		cursor: "a&b",
+	});
+	expect(checksHref("acme", "app")).toBe("/acme/app/checks");
+	// The list stays drawn as the change and check shown beside it move.
+	expect(screenKey(path, `?${query}`)).toBe(screenKey(path, "?cursor=a%26b"));
+	expect(screenTitle(parseRoute(path, `?${query}`), null)).toBe(
+		"검사 ab · acme/app · codehub",
+	);
 });

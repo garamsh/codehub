@@ -11,6 +11,7 @@ use crate::domain::organisation::spiffe::SpiffeGrants;
 use crate::port::driven::checks::cache_refs::CacheRefs;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::CheckPlanning;
+use crate::port::driven::checks::check_positions::CheckPositions;
 use crate::port::driven::checks::job_queue::JobQueue;
 use crate::port::driven::checks::owed_checks::OwedChecks;
 use crate::port::driven::checks::runner_registry::RunnerRegistry;
@@ -30,8 +31,8 @@ use crate::port::driven::store::content_holds::ContentHolds;
 use crate::port::driven::store::incoming_uploads::IncomingUploads;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driven::workspaces::draft_store::DraftStore;
+use crate::use_case::checks::check_follower::CheckFollower;
 use crate::use_case::checks::jobs::{JobsAdapters, JobsService};
-use crate::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use crate::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
@@ -66,6 +67,8 @@ pub struct Assembly {
     pub log: Arc<dyn ChangesetLog>,
     /// Holds the entries of the checks landings owe, which `log`'s swaps of `main` write.
     pub owed: Arc<dyn OwedChecks>,
+    /// Holds how far along `main` the checks of each repository are planned.
+    pub positions: Arc<dyn CheckPositions>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
     /// Stores each commit with its folders, for `log` and `derived` to read.
@@ -123,19 +126,15 @@ pub struct Assembly {
     pub spiffe: SpiffeGrants,
 }
 
-/// The source control the application ships: the landing of checks queued after each landing.
-pub type ShippedSourceControl = SourceControlService<Arc<PostLandChecks>>;
-
-/// A relay that queues, through post-land checks over `adapters` and `attempts`, the checks of the
-/// landings `grace` ago or earlier that left theirs unqueued. The files its reverts merge are kept
-/// from collection by `marks` (ADR 0083).
-pub fn owed_checks_relay<E>(
+/// A follower that plans the checks of what arrives on `main` through post-land checks over
+/// `adapters` and `attempts` (ADR 0118). The files its reverts merge are kept from collection by
+/// `marks` (ADR 0083).
+pub fn check_follower<E>(
     adapters: PostLandChecksAdapters,
     marks: Arc<dyn CollectionMarks>,
     attempts: LandingAttempts,
     environment: Arc<E>,
-    grace: Duration,
-) -> OwedChecksRelay<E>
+) -> CheckFollower<E>
 where
     E: BackgroundEnvironment + Send + Sync,
 {
@@ -146,7 +145,7 @@ where
         }),
         ..adapters
     };
-    OwedChecksRelay::new(adapters, attempts, environment, grace)
+    CheckFollower::new(adapters, attempts, environment)
 }
 
 impl Assembly {
@@ -215,8 +214,8 @@ impl Assembly {
         )
     }
 
-    /// The source-control port, which queues the checks of each landing.
-    pub fn source_control(&self) -> ShippedSourceControl {
+    /// The source-control port.
+    pub fn source_control(&self) -> SourceControlService {
         SourceControlService::new(
             SourceControlAdapters {
                 objects: Arc::clone(&self.objects),
@@ -242,10 +241,9 @@ impl Assembly {
         .with_max_file_size(self.max_file_size)
         .with_idle_expiry(self.idle_expiry)
         .with_proposers_drafting(self.administration == Administration::BuiltIn)
-        .with_after_landing(self.post_land_checks())
     }
 
-    /// The post-land checks, which source control, the jobs and the checks are each handed.
+    /// The post-land checks, which the jobs and the checks are each handed.
     fn post_land_checks(&self) -> Arc<PostLandChecks> {
         Arc::new(PostLandChecks::new(
             self.post_land_checks_adapters(),
@@ -253,7 +251,7 @@ impl Assembly {
         ))
     }
 
-    /// The driven ports of the post-land checks, which the owed-checks relay is built over too.
+    /// The driven ports of the post-land checks, which the check follower is built over too.
     pub fn post_land_checks_adapters(&self) -> PostLandChecksAdapters {
         PostLandChecksAdapters {
             objects: self.kept_objects(),
@@ -267,6 +265,7 @@ impl Assembly {
             planning: Arc::clone(&self.planning),
             definitions: Arc::clone(&self.definitions),
             owed: Arc::clone(&self.owed),
+            positions: Arc::clone(&self.positions),
         }
     }
 
@@ -331,6 +330,8 @@ impl Assembly {
                 derived: Arc::clone(&self.derived),
                 definitions: Arc::clone(&self.definitions),
                 drafts: Arc::clone(&self.drafts),
+                positions: Arc::clone(&self.positions),
+                owed: Arc::clone(&self.owed),
             },
             self.post_land_checks(),
         )

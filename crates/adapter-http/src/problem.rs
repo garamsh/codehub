@@ -650,7 +650,6 @@ impl From<LandError> for Problem {
             | LandError::Encode(_)
             | LandError::Ledger(_)
             | LandError::Entropy
-            | LandError::ChecksNotQueued { .. }
             | LandError::CacheRefs(_)
             | LandError::Holds(_) => Self::failed(&error),
         }
@@ -928,6 +927,7 @@ impl From<ChecksError> for Problem {
             ChecksError::Revert(_) => Self::failed(&error),
             ChecksError::Plan(error) => error.into(),
             ChecksError::Derived(error) => error.into(),
+            ChecksError::Positions(_) | ChecksError::Owed(_) => Self::failed(&error),
         }
     }
 }

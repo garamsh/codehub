@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::job::NewJob;
@@ -14,14 +14,11 @@ use app::domain::store::address::Address;
 use app::domain::store::path::Prefix;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_planning::CheckPlanning;
-use app::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
+use app::port::driven::checks::owed_checks::OwedChecks;
 use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use common::Harness;
 use sqlx::{Connection, PgConnection};
 use test_support::contract::Deployment;
-
-/// A time by which every entry written here is due.
-const LATER: i64 = 4_000_000_000;
 
 /// A repository and two changesets appended to its log, the second a child of the first.
 #[cfg(test)]
@@ -48,15 +45,6 @@ async fn two_changesets(harness: &Harness) -> (RepositoryId, Address, Address) {
     (repository, first, second)
 }
 
-#[cfg(test)]
-async fn claimed(harness: &Harness) -> Option<OwedCheck> {
-    let entry = harness.owed.claim(LATER, LATER, 60).await.unwrap();
-    if let Some(entry) = entry {
-        harness.owed.delete(entry).await.unwrap();
-    }
-    entry
-}
-
 #[tokio::test]
 async fn a_swap_of_main_writes_its_entry_and_a_lost_one_writes_none() {
     let harness = Harness::new().await;
@@ -76,9 +64,8 @@ async fn a_swap_of_main_writes_its_entry_and_a_lost_one_writes_none() {
         matches!(lost, Err(ChangesetLogError::RefMoved { .. })),
         "{lost:?}"
     );
-    let entry = claimed(&harness).await.unwrap();
-    assert_eq!((entry.repository, entry.changeset), (repository, first));
-    assert!(claimed(&harness).await.is_none());
+    let entries = harness.owed.of(repository).await.unwrap();
+    assert_eq!(entries, BTreeSet::from([first]));
 }
 
 #[tokio::test]
@@ -106,7 +93,7 @@ async fn a_swap_whose_entry_cannot_be_written_does_not_move_main() {
         harness.log.read_ref(repository, Ref::Main).await.unwrap(),
         None
     );
-    assert!(claimed(&harness).await.is_none());
+    assert!(harness.owed.of(repository).await.unwrap().is_empty());
 }
 
 #[tokio::test]

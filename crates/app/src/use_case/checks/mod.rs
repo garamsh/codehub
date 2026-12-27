@@ -4,10 +4,11 @@
 //! The other checks use cases are declared below it.
 
 pub mod cache_refs;
+pub mod check_follower;
+pub mod check_statements;
 pub mod first_parent;
 pub mod jobs;
 pub mod last_green;
-pub mod owed_checks_relay;
 pub mod plan;
 pub mod post_land_checks;
 mod run_jobs;
@@ -30,7 +31,9 @@ use crate::domain::store::path::{Path, Prefix};
 use crate::domain::workspaces::draft::DraftId;
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::CheckPlanning;
+use crate::port::driven::checks::check_positions::CheckPositions;
 use crate::port::driven::checks::job_queue::JobQueue;
+use crate::port::driven::checks::owed_checks::OwedChecks;
 use crate::port::driven::index::derived_data::DerivedData;
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::organisation::authorisation_decision::{
@@ -40,8 +43,9 @@ use crate::port::driven::organisation::membership::Access;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driven::workspaces::draft_store::DraftStore;
-use crate::port::driving::checks::{Checks, ChecksError, Plan, PlanError};
+use crate::port::driving::checks::{ChangesetChecks, Checks, ChecksError, Plan, PlanError};
 use crate::port::driving::workspaces::source_control::LandError;
+use crate::use_case::checks::check_follower::arrived;
 use crate::use_case::checks::plan::{PlanPorts, plan, plan_of};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::tree_checks::tree_files;
@@ -72,6 +76,10 @@ pub struct ChecksAdapters {
     pub definitions: Arc<dyn CheckDefinitions>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
+    /// Says how far along `main` the checks are planned.
+    pub positions: Arc<dyn CheckPositions>,
+    /// The checks landings owe, which say where a repository without a position is planned from.
+    pub owed: Arc<dyn OwedChecks>,
 }
 
 /// A repository's checks over the driven ports the composition site passes to it. A blocking job
@@ -86,6 +94,8 @@ pub struct ChecksService {
     derived: Arc<dyn DerivedData>,
     definitions: Arc<dyn CheckDefinitions>,
     drafts: Arc<dyn DraftStore>,
+    positions: Arc<dyn CheckPositions>,
+    owed: Arc<dyn OwedChecks>,
     checks: Arc<PostLandChecks>,
 }
 
@@ -172,6 +182,8 @@ impl ChecksService {
             derived,
             definitions,
             drafts,
+            positions,
+            owed,
         } = adapters;
         Self {
             queue,
@@ -183,13 +195,52 @@ impl ChecksService {
             derived,
             definitions,
             drafts,
+            positions,
+            owed,
             checks,
         }
     }
 }
 
+impl ChecksService {
+    /// Whether the checks of `changeset` are still to be queued.
+    async fn unplanned(
+        &self,
+        repository: RepositoryId,
+        changeset: Address,
+    ) -> Result<bool, ChecksError> {
+        // The position is read before `main`: the other way round a position that moved between
+        // the two would be past the `main` read, and would read as not on it.
+        let planned = self.positions.planned(repository).await?;
+        let Some(main) = self.log.read_ref(repository, Ref::Main).await? else {
+            return Ok(false);
+        };
+        if planned == Some(main) {
+            return Ok(false);
+        }
+        let arrived =
+            arrived::<ChecksError>(&*self.log, &*self.owed, repository, planned, main).await?;
+        Ok(arrived.changesets.contains(&changeset))
+    }
+}
+
 #[async_trait::async_trait]
 impl Checks for ChecksService {
+    async fn checks_of(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        changeset: Address,
+        now: i64,
+    ) -> Result<ChangesetChecks, ChecksError> {
+        readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
+        // Read before the jobs, which are queued before the position passes their changeset: an
+        // answer that says planned lists all of them.
+        let planned = !self.unplanned(repository, changeset).await?;
+        let jobs = self.jobs_of(caller, repository, changeset, now).await?;
+        Ok(ChangesetChecks { planned, jobs })
+    }
+
     async fn jobs_of(
         &self,
         caller: &Caller,
@@ -313,7 +364,12 @@ impl Checks for ChecksService {
             &name,
             repository,
         );
-        let made = plan(&self.plan_ports(), repository, &draft).await;
+        // The plan is a read, so what a merge makes on the way to it is not stored.
+        let ports = PlanPorts {
+            objects: Arc::new(DiscardingObjects::over(Arc::clone(&self.objects))),
+            ..self.plan_ports()
+        };
+        let made = plan(&ports, repository, &draft).await;
         self.shown_plan(&reader, repository, made).await
     }
 

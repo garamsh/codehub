@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
 use app::port::driven::checks::owed_checks::{OwedCheck, OwedChecks, OwedChecksError};
 use sqlx::PgPool;
 
@@ -28,34 +32,16 @@ fn backend(error: impl ToString) -> OwedChecksError {
 
 #[async_trait::async_trait]
 impl OwedChecks for PostgresOwedChecks {
-    async fn claim(
-        &self,
-        now: i64,
-        written_before: i64,
-        lease: i64,
-    ) -> Result<Option<OwedCheck>, OwedChecksError> {
+    async fn of(&self, repository: RepositoryId) -> Result<BTreeSet<Address>, OwedChecksError> {
         self.statements
-            .query_as::<(i64, Vec<u8>)>(
-                "update owed_checks set lease_expires_at = $1 + $3 \
-             where (repository, changeset) = ( \
-                 select repository, changeset from owed_checks \
-                 where written_at <= $2 and coalesce(lease_expires_at, $1) <= $1 \
-                 order by written_at limit 1 for update skip locked) \
-             returning repository, changeset",
-            )
-            .bind(now)
-            .bind(written_before)
-            .bind(lease)
-            .fetch_optional(&self.pool)
+            .query_as::<(Vec<u8>,)>("select changeset from owed_checks where repository = $1")
+            .bind(conversion::repository_column(repository).map_err(backend)?)
+            .fetch_all(&self.pool)
             .await
             .map_err(backend)?
-            .map(|(repository, changeset)| {
-                Ok(OwedCheck {
-                    repository: conversion::repository(repository).map_err(backend)?,
-                    changeset: conversion::address(changeset).map_err(backend)?,
-                })
-            })
-            .transpose()
+            .into_iter()
+            .map(|(changeset,)| conversion::address(changeset).map_err(backend))
+            .collect()
     }
 
     async fn delete(&self, owed: OwedCheck) -> Result<(), OwedChecksError> {

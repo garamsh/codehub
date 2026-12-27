@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { ApiError } from "./api";
+
 /** A value being read, read, or not readable. */
 export type Loaded<T> =
 	| { kind: "loading" }
@@ -36,29 +38,82 @@ export function recall<T>(key: string): Loaded<T> {
 		: { kind: "loading" };
 }
 
+/** How long after a read the next one of a value still changing starts, in milliseconds. */
+const AGAIN = 5_000;
+
+/** Calls `run` once, `AGAIN` after the screen is or comes to be visible; what it answers
+ * takes that back. */
+function whenSeen(run: () => void): () => void {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const stop = () => {
+		clearTimeout(timer);
+		document.removeEventListener("visibilitychange", arm);
+	};
+	const arm = () => {
+		clearTimeout(timer);
+		if (document.visibilityState === "visible") {
+			timer = setTimeout(() => {
+				stop();
+				run();
+			}, AGAIN);
+		}
+	};
+	document.addEventListener("visibilitychange", arm);
+	arm();
+	return stop;
+}
+
 /** What `load` answers, read again when `key` changes. What `key` last read is shown at once
- * while it is read again, so `key` names what `load` reads and no other value's type. */
-export function useLoad<T>(key: string, load: () => Promise<T>): Loaded<T> {
+ * while it is read again, so `key` names what `load` reads and no other value's type.
+ *
+ * While `changing` holds of what was read, it is read again every few seconds the screen is
+ * visible; a later read the server fails, rather than refuses, keeps what was read. */
+export function useLoad<T>(
+	key: string,
+	load: () => Promise<T>,
+	changing?: (value: T) => boolean,
+): Loaded<T> {
 	const [state, setState] = useState(() => ({ key, loaded: recall<T>(key) }));
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `key` names what `load` reads.
 	useEffect(() => {
 		let current = true;
-		load().then(
-			(value) => {
-				if (current) {
+		let stop: (() => void) | undefined;
+		let read = false;
+		const go = () => {
+			load().then(
+				(value) => {
+					if (!current) {
+						return;
+					}
+					read = true;
 					keep(key, value);
 					setState({ key, loaded: { kind: "ready", value } });
-				}
-			},
-			(error: unknown) => {
-				if (current) {
-					setState({ key, loaded: { kind: "failed", error } });
-				}
-			},
-		);
+					if (changing?.(value)) {
+						stop = whenSeen(go);
+					}
+				},
+				(error: unknown) => {
+					if (!current) {
+						return;
+					}
+					if (read && !refused(error)) {
+						stop = whenSeen(go);
+					} else {
+						setState({ key, loaded: { kind: "failed", error } });
+					}
+				},
+			);
+		};
+		go();
 		return () => {
 			current = false;
+			stop?.();
 		};
 	}, [key]);
 	return state.key === key ? state.loaded : recall<T>(key);
+}
+
+/** Whether the server says the person may not read, or that there is nothing to read. */
+function refused(error: unknown): boolean {
+	return error instanceof ApiError && [401, 403, 404].includes(error.status);
 }

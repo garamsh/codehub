@@ -4,6 +4,7 @@ import type { Api } from "./api";
 import { ViewerContext } from "./author";
 import { ChangeScreen } from "./change-screen";
 import { ChangesScreen } from "./changes-screen";
+import { ChecksScreen } from "./checks-screen";
 import { organisations, ownIdentity } from "./data";
 import { FilesScreen } from "./files-screen";
 import { HistoryScreen } from "./history-screen";
@@ -311,6 +312,18 @@ function Screen({
 					query={place.query}
 					replace={place.replace}
 					now={now}
+				/>
+			);
+		case "checks":
+			return (
+				<ChecksScreen
+					api={api}
+					org={route.org}
+					repo={route.repo}
+					change={route.change}
+					check={route.check}
+					cursor={route.cursor}
+					copy={place.copy}
 				/>
 			);
 		case "proposal":
