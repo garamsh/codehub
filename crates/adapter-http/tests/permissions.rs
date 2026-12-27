@@ -244,8 +244,7 @@ async fn plans_a_proposal_and_answers_a_null_outcome_for_a_check_read_in_part() 
         .await;
     assert_eq!(granted.status, StatusCode::NO_CONTENT, "{}", granted.body);
 
-    // A `/` in a proposal's name is one segment of this route.
-    let uri = "/v1/orgs/acme/repos/app/proposals/fix%2Fone/checks/plan";
+    let uri = "/v1/orgs/acme/repos/app/proposals/plan?name=fix%2Fone";
     let whole = api.get(uri, &ada).await;
     assert_eq!(whole.status, StatusCode::OK, "{}", whole.body);
     assert_eq!(
@@ -266,10 +265,24 @@ async fn plans_a_proposal_and_answers_a_null_outcome_for_a_check_read_in_part() 
             "reasons": [],
         }]})
     );
-    let missing = api
-        .get("/v1/orgs/acme/repos/app/proposals/none/checks/plan", &ada)
-        .await;
+    let route = "/v1/orgs/acme/repos/app/proposals/plan";
+    let missing = api.get(&format!("{route}?name=none"), &ada).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+    // A principal that may not read the repository is told nothing of which proposals there are.
+    let eve = api.token("eve");
+    for name in ["fix%2Fone", "none"] {
+        let hidden = api.get(&format!("{route}?name={name}"), &eve).await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+    }
+    for query in ["", "?name="] {
+        let refused = api.get(&format!("{route}{query}"), &ada).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{query} {}",
+            refused.body
+        );
+    }
 }
 
 #[tokio::test]

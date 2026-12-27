@@ -224,7 +224,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/refs/release/{*name}" =>
         put(releases::put), delete(releases::delete);
     "/v1/orgs/{org}/repos/{repo}/proposals" => get(proposals::list);
-    "/v1/orgs/{org}/repos/{repo}/proposals/{name}/checks/plan" => get(checks::proposal_plan);
+    "/v1/orgs/{org}/repos/{repo}/proposals/plan" => get(checks::proposal_plan);
     "/v1/orgs/{org}/repos/{repo}/refs/proposal/{*name}" =>
         put(proposals::put), delete(proposals::delete);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/checks/plan" => get(checks::plan);

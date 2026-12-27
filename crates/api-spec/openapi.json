@@ -6643,7 +6643,7 @@
         ]
       }
     },
-    "/v1/orgs/{org}/repos/{repo}/proposals/{name}/checks/plan": {
+    "/v1/orgs/{org}/repos/{repo}/proposals/plan": {
       "get": {
         "summary": "Plan the checks of a proposal, as landing it now would run them.",
         "parameters": [
@@ -6667,9 +6667,9 @@
           },
           {
             "name": "name",
-            "in": "path",
+            "in": "query",
             "required": true,
-            "description": "The proposal's name, after `proposal/`; a `/` in it is sent as `%2F`.",
+            "description": "The proposal's name, after `proposal/`.",
             "schema": {
               "type": "string"
             }
