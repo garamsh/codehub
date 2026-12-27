@@ -14,8 +14,8 @@ use ledger::domain::landing::{
 };
 use ledger::domain::lock::LockKey;
 use ledger::domain::record::{
-    ChangeRecord, Commit, FORM, Header, MoveRecord, NewTakeover, Recorded, VersionRecord,
-    VersionRef,
+    ChangeRecord, Commit, FORM, Header, MoveRecord, NewTakeover, Recorded, RefPosition,
+    VersionRecord, VersionRef,
 };
 use ledger::domain::who::Who;
 use ledger::port::driven::landings::{Asked, Changed, Landings, Outcome};
@@ -23,9 +23,10 @@ use ledger::port::driven::ledger::{Attempt, LedgerError};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use super::changeset_log::outcome_unknown;
 use super::{
     PostgresLedger, backend, commit, count, count_some, digest_bytes, exhausted, get, parsed,
-    text_some, time,
+    text_some, time, undoes,
 };
 use crate::retry;
 
@@ -34,6 +35,7 @@ const GROUNDS: &str = "select \
      a.id is not null as attempted, a.record, a.repository, a.draft, a.instance, \
      a.version as draft_version, d.position as landed_position, d.after_name as landed_name, \
      d.arrived_changes[1] as landed_change, d.arrived_versions[1] as landed_version, \
+     d.undoes_ref, d.undoes_position, \
      t.term, t.timeline, ledger.timeline() as timeline_now, \
      ledger.micros(clock_timestamp()) as now, \
      (select target from refs where repository = $3 and name = 'main') as main, \
@@ -82,8 +84,8 @@ fn landed(row: &PgRow, columns: [&str; 4], work: Work) -> Result<Landed, LedgerE
     })
 }
 
-/// The work kept with the attempt of `row`.
-fn work(row: &PgRow, repository: Count) -> Result<Work, LedgerError> {
+/// The work kept with the attempt of `row`, whose move undoes `undoes`.
+fn work(row: &PgRow, repository: Count, undoes: Option<RefPosition>) -> Result<Work, LedgerError> {
     let draft = match (
         text_some(row, "draft")?,
         count_some(row, "instance")?,
@@ -96,7 +98,11 @@ fn work(row: &PgRow, repository: Count) -> Result<Work, LedgerError> {
         }),
         _ => None,
     };
-    Ok(Work { repository, draft })
+    Ok(Work {
+        repository,
+        draft,
+        undoes,
+    })
 }
 
 fn held(row: &PgRow, asked: &Asked) -> Result<Held, LedgerError> {
@@ -147,7 +153,7 @@ fn grounds(row: &PgRow, asked: &Asked) -> Result<Option<Grounds>, LedgerError> {
                 "landed_change",
                 "landed_version",
             ],
-            work(row, asked.repository)?,
+            work(row, asked.repository, undoes(row)?)?,
         )?)
     } else {
         None
@@ -524,7 +530,7 @@ impl Landings for PostgresLedger {
                     .fetch_one(&self.pool)
                     .await
                     .inspect_err(|error| {
-                        if retry::transient(error) && !retry::nothing_applied(error) {
+                        if outcome_unknown(error) {
                             sent.store(true, Ordering::Relaxed);
                         }
                     })
@@ -543,7 +549,10 @@ impl Landings for PostgresLedger {
             return Ok(match answer.as_str() {
                 "landed" => Outcome::Landed(landed(&row, this, landing.work.clone())?),
                 "repeated" => {
-                    Outcome::Landed(landed(&row, this, work(&row, landing.work.repository)?)?)
+                    // The function answered so only where the two undo the same.
+                    let undoes = landing.work.undoes.clone();
+                    let work = work(&row, landing.work.repository, undoes)?;
+                    Outcome::Landed(landed(&row, this, work)?)
                 }
                 "reused" => return Err(LedgerError::AttemptReused),
                 "moved" => Outcome::Moved(parsed(&row, "name")?),

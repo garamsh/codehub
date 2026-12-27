@@ -230,7 +230,7 @@ impl PostgresChangesetLog {
 
 /// Whether a statement that failed with `error` may have committed: the connection broke after it
 /// was sent, or the server ended the session (SQLSTATE 57P01, 57P02, 57P03 and the class 08).
-fn outcome_unknown(error: &sqlx::Error) -> bool {
+pub(super) fn outcome_unknown(error: &sqlx::Error) -> bool {
     if let sqlx::Error::Database(error) = error {
         return error.code().is_some_and(|code| {
             matches!(&*code, "57P01" | "57P02" | "57P03") || code.starts_with("08")

@@ -686,7 +686,7 @@ pub struct RefPosition {
 }
 
 impl RefPosition {
-    fn value(&self) -> Value {
+    pub(super) fn value(&self) -> Value {
         let mut object = Object::new();
         self.reference.set_in(&mut object, "ref");
         object.set("position", self.position.value());

@@ -54,7 +54,7 @@ pub fn named_exactly(named: &[Option<BodyDigest>], bodies: &[Body]) -> bool {
 }
 
 /// Whether the body `used` among `bodies` says whose permissions they were, where the record names
-/// one. Only a revert codehub makes by itself used nobody's (ADR 0128).
+/// one: a list of no grant and of no question says nobody's. Only a revert codehub makes by itself used nobody's (ADR 0128).
 #[must_use]
 pub fn says_whose(used: Option<BodyDigest>, bodies: &[Body]) -> bool {
     // Within a string of RFC 8785's bytes a quote follows a backslash, so neither is found there.
@@ -65,7 +65,8 @@ pub fn says_whose(used: Option<BodyDigest>, bodies: &[Body]) -> bool {
     };
     used.is_none_or(|used| {
         bodies.iter().any(|body| {
-            body.digest() == used && (named(body, b"\"copy\":") || named(body, b"\"questions\":["))
+            body.digest() == used
+                && (named(body, b"\"grants\":[") || named(body, b"\"questions\":["))
         })
     })
 }
@@ -380,8 +381,18 @@ pub(crate) mod tests {
             "a"
         ));
         assert!(!says(Permissions::Questions(BTreeSet::new()), "a"));
+        let none = Permissions::Grants {
+            copy: Count::ONE,
+            grants: BTreeSet::new(),
+        };
+        assert!(!says(none, "a"));
         assert!(!says(Permissions::Nobodys, "a"));
-        for path in ["\"copy\":", "\"questions\":[", "x\\\"copy\":", "copy"] {
+        for path in [
+            "\"grants\":[",
+            "\"questions\":[",
+            "x\\\"grants\":[",
+            "grants",
+        ] {
             assert!(!says(Permissions::Nobodys, path), "{path}");
         }
         assert!(says_whose(None, &[]));

@@ -245,7 +245,7 @@ async fn what_a_landing_records_is_read_back_as_it_was_digested() {
     landing.who.scope = BTreeSet::from([Text::from("read"), odd.clone()]);
     landing.made.tool = Some(odd.clone());
     landing.made.tool_version = Some(Text::from("1.0"));
-    landing.undoes = Some(RefPosition {
+    landing.work.undoes = Some(RefPosition {
         reference: Text::from("main"),
         position: Count::ONE,
     });
@@ -257,7 +257,7 @@ async fn what_a_landing_records_is_read_back_as_it_was_digested() {
 
     let given = &setup.moves().await[1].record.given;
     assert_eq!(given.header.who, landing.who);
-    assert_eq!(given.undoes, landing.undoes);
+    assert_eq!(given.undoes, landing.work.undoes);
     let kept = setup
         .harness
         .ledger()
@@ -329,6 +329,25 @@ async fn a_landing_whose_answer_never_comes_is_asked_about_again() {
     let landed = setup.grounds(attempt).await.landed.unwrap();
     assert_eq!(landed.name, landing.after.name);
     assert_eq!(setup.moves().await.len(), 1);
+}
+
+/// An answer that is not PostgreSQL's leaves the outcome unknown, as a broken connection does: the
+/// server committed before it answered.
+#[tokio::test]
+async fn a_landing_whose_answer_cannot_be_read_has_an_unknown_outcome() {
+    let setup = Setup::new().await;
+    let (attempt, landing) = judged(&setup, 1, 1).await;
+    let (proxy, ledger) = through_a_proxy(&setup).await;
+    proxy.arm(Fault::Garbled(b"landed"));
+
+    let outcome = ledger.land(attempt, &landing).await;
+
+    assert!(
+        matches!(outcome, Err(LedgerError::Unknown(_))),
+        "{outcome:?}"
+    );
+    assert!(proxy.spent());
+    assert!(setup.grounds(attempt).await.landed.is_some());
 }
 
 /// A database promoted since the term was taken raises it before a landing is judged, and refuses
@@ -462,6 +481,11 @@ async fn a_landing_whose_main_moved_on_and_back_records_nothing() {
 #[tokio::test]
 async fn a_landing_past_its_time_records_nothing() {
     landings::a_landing_past_its_time_records_nothing::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_attempt_at_a_revert_is_of_the_landing_it_undoes() {
+    landings::an_attempt_at_a_revert_is_of_the_landing_it_undoes::<Harness>().await;
 }
 
 #[tokio::test]

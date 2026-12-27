@@ -52,6 +52,11 @@ async fn a_landing_past_its_time_records_nothing() {
 }
 
 #[tokio::test]
+async fn an_attempt_at_a_revert_is_of_the_landing_it_undoes() {
+    landings::an_attempt_at_a_revert_is_of_the_landing_it_undoes::<Harness>().await;
+}
+
+#[tokio::test]
 async fn only_a_revert_of_codehubs_own_uses_nobodys_permission() {
     landings::only_a_revert_of_codehubs_own_uses_nobodys_permission::<Harness>().await;
 }

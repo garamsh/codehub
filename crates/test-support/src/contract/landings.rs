@@ -19,7 +19,8 @@ use ledger::domain::edits::{ChangedPath, Entry};
 use ledger::domain::field::{Count, Id, Text, Time};
 use ledger::domain::landing::{Draft, Grounds, Landed, Landing, MAIN, Work};
 use ledger::domain::record::{
-    Commit, Header, How, Made, MoveRecord, NewChange, NewMove, NewTakeover, Recorded, VersionRef,
+    Commit, Header, How, Made, MoveRecord, NewChange, NewMove, NewTakeover, Recorded, RefPosition,
+    VersionRef,
 };
 use ledger::domain::who::{CODEHUB, Who};
 use ledger::port::driven::landings::{Asked, Changed, Outcome};
@@ -209,6 +210,7 @@ impl<H: Deployment> Setup<H> {
                     instance: Count::ONE,
                     version: Count::ONE,
                 }),
+                undoes: None,
             },
             used: grounds
                 .held
@@ -223,7 +225,6 @@ impl<H: Deployment> Setup<H> {
                 tool: None,
                 tool_version: None,
             },
-            undoes: None,
             salt: [to; 32],
             organisation: Text::from("acme"),
             answers_until: None,
@@ -812,6 +813,48 @@ pub async fn a_landing_past_its_time_records_nothing<H: Deployment>() {
     ));
 }
 
+/// The attempt of a revert asked again for another landing to undo is refused as another content,
+/// and asked again for the same it answers what it did.
+///
+/// # Panics
+///
+/// Panics where the ledger does not do as it says.
+pub async fn an_attempt_at_a_revert_is_of_the_landing_it_undoes<H: Deployment>() {
+    let setup = Setup::<H>::new().await;
+    setup.land(1, 1).await;
+    let undoing = |position| {
+        Some(RefPosition {
+            reference: Text::from(MAIN),
+            position,
+        })
+    };
+    let attempt = Setup::<H>::attempt(CODEHUB, 1);
+    let of_bob = setup.grounds(Setup::<H>::attempt(id(setup.bob), 2)).await;
+    let mut revert = setup.landing(id(setup.bob), of_bob, 2);
+    revert.work.draft = None;
+    revert.work.undoes = undoing(Count::ONE);
+    revert.who = Who::principal(CODEHUB);
+    revert.made.how = How::Revert.into();
+    revert.used.permissions = Permissions::Nobodys;
+    let Ok(Outcome::Landed(landed)) = setup.record(attempt, &revert).await else {
+        panic!("did not land");
+    };
+    assert_eq!(landed.work, revert.work);
+
+    assert_eq!(
+        setup.record(attempt, &revert).await,
+        Ok(Outcome::Landed(landed.clone()))
+    );
+    assert_eq!(setup.grounds(attempt).await.landed, Some(landed));
+    let mut other = revert;
+    other.work.undoes = undoing(Count::new(2).unwrap());
+    assert_eq!(
+        setup.record(attempt, &other).await,
+        Err(LedgerError::AttemptReused)
+    );
+    assert_eq!(setup.moves().await.len(), 2);
+}
+
 /// Only a revert codehub makes by itself says that nobody's permission was used.
 pub async fn only_a_revert_of_codehubs_own_uses_nobodys_permission<H: Deployment>() {
     let setup = Setup::<H>::new().await;
@@ -838,7 +881,10 @@ pub async fn only_a_revert_of_codehubs_own_uses_nobodys_permission<H: Deployment
     granted.used = of_bob.used.clone();
     let mut unasked = of_bob.clone();
     unasked.used.permissions = Permissions::Questions(BTreeSet::new());
-    for refused in [&by_bob, &no_revert, &granted, &unasked] {
+    // As of a landing that changes no path.
+    let mut unnamed = of_bob.clone();
+    unnamed.used = of_bob.grounds.held.writing(bob, []).unwrap();
+    for refused in [&by_bob, &no_revert, &granted, &unasked, &unnamed] {
         assert_eq!(
             setup.record(attempt, refused).await,
             Err(LedgerError::Nobodys)

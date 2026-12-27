@@ -519,20 +519,26 @@ fn version_refs(
         .collect())
 }
 
+/// The landing the move of `row` undoes.
+fn undoes(row: &PgRow) -> Result<Option<RefPosition>, LedgerError> {
+    Ok(
+        match (
+            text_some(row, "undoes_ref")?,
+            count_some(row, "undoes_position")?,
+        ) {
+            (Some(reference), Some(position)) => Some(RefPosition {
+                reference,
+                position,
+            }),
+            _ => None,
+        },
+    )
+}
+
 fn move_from(row: &PgRow, filled: Filled) -> Result<Recorded<MoveRecord>, LedgerError> {
     let previous = get::<Option<Vec<u8>>>(row, "previous")?
         .map(|bytes| digest_bytes("previous", bytes))
         .transpose()?;
-    let undoes = match (
-        text_some(row, "undoes_ref")?,
-        count_some(row, "undoes_position")?,
-    ) {
-        (Some(reference), Some(position)) => Some(RefPosition {
-            reference,
-            position,
-        }),
-        _ => None,
-    };
     let edits_read = get::<Vec<String>>(row, "edits_read_edits")?
         .iter()
         .zip(counts(row, "edits_read_counts")?)
@@ -557,7 +563,7 @@ fn move_from(row: &PgRow, filled: Filled) -> Result<Recorded<MoveRecord>, Ledger
                 after: commit(row, "after_name", "after_digest")?,
                 arrived: version_refs(row, "arrived_changes", "arrived_versions")?,
                 left: version_refs(row, "left_changes", "left_versions")?,
-                undoes,
+                undoes: undoes(row)?,
                 carried_by: who_some(row, "carried_by")?,
                 rules: count_some(row, "rules_position")?,
                 judge: count_some(row, "judge")?,

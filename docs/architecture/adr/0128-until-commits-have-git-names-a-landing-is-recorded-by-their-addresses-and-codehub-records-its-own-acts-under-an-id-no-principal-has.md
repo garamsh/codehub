@@ -50,10 +50,11 @@ Alternatives not taken:
 | A grant of their own or of a team | `copy`, and in `grants` the first grant that covers each path, in the order of ADR 0121 |
 | The role of an administrator | `copy`, and in `grants` one element with the principal, the action `admin` and an empty `prefix`, never with `team` |
 | Nobody: a revert codehub makes by itself | `paths` alone. `judge` is 1 |
+| Nothing, since the landing changes no path | No move: such a landing is refused, and a person's move whose `used` names neither a grant nor a question is refused when written |
 
 - **`admin` is no row of a grant.** It says the principal was an administrator of the organisation at that moment. Where the same person also holds grants, the role alone is written, since it is what is asked first.
 - **A `used` with neither `copy` nor `questions` means that nobody's permission was used**, and is right only for a revert whose `who` is codehub. In any other move, and in every statement, it is refused when written. A revert a person asked for has that person's permissions.
-- **`copy` 0 is the state before the numbers of ADR 0117 began.** An organisation made since has its first administrator as number 1, so 0 is never read there, nor in any organisation where a permission or a role has changed since.
+- **`copy` 0 is the state before the numbers of ADR 0117 began.** An organisation made since has its creation as number 1 and its first administrator as number 2, so 0 is never read there, nor in any organisation where a permission or a role has changed since.
 
 **Test vectors.** With 32 bytes of `0x22`:
 
@@ -70,8 +71,8 @@ body-v1:39d913da0d713952dcc0fb14d251fd33e8b51f1887c2b0eb0b924b2689567b92
 
 ### An attempt
 
-- **Its content is the repository, `main`, and the workspace by its name, which opening of the name it is, and the version of it that landed.**
-- **Asked again for the same opening it answers what it did**, also where more was recorded in the workspace since. That stays in the workspace and does not land. Asked for another opening, another workspace or another repository it is refused as other content.
+- **Its content is the repository, `main`, and the workspace by its name, which opening of the name it is, and the version of it that landed.** A revert codehub makes has no workspace. Its content is the repository, `main` and the landing it undoes, by the position of its move.
+- **Asked again for the same opening it answers what it did**, also where more was recorded in the workspace since. That stays in the workspace and does not land. Asked for another opening, another workspace, another repository or, of a revert, another landing to undo, it is refused as other content.
 - **One id is for one landing, and new work takes a new one.** The API's description says so, and `ch land` says when the workspace is ahead of the version the answer is about.
 
 ### The API and `ch`
@@ -86,6 +87,7 @@ body-v1:39d913da0d713952dcc0fb14d251fd33e8b51f1887c2b0eb0b924b2689567b92
 | `busy` | 503 with `Retry-After` |
 | `unknown` | 503 |
 
+- **A landing that changes no path is refused** with 409, "the draft changes nothing", and no `answer`: it is judged by nothing, so it is not one of ADR 0115's answers. Until now it moved `main` to a commit equal to the one before, and since no path asked for `write`, for whoever could open a workspace. An attempt that landed is answered with what it did before this is asked. A landing whose paths `main` has the same already changes paths, and lands.
 - **`conflict` names those of the paths the caller may read.** Where there are others it says that there are, and not which.
 - **`ch land` makes one id and asks again with it** where the connection breaks or the answer is `unknown`.
 

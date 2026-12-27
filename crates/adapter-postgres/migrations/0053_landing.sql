@@ -66,6 +66,9 @@ begin
                 and cardinality(m.arrived_changes) = 1
                 and a.draft is not distinct from (landing->'attempt'->>'draft')::bytea
                 and a.instance is not distinct from (landing->'attempt'->>'instance')::bigint
+                and (m.undoes_ref, m.undoes_position) is not distinct from (
+                    (landing->'moves'->-1->>'undoes_ref')::bytea,
+                    (landing->'moves'->-1->>'undoes_position')::bigint)
                 then 'repeated' else 'reused' end,
             m.after_name, m.position, m.arrived_changes[1], m.arrived_versions[1],
             a.draft, a.instance, a.version

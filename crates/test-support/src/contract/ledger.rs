@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use ledger::domain::body::{Body, Permissions, Used};
+use ledger::domain::body::{Body, Grant, Holder, Permissions, Used};
 use ledger::domain::chain::breaks;
 use ledger::domain::digest::{CommitName, ContentDigest, EditsDigest, RecordDigest};
 use ledger::domain::edits::{ChangedPath, Entry};
@@ -300,6 +300,15 @@ pub async fn a_ref_moves_from_where_it_was_expected_without_gaps<H: LedgerHarnes
     );
 }
 
+/// A grant that lets principal 1 write everywhere.
+fn writes() -> Grant {
+    Grant {
+        holder: Holder::Principal(id(1)),
+        action: Text::from("write"),
+        prefix: Text::from(""),
+    }
+}
+
 /// Removing a body keeps its digest, so the statement that names it keeps its own, and records
 /// who removed it.
 pub async fn a_removed_body_leaves_the_digest_valid<H: LedgerHarness>() {
@@ -313,7 +322,7 @@ pub async fn a_removed_body_leaves_the_digest_valid<H: LedgerHarness>() {
             paths: BTreeSet::from([Text::from("a.txt")]),
             permissions: Permissions::Grants {
                 copy: count(9),
-                grants: BTreeSet::new(),
+                grants: BTreeSet::from([writes()]),
             },
         }
         .bytes(),
@@ -479,7 +488,7 @@ pub async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_fil
             paths: BTreeSet::from([Text::from("a")]),
             permissions: Permissions::Grants {
                 copy: count(u64::from(salt)),
-                grants: BTreeSet::new(),
+                grants: BTreeSet::from([writes()]),
             },
         };
         let used = Body::new([salt; 32], permissions.bytes());

@@ -39,6 +39,8 @@ pub struct Work {
     pub repository: Count,
     /// The workspace.
     pub draft: Option<Draft>,
+    /// The landing it undoes, for a revert.
+    pub undoes: Option<RefPosition>,
 }
 
 impl Work {
@@ -54,11 +56,12 @@ impl Work {
             object.set("instance", draft.instance.value());
             object.set("version", draft.version.value());
         }
+        object.set_some("undoes", self.undoes.as_ref().map(RefPosition::value));
         RecordDigest::of(&Value::Object(object))
     }
 
     /// Whether an attempt at `self` asked again for `other` is the same landing: the same opening
-    /// of a workspace, whatever was recorded in it since.
+    /// of a workspace, whatever was recorded in it since, and the same landing undone.
     #[must_use]
     pub fn is_same_landing(&self, other: &Self) -> bool {
         let opening = |work: &Self| {
@@ -66,7 +69,9 @@ impl Work {
                 .as_ref()
                 .map(|draft| (draft.name.clone(), draft.instance))
         };
-        self.repository == other.repository && opening(self) == opening(other)
+        self.repository == other.repository
+            && opening(self) == opening(other)
+            && self.undoes == other.undoes
     }
 }
 
@@ -152,8 +157,6 @@ pub struct Landing {
     pub edits: Option<EditsDigest>,
     /// How the commit was made.
     pub made: Made,
-    /// The landing it undoes, for a revert.
-    pub undoes: Option<RefPosition>,
     /// The permissions it uses.
     pub used: Used,
     /// The random bytes kept with the body that holds them.
@@ -245,7 +248,7 @@ impl Landing {
             previous: last.map(|(_, digest)| digest),
             given: NewMove {
                 arrived: BTreeSet::from([version]),
-                undoes: self.undoes.clone(),
+                undoes: self.work.undoes.clone(),
                 rules: grounds.rules,
                 judge: Some(JUDGE),
                 generations: BTreeSet::from([ChangeGeneration {
@@ -287,14 +290,14 @@ impl Landing {
     }
 
     /// Whether the landing says whose permissions it uses: a revert codehub makes by itself uses
-    /// nobody's, and every other landing names some (ADR 0128). A list of no question names none.
+    /// nobody's, and every other landing names some (ADR 0128), which one that changes no path does not.
     #[must_use]
     pub fn names_permissions(&self) -> bool {
         let codehub = self.who.principal == CODEHUB;
         match &self.used.permissions {
             Permissions::Nobodys => codehub && self.made.how == How::Revert.into(),
             Permissions::Questions(questions) => !codehub && !questions.is_empty(),
-            Permissions::Grants { .. } => !codehub,
+            Permissions::Grants { grants, .. } => !codehub && !grants.is_empty(),
         }
     }
 }
@@ -435,12 +438,20 @@ mod tests {
     #[test]
     fn a_request_is_told_apart_by_everything_it_names() {
         let work = |repository, draft: Option<(&str, u64, u64)>| Work {
+            undoes: None,
             repository: Count::new(repository).unwrap(),
             draft: draft.map(|(name, instance, version)| Draft {
                 name: Text::from(name),
                 instance: Count::new(instance).unwrap(),
                 version: Count::new(version).unwrap(),
             }),
+        };
+        let undoing = |position| Work {
+            undoes: Some(RefPosition {
+                reference: Text::from(MAIN),
+                position: Count::new(position).unwrap(),
+            }),
+            ..work(1, None)
         };
         let one = work(1, Some(("a", 1, 1)));
         let later = work(1, Some(("a", 1, 2)));
@@ -450,12 +461,15 @@ mod tests {
             work(1, Some(("b", 1, 1))),
             work(1, Some(("a", 2, 1))),
             work(1, None),
+            undoing(1),
+            undoing(2),
         ];
+        assert!(!undoing(1).is_same_landing(&undoing(2)));
         let mut requests = BTreeSet::from([one.request(), later.request()]);
         for other in &others {
             assert!(!one.is_same_landing(other), "{other:?}");
             requests.insert(other.request());
         }
-        assert_eq!(requests.len(), 6);
+        assert_eq!(requests.len(), 8);
     }
 }
