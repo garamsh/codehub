@@ -1,0 +1,212 @@
+/* The checks of a repository, in the shape of checks-1920-dark of the branch design/web-ui. */
+
+.checks {
+	display: flex;
+	height: calc(100vh - 106px);
+	min-height: 480px;
+}
+
+.landed {
+	width: 380px;
+	flex: none;
+	overflow: auto;
+	padding: 12px 8px;
+	border-right: 1px solid var(--border);
+}
+
+.landed h2 {
+	padding: 4px 12px 8px;
+	font-size: 13px;
+	line-height: 19px;
+	font-weight: 400;
+	color: var(--muted-foreground);
+}
+
+.landed .entry {
+	height: 58px;
+	display: flex;
+	align-items: center;
+	gap: 11px;
+	padding: 0 12px;
+	border-radius: 6px;
+}
+
+.landed .entry:hover,
+.landed .entry[aria-current] {
+	background: var(--accent);
+}
+
+.landed .about {
+	flex: 1;
+	min-width: 0;
+}
+
+.landed .message {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	line-height: 21px;
+}
+
+.landed small {
+	display: block;
+	font-size: 13px;
+	line-height: 19px;
+	color: var(--muted-foreground);
+}
+
+.landed .button {
+	margin: 12px 12px 0;
+}
+
+.run {
+	flex: 1;
+	min-width: 0;
+	overflow: auto;
+	padding: 26px 32px;
+}
+
+.run header {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.run h1 {
+	flex: 1;
+	min-width: 0;
+	font-size: 22px;
+	line-height: 30px;
+	font-weight: 650;
+	overflow-wrap: anywhere;
+}
+
+.run .note {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin-top: 18px;
+	padding: 14px 18px;
+	border-radius: 10px;
+	background: oklch(0.74 0.16 25 / 10%);
+	font-size: 15px;
+	overflow-wrap: anywhere;
+}
+
+.run .note ul {
+	margin-top: 6px;
+}
+
+.run .box {
+	margin-top: 22px;
+	overflow: hidden;
+}
+
+.run .box ~ .box {
+	margin-top: 20px;
+}
+
+.ran .result {
+	min-height: 52px;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 0 18px;
+	font-size: 15px;
+}
+
+.ran .result:hover,
+.ran .result[aria-current] {
+	background: var(--accent);
+}
+
+.ran li:not(:last-child) .result {
+	border-bottom: 1px solid var(--border);
+}
+
+/* The turning ring takes the room of a dot. */
+.landed .dot.go,
+.ran .dot.go {
+	margin: 0 -2px;
+}
+
+.ran .dot:not(.ok, .bad, .go),
+.landed .dot:not(.ok, .bad, .go) {
+	border: 1.5px solid var(--muted-foreground);
+}
+
+.ran .name {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.ran small {
+	font-size: 13px;
+	color: var(--muted-foreground);
+	white-space: nowrap;
+}
+
+.run .output {
+	background: var(--sidebar);
+}
+
+.output .bar {
+	height: 48px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 12px 0 18px;
+	border-bottom: 1px solid var(--border);
+}
+
+.output h2 {
+	font-size: 14px;
+	font-weight: 400;
+}
+
+.output .bar span {
+	color: var(--muted-foreground);
+}
+
+.output button {
+	width: 32px;
+	height: 32px;
+	margin-left: auto;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted-foreground);
+	cursor: pointer;
+}
+
+.output pre {
+	max-height: 60vh;
+	overflow: auto;
+	padding: 12px 18px;
+	font:
+		13.5px / 24px "JetBrains Mono",
+		"DejaVu Sans Mono",
+		monospace;
+}
+
+@media (max-width: 900px) {
+	.checks {
+		height: auto;
+		flex-direction: column;
+	}
+
+	.landed {
+		width: auto;
+		max-height: 40vh;
+		border-right: 0;
+		border-bottom: 1px solid var(--border);
+	}
+
+	.run {
+		padding: 20px 16px;
+	}
+}

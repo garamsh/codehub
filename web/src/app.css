@@ -450,6 +450,11 @@ input:focus-visible,
 	border-bottom-color: var(--foreground);
 }
 
+.tabs small {
+	font-size: 13px;
+	color: var(--muted-foreground);
+}
+
 .notice {
 	padding: 36px 32px;
 	font-size: 15px;

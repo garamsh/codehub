@@ -273,6 +273,69 @@ export async function answerApi(page: Page, answers: Answers = {}) {
 	});
 }
 
+/** The checks of a change that was reverted, in the shape of the drawing `checks`. */
+const FAILED_RUN = (
+	[
+		["빌드", "passed", "built", null],
+		["시험", "failed", "test result: FAILED <img src=x>", "landed"],
+		["느린 시험", "timed_out", "", null],
+		["문서 링크", "cancelled", "", null],
+		["배포", "skipped", "", null],
+	] as const
+).map(([name, state, output_tail, outcome]) => ({
+	name,
+	state,
+	output_tail,
+	started_at: state === "skipped" ? null : 0,
+	ended_at: state === "skipped" ? null : 48,
+	revert: outcome && { outcome, changeset: address(300) },
+}));
+
+/** The open proposals of the drawing `changes`. */
+const PROPOSALS = [
+	{
+		name: "database-version",
+		by: "Jin",
+		message:
+			'PostgreSQL이 18보다 낮으면 시작 전에 알리기\n\n설명 <img src=x onerror="window.ran = 1">',
+		age: 20 * MINUTE,
+		files: 2,
+		added: 118,
+		removed: 3,
+		conflicts: [] as string[] | null,
+	},
+	{
+		name: "install/pictures",
+		by: "박",
+		message: "첫 설치 안내에 그림 더하기",
+		age: 2 * HOUR,
+		files: 4,
+		added: 36,
+		removed: 8,
+		conflicts: ["docs/first.md"],
+	},
+];
+
+function proposal(each: (typeof PROPOSALS)[number]) {
+	const { id, author, actor, timestamp, message } = changeset(LANDED, {
+		...each,
+		state: "none",
+	});
+	const { name, files, added, removed, conflicts } = each;
+	return {
+		name,
+		changeset: id,
+		author,
+		actor,
+		timestamp,
+		message,
+		files,
+		added,
+		removed,
+		conflicts,
+	};
+}
+
 /** The body of `path`, null where it is forbidden, undefined where there is nothing. */
 function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	const [orgs, org, repos, name, what, id, view] = path.split("/");
@@ -313,6 +376,41 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	if (!repo) {
 		return undefined;
 	}
+	if (what === "proposals") {
+		if (id === undefined) {
+			return { proposals: PROPOSALS.map(proposal), next: null };
+		}
+		if (id !== "plan" || query.get("name") !== "database-version") {
+			return undefined;
+		}
+		return {
+			checks: [
+				["빌드와 시험", "run"],
+				["DB 시험", "cached"],
+				["문서 링크", null],
+			].map(([check, outcome]) => ({ name: check, outcome })),
+		};
+	}
+	if (what === "changesets" && view === "checks") {
+		if (id === address(200)) {
+			return { planned: false, checks: [] };
+		}
+		if (id === address(201)) {
+			return { checks: FAILED_RUN };
+		}
+		return {
+			checks: [
+				{
+					name: "빌드와 시험",
+					state: "passed",
+					output_tail: "",
+					started_at: 0,
+					ended_at: 360,
+					revert: null,
+				},
+			],
+		};
+	}
 	if (what === undefined) {
 		return {
 			name,
@@ -324,6 +422,8 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 		return {
 			refs: [
 				{ name: "main", changeset: address(index + 1) },
+				{ name: "proposal/database-version", changeset: LANDED },
+				{ name: "proposal/install/pictures", changeset: LANDED },
 				{ name: "release/v0.1.0-dev.6", changeset: address(100) },
 			],
 		};

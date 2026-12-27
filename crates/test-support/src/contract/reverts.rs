@@ -55,6 +55,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             objects: harness.objects().clone(),
             derived: harness.derived().clone(),
             commits: harness.commits().clone(),
+            holds: harness.holds().clone(),
             landings: failing,
             log: harness.log().clone(),
             directory: harness.directory().clone(),
