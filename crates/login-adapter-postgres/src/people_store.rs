@@ -1,6 +1,7 @@
 //! The people's state in the tables of schema `login`, which answer the provider's
 //! [`Directory`] too.
 
+use login::domain::passkey::credential::CredentialId;
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::{Person, PersonName};
@@ -34,10 +35,14 @@ fn unavailable(error: sqlx::Error) -> PeopleStoreError {
     PeopleStoreError::Unavailable(error.to_string())
 }
 
+/// The failure of a stored `what` that does not read back.
+fn unreadable(what: &str) -> PeopleStoreError {
+    PeopleStoreError::Unavailable(format!("the stored {what} does not read back"))
+}
+
 /// The stored text of column `what` read back as `T`.
 fn parse<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, PeopleStoreError> {
-    text.parse()
-        .map_err(|_| PeopleStoreError::Unavailable(format!("the stored {what} does not read back")))
+    text.parse().map_err(|_| unreadable(what))
 }
 
 /// A row of `people`: subject, name, whether an admin, whether suspended, and when created.
@@ -119,16 +124,43 @@ async fn start_session(
         .await
         .map_err(unavailable)?;
     sqlx::query(
-        "insert into login.sessions (token_hash, subject, expires_at, authenticated_at) \
-         values ($1, $2::uuid, $3, $4)",
+        "insert into login.sessions \
+         (token_hash, subject, expires_at, authenticated_at, passkey, signed_in_for) \
+         values ($1, $2::uuid, $3, $4, $5, $6)",
     )
     .bind(session.token.as_bytes().as_slice())
     .bind(subject.to_string())
     .bind(session.expires_at)
     .bind(session.authenticated_at)
+    .bind(session.passkey.as_ref().map(CredentialId::as_bytes))
+    .bind(
+        session
+            .signed_in_for
+            .as_ref()
+            .map(|request| request.as_bytes().as_slice()),
+    )
     .execute(connection)
     .await
     .map_err(unavailable)?;
+    Ok(())
+}
+
+/// Forgets the device authorizations and authorization codes the person named `subject` approved,
+/// on `connection`. Taken before the grants, as a redemption takes a code's row before its grant's.
+async fn forget_approvals(
+    connection: &mut PgConnection,
+    subject: &Subject,
+) -> Result<(), PeopleStoreError> {
+    sqlx::query("delete from login.device_authorizations where subject = $1::uuid")
+        .bind(subject.to_string())
+        .execute(&mut *connection)
+        .await
+        .map_err(unavailable)?;
+    sqlx::query("delete from login.authorization_codes where subject = $1::uuid")
+        .bind(subject.to_string())
+        .execute(connection)
+        .await
+        .map_err(unavailable)?;
     Ok(())
 }
 
@@ -185,6 +217,16 @@ impl PeopleStore for PostgresPeopleStore {
         .await
         .map_err(unavailable)?;
         row.map(person).transpose()
+    }
+
+    async fn people(&self) -> Result<Vec<Person>, PeopleStoreError> {
+        let rows: Vec<PersonRow> = sqlx::query_as(
+            "select subject::text, name, admin, suspended, created_at from login.people",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(unavailable)?;
+        rows.into_iter().map(person).collect()
     }
 
     async fn put_invitation(
@@ -306,6 +348,20 @@ impl PeopleStore for PostgresPeopleStore {
         if !in_good_standing(&mut transaction, &subject.to_string()).await? {
             return Ok(false);
         }
+        // A deletion of the passkey waits for the person's row, held above, so the passkey found
+        // here is kept until the session is, which the deletion then ends.
+        if let Some(passkey) = &session.passkey {
+            let kept: bool = sqlx::query_scalar(
+                "select exists (select 1 from login.passkeys where credential_id = $1)",
+            )
+            .bind(passkey.as_bytes())
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+            if !kept {
+                return Ok(false);
+            }
+        }
         start_session(&mut transaction, subject, session, now).await?;
         transaction.commit().await.map_err(unavailable)?;
         Ok(true)
@@ -338,8 +394,18 @@ impl PeopleStore for PostgresPeopleStore {
         token: &SecretHash,
         now: i64,
     ) -> Result<Option<(Session, Person)>, PeopleStoreError> {
-        let row: Option<(i64, Option<i64>, String, String, bool, bool, i64)> = sqlx::query_as(
-            "select s.expires_at, s.authenticated_at, \
+        type Row = (
+            i64,
+            Option<i64>,
+            Option<Vec<u8>>,
+            String,
+            String,
+            bool,
+            bool,
+            i64,
+        );
+        let row: Option<Row> = sqlx::query_as(
+            "select s.expires_at, s.authenticated_at, s.signed_in_for, \
                p.subject::text, p.name, p.admin, p.suspended, p.created_at \
              from login.sessions s join login.people p on p.subject = s.subject \
              where s.token_hash = $1 and s.expires_at > $2 and not p.suspended",
@@ -349,7 +415,16 @@ impl PeopleStore for PostgresPeopleStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(unavailable)?;
-        let Some((expires_at, authenticated_at, subject, name, admin, suspended, created_at)) = row
+        let Some((
+            expires_at,
+            authenticated_at,
+            signed_in_for,
+            subject,
+            name,
+            admin,
+            suspended,
+            created_at,
+        )) = row
         else {
             return Ok(None);
         };
@@ -359,6 +434,10 @@ impl PeopleStore for PostgresPeopleStore {
             subject: person.subject,
             authenticated_at,
             expires_at,
+            signed_in_for: signed_in_for
+                .map(|kept| <[u8; 32]>::try_from(kept).map(SecretHash::from_bytes))
+                .transpose()
+                .map_err(|_| unreadable("session's request"))?,
         };
         Ok(Some((session, person)))
     }
@@ -399,6 +478,7 @@ impl PeopleStore for PostgresPeopleStore {
             .execute(&mut *transaction)
             .await
             .map_err(unavailable)?;
+        forget_approvals(&mut transaction, subject).await?;
         sqlx::query("update login.grants set revoked = true where subject = $1::uuid")
             .bind(subject.to_string())
             .execute(&mut *transaction)
@@ -423,6 +503,8 @@ impl PeopleStore for PostgresPeopleStore {
             .execute(&mut *transaction)
             .await
             .map_err(unavailable)?;
+        // One whose session was read just before the suspension is recorded after it.
+        forget_approvals(&mut transaction, subject).await?;
         transaction.commit().await.map_err(unavailable)?;
         Ok(StandingChange::Made)
     }

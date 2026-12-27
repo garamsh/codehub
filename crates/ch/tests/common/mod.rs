@@ -191,6 +191,7 @@ async fn bind(
     let router = adapter_http::router(ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
+        repository_list: Arc::new(assembly.repository_list()),
         members: Arc::new(assembly.members()),
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
@@ -492,6 +493,22 @@ impl Server {
     /// definitions do not parse from a format of their own.
     pub fn teach_checks(&self, text: &str, definitions: Vec<CheckDefinition>) {
         self.stores.definitions.teach(text, Ok(definitions));
+    }
+
+    /// Creates the repositories `names` in `org` straight in the server's directory.
+    ///
+    /// # Panics
+    ///
+    /// Panics when one is not created.
+    pub async fn create_repositories(&self, org: &str, names: &[String]) {
+        let organisation: OrganisationName = org.parse().unwrap();
+        for name in names {
+            self.stores
+                .directory
+                .create_repository(&organisation, &name.parse().unwrap())
+                .await
+                .unwrap();
+        }
     }
 
     /// The message of the changeset `id` of `<org>/app`, as the server's log holds it.

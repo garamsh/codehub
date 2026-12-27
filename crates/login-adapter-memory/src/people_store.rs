@@ -1,9 +1,10 @@
 //! The people's state in a mutex, forgotten with the process; it answers the provider's
 //! [`Directory`] too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use login::domain::passkey::credential::CredentialId;
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::{Person, PersonName};
@@ -28,9 +29,18 @@ struct State {
     people: HashMap<Subject, Person>,
     invitations: Vec<Invitation>,
     codes: HashMap<SecretHash, Subject>,
-    sessions: HashMap<SecretHash, Session>,
+    sessions: HashMap<SecretHash, KeptSession>,
+    /// The passkeys deleted, which sign nobody in any more.
+    deleted_passkeys: HashSet<CredentialId>,
     /// When each attempt counted under a key was admitted, and when it stops being counted.
     attempts: HashMap<AttemptKey, Vec<Attempt>>,
+}
+
+/// A session, and the passkey it was signed in with, where it was with one.
+#[derive(Clone, Debug)]
+struct KeptSession {
+    session: Session,
+    passkey: Option<CredentialId>,
 }
 
 /// An attempt as it is counted.
@@ -56,6 +66,26 @@ impl MemoryPeopleStore {
             self.grants.suspend(&person.subject);
         }
         self.state().people.insert(person.subject, person);
+    }
+
+    /// Ends the sessions signed in with the passkey `id` of the person named `subject`, and starts
+    /// no more; where it `is_last`, only while the person has an unused recovery code. Whether it
+    /// did.
+    pub(crate) fn forget_passkey(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+        is_last: bool,
+    ) -> bool {
+        let mut state = self.state();
+        if is_last && !state.codes.values().any(|holder| holder == subject) {
+            return false;
+        }
+        state
+            .sessions
+            .retain(|_, kept| kept.passkey.as_ref() != Some(id));
+        state.deleted_passkeys.insert(id.clone());
+        true
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -88,14 +118,19 @@ impl State {
 
     /// Keeps `session` for `subject`, and forgets the sessions that ended by `now`.
     fn start_session(&mut self, subject: Subject, session: &SessionStart, now: i64) {
-        self.sessions.retain(|_, kept| kept.expires_at > now);
+        self.sessions
+            .retain(|_, kept| kept.session.expires_at > now);
         self.sessions.insert(
             session.token,
-            Session {
-                token: session.token,
-                subject,
-                authenticated_at: Some(session.authenticated_at),
-                expires_at: session.expires_at,
+            KeptSession {
+                session: Session {
+                    token: session.token,
+                    subject,
+                    authenticated_at: Some(session.authenticated_at),
+                    expires_at: session.expires_at,
+                    signed_in_for: session.signed_in_for,
+                },
+                passkey: session.passkey.clone(),
             },
         );
     }
@@ -135,6 +170,10 @@ impl State {
 impl PeopleStore for MemoryPeopleStore {
     async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError> {
         Ok(self.state().people.get(subject).cloned())
+    }
+
+    async fn people(&self) -> Result<Vec<Person>, PeopleStoreError> {
+        Ok(self.state().people.values().cloned().collect())
     }
 
     async fn put_invitation(
@@ -215,7 +254,8 @@ impl PeopleStore for MemoryPeopleStore {
         now: i64,
     ) -> Result<bool, PeopleStoreError> {
         let mut state = self.state();
-        if !state.in_good_standing(subject) {
+        let deleted = |id| state.deleted_passkeys.contains(id);
+        if !state.in_good_standing(subject) || session.passkey.as_ref().is_some_and(deleted) {
             return Ok(false);
         }
         state.start_session(*subject, session, now);
@@ -244,13 +284,14 @@ impl PeopleStore for MemoryPeopleStore {
         Ok(state
             .sessions
             .get(token)
+            .map(|kept| kept.session)
             .filter(|session| session.expires_at > now)
             .and_then(|session| {
                 state
                     .people
                     .get(&session.subject)
                     .filter(|person| !person.suspended)
-                    .map(|person| (*session, person.clone()))
+                    .map(|person| (session, person.clone()))
             }))
     }
 
@@ -274,7 +315,7 @@ impl PeopleStore for MemoryPeopleStore {
         }
         state
             .sessions
-            .retain(|_, session| session.subject != *subject);
+            .retain(|_, kept| kept.session.subject != *subject);
         state
             .invitations
             .retain(|invitation| invitation.invited_by != Some(*subject));

@@ -198,6 +198,29 @@ pub trait Membership: Send + Sync {
         repository: RepositoryId,
         public: bool,
     ) -> Result<(), MembershipError>;
+
+    /// At most `count` organisations in which `principal` holds a role, in name order, starting
+    /// after the name `after` where it is given.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn organisations_of(
+        &self,
+        principal: PrincipalId,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, MembershipError>;
+
+    /// Whether each of `repositories` is public, in the order given.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`MembershipError`].
+    async fn public_among(
+        &self,
+        repositories: &[RepositoryId],
+    ) -> Result<Vec<bool>, MembershipError>;
 }
 
 /// Why membership refused or did not answer.

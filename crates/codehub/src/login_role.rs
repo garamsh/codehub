@@ -331,6 +331,14 @@ impl LoginOptions {
         )?
         .parse::<Audience>()
         .map_err(|error| Error::Login(format!("CODEHUB_LOGIN_AUDIENCE: {error}")))?;
+        // An ID token's audience is its client's id, so one named as the core's would have the
+        // core take ID tokens for access tokens.
+        if [CH_CLIENT, WEB_CLIENT].contains(&audience.as_str()) {
+            return Err(Error::Login(format!(
+                "CODEHUB_LOGIN_AUDIENCE: {} is a client's id, which is the audience of its ID tokens",
+                audience.as_str()
+            )));
+        }
         let url = url_of(&self.login_postgres_url)?.clone();
         let client_id = require(
             &self.login_introspection_client_id,
@@ -424,6 +432,7 @@ pub(crate) async fn invite_admin(options: &LoginInviteAdminOptions) -> Result<()
         .map_err(|error| match error {
             PeopleError::InvalidName(reason) => Error::Login(format!("--name: {reason}")),
             error @ (PeopleError::NotSignedIn
+            | PeopleError::NotRecent
             | PeopleError::NotAdmin
             | PeopleError::UnknownInvitation
             | PeopleError::UnknownPerson
@@ -495,7 +504,8 @@ pub(crate) async fn server(options: &LoginOptions) -> Result<(SocketAddr, axum::
         tokens: provider.clone(),
         introspection: provider,
         people,
-        passkeys,
+        passkeys: passkeys.clone(),
+        own_passkeys: passkeys,
         relying_party: configured.relying_party,
         trusted_proxies: configured.trusted_proxies,
         signer,
@@ -670,6 +680,22 @@ mod tests {
             matches!(&next, Some(Error::Login(reason)) if reason.contains("CODEHUB_LOGIN_KEY_FILE")),
             "{next:?}"
         );
+    }
+
+    #[test]
+    fn refuses_an_audience_that_is_a_clients_id() {
+        for audience in ["ch", "codehub-web"] {
+            let refused = LoginOptions {
+                login_audience: Some(audience.to_owned()),
+                ..options(Some("https://login.example.com"))
+            }
+            .configure()
+            .err();
+            assert!(
+                matches!(&refused, Some(Error::Login(reason)) if reason.starts_with("CODEHUB_LOGIN_AUDIENCE")),
+                "{audience}: {refused:?}"
+            );
+        }
     }
 
     #[test]

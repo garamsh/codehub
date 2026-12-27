@@ -275,7 +275,17 @@ web:
   sealer: file
   keySecret: {name: "", key: key}
   transitKey: codehub-web
+  # The Transit role the pod logs in as, where the sealer or the client's signer is transit.
   transitRole: ""
+  # How the role authenticates to the issuer: empty, a public client; private-key-jwt, by
+  # assertions signed by clientSigner: file, the PEM PKCS#8 key of clientKeySecret, with the kid
+  # clientKeyId where the issuer knows it by another name than its thumbprint; or transit, the
+  # Transit key clientTransitKey (codehub-web-client where empty).
+  clientAuth: ""
+  clientSigner: ""
+  clientKeySecret: {name: "", key: key}
+  clientKeyId: ""
+  clientTransitKey: ""
   replicas: 2
   resources:
     requests: {cpu: 50m, memory: 64Mi}

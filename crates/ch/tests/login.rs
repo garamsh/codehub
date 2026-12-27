@@ -4,7 +4,11 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -13,7 +17,7 @@ use serde_json::{Value, json};
 pub mod common;
 
 #[cfg(test)]
-use common::{Server, User, serve};
+use common::{Server, User, serve, unique};
 
 /// Serves an issuer whose device grant is approved at once and answers `token`, and returns its
 /// URL.
@@ -124,6 +128,293 @@ async fn stores_nothing_where_the_server_cannot_say_who_logged_in() {
 
     assert_eq!(run.code, Some(3), "{}", run.stderr);
     assert!(!user.state_file().exists());
+}
+
+/// An issuer that gives refresh tokens, `r-1`, `r-2` and so on, takes each once and revokes the
+/// login where one comes again, as codehub's login module does.
+#[cfg(test)]
+struct Renewing {
+    /// The access token of the login, and the one of every renewal.
+    tokens: (String, String),
+    /// How long the login's access token lasts, in seconds; a renewal's lasts an hour.
+    expires_in: u64,
+    /// Whether the client may not ask for `offline_access`, which is advertised still.
+    refuses_offline_access: bool,
+    /// The status and error every renewal is answered with, where not with tokens.
+    fails_with: Mutex<Option<(StatusCode, &'static str)>>,
+    /// The bodies asked with, the device authorization endpoint's and the token endpoint's.
+    asked: Mutex<Vec<String>>,
+    /// How many refresh tokens were given, the last of which is taken; none once revoked.
+    given: Mutex<Option<usize>>,
+}
+
+#[cfg(test)]
+impl Renewing {
+    fn new(server: &Server, expires_in: u64) -> Self {
+        Self {
+            tokens: (server.token("ada"), server.token("renewed")),
+            expires_in,
+            refuses_offline_access: false,
+            fails_with: Mutex::default(),
+            asked: Mutex::default(),
+            given: Mutex::new(Some(0)),
+        }
+    }
+
+    /// Serves the issuer: its URL.
+    async fn serve(self: &Arc<Self>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let discovery = json!({
+            "device_authorization_endpoint": format!("{url}/device"),
+            "token_endpoint": format!("{url}/token"),
+            "scopes_supported": ["openid", "offline_access"],
+        });
+        let router = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(move || async move { Json(discovery) }),
+            )
+            .route("/device", post(Self::authorize))
+            .route("/token", post(Self::token))
+            .with_state(self.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        url
+    }
+
+    async fn authorize(State(issuer): State<Arc<Self>>, body: String) -> (StatusCode, Json<Value>) {
+        let refused = issuer.refuses_offline_access && body.contains("offline_access");
+        issuer.asked.lock().unwrap().push(body);
+        if refused {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "invalid_scope"})),
+            );
+        }
+        let authorization = json!({
+            "device_code": "device",
+            "user_code": "CODE",
+            "verification_uri": "http://issuer.test/verify",
+            "expires_in": 60,
+            "interval": 0,
+        });
+        (StatusCode::OK, Json(authorization))
+    }
+
+    async fn token(State(issuer): State<Arc<Self>>, body: String) -> (StatusCode, Json<Value>) {
+        issuer.asked.lock().unwrap().push(body.clone());
+        let renews = body.starts_with("grant_type=refresh_token&");
+        if renews {
+            // Long enough for another run to come while this one waits.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Some((status, error)) = *issuer.fails_with.lock().unwrap() {
+                return (status, Json(json!({"error": error})));
+            }
+        }
+        let mut given = issuer.given.lock().unwrap();
+        let current = given.map(|count| format!("&refresh_token=r-{count}&"));
+        if renews && !current.is_some_and(|current| body.contains(&current)) {
+            *given = None;
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "invalid_grant"})),
+            );
+        }
+        let count = given.unwrap() + 1;
+        *given = Some(count);
+        let (token, expires_in) = if renews {
+            (&issuer.tokens.1, 3_600)
+        } else {
+            (&issuer.tokens.0, issuer.expires_in)
+        };
+        let tokens = json!({
+            "access_token": token,
+            "refresh_token": format!("r-{count}"),
+            "expires_in": expires_in,
+        });
+        (StatusCode::OK, Json(tokens))
+    }
+
+    /// How many renewals were asked for.
+    fn renewals(&self) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|body| body.starts_with("grant_type=refresh_token&"))
+            .count()
+    }
+}
+
+/// A user logged in to `server` at `issuer`.
+#[cfg(test)]
+async fn logged_in(server: &Server, issuer: &Arc<Renewing>) -> User {
+    let user = User::logged_out();
+    let issuer = issuer.serve().await;
+    user.ok(&["login", server.url(), "--issuer", &issuer]).await;
+    user
+}
+
+/// The state `user` keeps.
+#[cfg(test)]
+fn state(user: &User) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(user.state_file()).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn runs_at_once_renew_a_token_about_to_expire_once_between_them() {
+    let server = serve().await;
+    let issuer = Arc::new(Renewing::new(&server, 30));
+    let ada = logged_in(&server, &issuer).await;
+    assert_eq!(state(&ada)["token"], "opaque-ada");
+    assert_eq!(state(&ada)["refresh"]["refresh_token"], "r-1");
+
+    let names: Vec<String> = (0..4).map(|_| unique("org")).collect();
+    let create = |name: &str| {
+        ada.command(&["org", "create", name])
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+    };
+    let (a, b, c, d) = tokio::join!(
+        create(&names[0]),
+        create(&names[1]),
+        create(&names[2]),
+        create(&names[3])
+    );
+    for run in [a, b, c, d] {
+        let run = run.unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    // The next run finds the renewed token, which is not due.
+    ada.ok(&["org", "create", &unique("org")]).await;
+
+    assert_eq!(issuer.renewals(), 1);
+    assert_eq!(state(&ada)["token"], "opaque-renewed");
+    assert_eq!(state(&ada)["refresh"]["refresh_token"], "r-2");
+}
+
+#[tokio::test]
+async fn a_repository_selected_while_the_token_is_renewed_brings_no_used_refresh_token_back() {
+    let server = serve().await;
+    let issuer = Arc::new(Renewing::new(&server, 30));
+    let ada = logged_in(&server, &issuer).await;
+
+    let organisation = unique("org");
+    let renewing = ada
+        .command(&["org", "create", &organisation])
+        .spawn()
+        .unwrap();
+    let asked = async {
+        while issuer.renewals() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), asked)
+        .await
+        .expect("no renewal was asked for");
+    ada.ok(&["use", "acme/app"]).await;
+    assert!(renewing.wait_with_output().await.unwrap().status.success());
+
+    let state = state(&ada);
+    assert_eq!(state["repository"], "acme/app");
+    assert_eq!(state["token"], "opaque-renewed");
+    assert_eq!(state["refresh"]["refresh_token"], "r-2");
+}
+
+#[tokio::test]
+async fn a_login_the_issuer_refuses_to_renew_is_forgotten() {
+    let server = serve().await;
+    let issuer = Arc::new(Renewing::new(&server, 30));
+    let ada = logged_in(&server, &issuer).await;
+    ada.ok(&["use", "acme/app"]).await;
+    *issuer.given.lock().unwrap() = None;
+
+    for renewals in [1, 1] {
+        let run = ada.ch(&["org", "create", &unique("org")]).await;
+        assert_eq!(run.code, Some(3), "{}", run.stderr);
+        assert!(run.stderr.contains("run `ch login`"), "{}", run.stderr);
+        assert_eq!(issuer.renewals(), renewals);
+    }
+
+    let state = state(&ada);
+    assert_eq!(state.get("token"), None);
+    assert_eq!(state.get("refresh"), None);
+    // The control: what is not the login stays.
+    assert_eq!(state["repository"], "acme/app");
+}
+
+#[tokio::test]
+async fn a_renewal_that_fails_for_any_reason_but_invalid_grant_ends_no_login_and_is_told() {
+    let server = serve().await;
+    let unavailable = (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    let unknown_client = (StatusCode::UNAUTHORIZED, "invalid_client");
+    let bad_request = (StatusCode::BAD_REQUEST, "invalid_request");
+    // A token that has not expired yet is used as it is; without one the command fails.
+    for (expires_in, answer, code) in [
+        (30, unavailable, 0),
+        (0, unavailable, 1),
+        (30, unknown_client, 0),
+        (0, unknown_client, 1),
+        (30, bad_request, 0),
+        (0, bad_request, 1),
+    ] {
+        let issuer = Arc::new(Renewing::new(&server, expires_in));
+        let ada = logged_in(&server, &issuer).await;
+        *issuer.fails_with.lock().unwrap() = Some(answer);
+
+        let run = ada.ch(&["org", "create", &unique("org")]).await;
+
+        assert_eq!(run.code, Some(code), "{answer:?}: {}", run.stderr);
+        assert!(run.stderr.contains("cannot renew"), "{}", run.stderr);
+        assert!(run.stderr.contains(answer.1), "{}", run.stderr);
+        assert_eq!(state(&ada)["token"], "opaque-ada");
+        assert_eq!(state(&ada)["refresh"]["refresh_token"], "r-1");
+    }
+}
+
+#[tokio::test]
+async fn logs_in_without_a_scope_the_issuer_advertises_and_refuses() {
+    let server = serve().await;
+    for (refuses_offline_access, scopes) in [
+        (false, &["openid%20offline_access"][..]),
+        (true, &["openid%20offline_access", "openid"]),
+    ] {
+        let issuer = Arc::new(Renewing {
+            refuses_offline_access,
+            ..Renewing::new(&server, 30)
+        });
+        logged_in(&server, &issuer).await;
+
+        let asked = issuer.asked.lock().unwrap();
+        let asked: Vec<_> = asked
+            .iter()
+            .filter(|body| body.starts_with("client_id="))
+            .cloned()
+            .collect();
+        let expected: Vec<_> = scopes
+            .iter()
+            .map(|scope| format!("client_id=ch&scope={scope}"))
+            .collect();
+        assert_eq!(asked, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_state_file_from_before_renewals_is_read_and_used() {
+    let server = serve().await;
+    let ada = User::logged_out();
+    std::fs::create_dir_all(ada.state_file().parent().unwrap()).unwrap();
+    let written = json!({"server": server.url(), "token": server.token("ada")});
+    std::fs::write(ada.state_file(), written.to_string()).unwrap();
+
+    ada.ok(&["org", "create", &unique("org")]).await;
+    ada.ok(&["use", "acme/app"]).await;
+
+    assert_eq!(state(&ada)["token"], "opaque-ada");
 }
 
 #[cfg(test)]

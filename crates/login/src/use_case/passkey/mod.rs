@@ -11,13 +11,14 @@ use crate::domain::passkey::public_key::ALGORITHMS;
 use crate::domain::passkey::relying_party::RelyingParty;
 use crate::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 use crate::domain::people::person::Person;
-use crate::domain::people::session::SessionStart;
+use crate::domain::people::session::{Session, SessionStart};
 use crate::domain::provider::secret::{Secret, SecretHash};
-use crate::port::driven::passkey::passkey_store::PasskeyStore;
+use crate::port::driven::passkey::passkey_store::{Deletion, PasskeyStore};
 use crate::port::driven::people::people_store::PeopleStore;
 use crate::port::driving::passkey::ceremonies::{
     Ceremonies, CreationOptions, PasskeyError, RequestOptions, SignInStart,
 };
+use crate::port::driving::passkey::own_passkeys::OwnPasskeys;
 use crate::use_case::provider::random;
 
 /// The relying party the ceremonies are checked against and how long what they hand out lasts.
@@ -52,8 +53,8 @@ impl PasskeySettings {
     }
 }
 
-/// The passkey use cases: [`Ceremonies`] over a [`PasskeyStore`], signing people in through the
-/// [`PeopleStore`].
+/// The passkey use cases: [`Ceremonies`] and [`OwnPasskeys`] over a [`PasskeyStore`], signing
+/// people in through the [`PeopleStore`].
 pub struct Passkeys {
     store: Arc<dyn PasskeyStore>,
     people: Arc<dyn PeopleStore>,
@@ -75,15 +76,33 @@ impl Passkeys {
         }
     }
 
-    /// The person `session` signs in, or [`PasskeyError::NotSignedIn`].
-    async fn person_of(&self, session: &SecretHash, now: i64) -> Result<Person, PasskeyError> {
-        let kept = self
-            .people
+    /// The session kept under `session` and the person it signs in, or
+    /// [`PasskeyError::NotSignedIn`].
+    async fn session_of(
+        &self,
+        session: &SecretHash,
+        now: i64,
+    ) -> Result<(Session, Person), PasskeyError> {
+        self.people
             .session(session, now)
             .await
-            .map_err(PasskeyError::People)?;
-        kept.map(|(_, person)| person)
+            .map_err(PasskeyError::People)?
             .ok_or(PasskeyError::NotSignedIn)
+    }
+
+    /// The person `session` signs in where they signed in lately enough to change their passkeys,
+    /// or [`PasskeyError::NotRecent`].
+    async fn recent_person_of(
+        &self,
+        session: &SecretHash,
+        now: i64,
+    ) -> Result<Person, PasskeyError> {
+        let (session, person) = self.session_of(session, now).await?;
+        if session.is_recent(now) {
+            Ok(person)
+        } else {
+            Err(PasskeyError::NotRecent)
+        }
     }
 
     /// Keeps a new ceremony for `purpose` under `key`: its challenge.
@@ -138,15 +157,18 @@ impl Ceremonies for Passkeys {
         now: i64,
     ) -> Result<CreationOptions, PasskeyError> {
         let key = SecretHash::of(session);
-        let person = self.person_of(&key, now).await?;
+        let person = self.recent_person_of(&key, now).await?;
         let challenge = self
             .start(key, Purpose::Register(person.subject), now)
             .await?;
         let exclude = self
             .store
-            .credential_ids(&person.subject)
+            .credentials(&person.subject)
             .await
-            .map_err(PasskeyError::Store)?;
+            .map_err(PasskeyError::Store)?
+            .into_iter()
+            .map(|credential| credential.id)
+            .collect();
         Ok(CreationOptions {
             challenge,
             rp_id: self.settings.relying_party.id().to_owned(),
@@ -166,7 +188,7 @@ impl Ceremonies for Passkeys {
         now: i64,
     ) -> Result<CredentialId, PasskeyError> {
         let key = SecretHash::of(session);
-        let person = self.person_of(&key, now).await?;
+        let (_, person) = self.session_of(&key, now).await?;
         let challenge = self
             .take(&key, Purpose::Register(person.subject), now)
             .await?;
@@ -228,6 +250,7 @@ impl Ceremonies for Passkeys {
         &self,
         ceremony: &str,
         response: &AssertionResponse,
+        request: Option<&str>,
         now: i64,
     ) -> Result<Secret, PasskeyError> {
         let challenge = self
@@ -270,6 +293,8 @@ impl Ceremonies for Passkeys {
             token: token.hash(),
             authenticated_at: now,
             expires_at: now + i64::from(self.settings.session_lifetime),
+            passkey: Some(id),
+            signed_in_for: request.map(SecretHash::of),
         };
         if self
             .people
@@ -280,6 +305,51 @@ impl Ceremonies for Passkeys {
             Ok(token)
         } else {
             Err(PasskeyError::UnknownCredential)
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl OwnPasskeys for Passkeys {
+    async fn list(&self, session: &str, now: i64) -> Result<Vec<Credential>, PasskeyError> {
+        let (_, person) = self.session_of(&SecretHash::of(session), now).await?;
+        self.store
+            .credentials(&person.subject)
+            .await
+            .map_err(PasskeyError::Store)
+    }
+
+    async fn rename(
+        &self,
+        session: &str,
+        id: &CredentialId,
+        name: &PasskeyName,
+        now: i64,
+    ) -> Result<(), PasskeyError> {
+        let (_, person) = self.session_of(&SecretHash::of(session), now).await?;
+        if self
+            .store
+            .rename_credential(&person.subject, id, name)
+            .await
+            .map_err(PasskeyError::Store)?
+        {
+            Ok(())
+        } else {
+            Err(PasskeyError::UnknownCredential)
+        }
+    }
+
+    async fn delete(&self, session: &str, id: &CredentialId, now: i64) -> Result<(), PasskeyError> {
+        let person = self.recent_person_of(&SecretHash::of(session), now).await?;
+        match self
+            .store
+            .delete_credential(&person.subject, id)
+            .await
+            .map_err(PasskeyError::Store)?
+        {
+            Deletion::Deleted => Ok(()),
+            Deletion::Unknown => Err(PasskeyError::UnknownCredential),
+            Deletion::LastWithoutRecoveryCode => Err(PasskeyError::LastPasskey),
         }
     }
 }

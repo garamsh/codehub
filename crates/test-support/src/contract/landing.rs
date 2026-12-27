@@ -347,6 +347,7 @@ async fn land_through<H: Deployment>(
             holds: harness.holds().clone(),
             log: log.clone(),
             derived: harness.derived().clone(),
+            commits: harness.commits().clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -676,6 +677,7 @@ async fn most_landing_at_once<H: Deployment>(
             holds: harness.holds().clone(),
             log: log.clone(),
             derived: harness.derived().clone(),
+            commits: harness.commits().clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -734,6 +736,7 @@ fn service_over<H: Deployment>(harness: &H, log: Arc<dyn ChangesetLog>) -> Sourc
             holds: harness.holds().clone(),
             log,
             derived: harness.derived().clone(),
+            commits: harness.commits().clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -914,9 +917,9 @@ impl ChangesetLog for CountsReads {
     }
 }
 
-/// An attempt at a landing reads the chain from its base to `main` in one call, however many
-/// changesets `main` is ahead.
-pub async fn an_attempt_reads_the_chain_from_its_base_to_main_in_one_call<H: Deployment>() {
+/// An attempt at a landing reads no changeset between its base and `main`, however many `main` is
+/// ahead: what `main` changed is the difference of the folders.
+pub async fn an_attempt_reads_no_changeset_between_its_base_and_main<H: Deployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
@@ -942,10 +945,44 @@ pub async fn an_attempt_reads_the_chain_from_its_base_to_main_in_one_call<H: Dep
     let landed = service.land(&ada, repo.id, &late, landing).await.unwrap();
 
     assert_eq!(repo.main().await, Some(landed));
-    assert_eq!(log.chains.load(Ordering::SeqCst), 1);
+    assert_eq!(log.chains.load(Ordering::SeqCst), 0);
     assert_eq!(log.gets.load(Ordering::SeqCst), 0);
     assert_eq!(repo.read("z").await.as_deref(), Some("z1\n"));
     assert_eq!(repo.read("one").await.as_deref(), Some("x\n"));
+}
+
+/// A path that `main` changed and then put back as it was in the draft's base does not meet the
+/// draft's change of it; one that `main` left changed does.
+pub async fn a_path_main_put_back_since_the_base_does_not_conflict<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    seed(&repo, &ada, &[("d/a", "a0\n"), ("d/b", "b0\n")]).await;
+    let (late, clashing) = (draft("late"), draft("clashing"));
+    repo.stage(&ada, &late, &[("d/a", "late\n")]).await;
+    repo.stage(&ada, &clashing, &[("d/b", "late\n")]).await;
+    for (n, (path, content)) in [("d/a", "a1\n"), ("d/a", "a0\n"), ("d/b", "b1\n")]
+        .into_iter()
+        .enumerate()
+    {
+        let ahead = draft(&format!("ahead-{n}"));
+        repo.stage(&ada, &ahead, &[(path, content)]).await;
+        repo.land(&ada, &ahead, "ahead").await.unwrap();
+    }
+
+    repo.land(&ada, &late, "late").await.unwrap();
+    let refused = repo.land(&ada, &clashing, "clashing").await;
+
+    assert_eq!(repo.read("d/a").await.as_deref(), Some("late\n"));
+    assert_eq!(
+        refused,
+        Err(SourceControlError::Land(LandError::Conflicts(
+            BTreeMap::from([(
+                "d/b".parse().unwrap(),
+                PathConflict::File(FileConflict::Lines)
+            )])
+        )))
+    );
 }
 
 /// The first-parent chain runs from `head` back to `base`, exclusive, newest first, and follows

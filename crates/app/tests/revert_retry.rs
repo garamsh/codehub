@@ -185,6 +185,7 @@ async fn report(
         PostLandChecksAdapters {
             objects: harness.objects.clone(),
             derived: harness.derived.clone(),
+            commits: harness.commits.clone(),
             log: log.clone(),
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),

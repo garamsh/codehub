@@ -33,6 +33,31 @@ pub struct Repository {
     pub id: u64,
 }
 
+/// A repository as a listing shows it: its name, its identity, its description, whether it is
+/// public (`None` where an outside decision point decides) and where its `main` points.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ListedRepository {
+    /// The name.
+    pub name: String,
+    /// The repository's identity.
+    pub id: u64,
+    /// Its description, empty where none is set.
+    pub description: String,
+    /// Whether every principal may read it; `None` where an outside decision point decides.
+    pub public: Option<bool>,
+    /// The changeset its `main` points at; `None` before anything has landed.
+    pub main: Option<String>,
+}
+
+/// A page of an organisation's repositories, and the cursor of the next where there is one.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RepositoryPage {
+    /// The repositories.
+    pub repos: Vec<ListedRepository>,
+    /// The cursor of the next page; `None` where this one is the last.
+    pub next: Option<String>,
+}
+
 /// The caller's principal: its id, the identity the server verified the token as, and the bot
 /// acting for it where the token names one.
 #[derive(Debug, Serialize, Deserialize)]

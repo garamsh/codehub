@@ -1,7 +1,9 @@
 //! A TCP proxy in front of PostgreSQL that closes a connection at one statement, so a test can
-//! fail a connection at a known point of the protocol and not at a point of its timing.
+//! fail a connection at a known point of the protocol and not at a point of its timing. It counts
+//! the round trips of each connection.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -41,6 +43,17 @@ struct Shared {
     armed: Mutex<Option<Fault>>,
     fired: Notify,
     released: Notify,
+    /// The round trips of each connection, in the order they were opened.
+    round_trips: Mutex<Vec<Arc<AtomicU64>>>,
+}
+
+/// The message the pool sends alone to ask whether a connection it hands out still lives: `Sync`.
+const PING: &[u8] = b"S\0\0\0\x04";
+
+/// One connection's round trips: a message of the client that follows an answer begins one.
+struct Trips {
+    count: Arc<AtomicU64>,
+    answered: AtomicBool,
 }
 
 /// A proxy to one PostgreSQL server that closes the connection once, at the armed fault.
@@ -63,6 +76,7 @@ impl Proxy {
             armed: Mutex::new(None),
             fired: Notify::new(),
             released: Notify::new(),
+            round_trips: Mutex::default(),
         });
         let faults = shared.clone();
         tokio::spawn(async move {
@@ -88,6 +102,18 @@ impl Proxy {
         let proxied = url.replacen(upstream, &self.address.to_string(), 1);
         assert_ne!(proxied, url, "the URL names {upstream}");
         format!("{proxied}?sslmode=disable")
+    }
+
+    /// The round trips each connection has made so far, but for the pool's pings, in the order the
+    /// connections were opened.
+    pub fn round_trips(&self) -> Vec<u64> {
+        self.shared
+            .round_trips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|count| count.load(Ordering::SeqCst))
+            .collect()
     }
 
     /// Closes the next connection at `fault`.
@@ -120,19 +146,39 @@ fn lock(armed: &Mutex<Option<Fault>>) -> std::sync::MutexGuard<'_, Option<Fault>
 async fn forward(client: TcpStream, server: TcpStream, shared: Arc<Shared>) {
     let (from_client, to_client) = client.into_split();
     let (from_server, to_server) = server.into_split();
+    let trips = Trips {
+        count: Arc::default(),
+        answered: AtomicBool::new(true),
+    };
+    shared
+        .round_trips
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(Arc::clone(&trips.count));
     tokio::select! {
-        () = pump(from_client, to_server, &shared, true) => {}
-        () = pump(from_server, to_client, &shared, false) => {}
+        () = pump(from_client, to_server, &shared, &trips, true) => {}
+        () = pump(from_server, to_client, &shared, &trips, false) => {}
     }
 }
 
-async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, shared: &Shared, request: bool) {
+async fn pump(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    shared: &Shared,
+    trips: &Trips,
+    request: bool,
+) {
     let mut buffer = [0u8; 16 * 1024];
     while let Ok(read) = from.read(&mut buffer).await {
         if read == 0 {
             return;
         }
         let message = &buffer[..read];
+        if !request {
+            trips.answered.store(true, Ordering::SeqCst);
+        } else if message != PING && trips.answered.swap(false, Ordering::SeqCst) {
+            trips.count.fetch_add(1, Ordering::SeqCst);
+        }
         match fires(&shared.armed, message, request) {
             Hit::Missed => {}
             Hit::Closed => return,

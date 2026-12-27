@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::domain::index::ancestry::Skip;
 use app::domain::index::blame::Blame;
 use app::domain::index::file_version::FileVersionNode;
 use app::domain::ledger::changeset::{Change, Changeset};
@@ -16,6 +15,7 @@ use app::domain::ledger::proposal::ProposalName;
 use app::domain::organisation::principal::Caller;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::Skip;
 use app::domain::store::file::{File, FileKind};
 use app::domain::store::path::{Path, Prefix};
 use app::domain::store::tree::Tree;
@@ -146,19 +146,6 @@ struct Counted<T: ?Sized> {
 
 #[async_trait::async_trait]
 impl DerivedData for Counted<dyn DerivedData> {
-    async fn put_trees(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        root: Address,
-        trees: BTreeMap<Address, Tree>,
-    ) -> Result<(), DerivedDataError> {
-        self.calls.one();
-        self.inner
-            .put_trees(repository, changeset, root, trees)
-            .await
-    }
-
     async fn root(
         &self,
         repository: RepositoryId,
@@ -434,6 +421,7 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
                 inner: log,
                 calls: Arc::clone(&calls),
             }),
+            commits: assembly.commits,
             derived: Arc::new(Counted {
                 inner: derived,
                 calls: Arc::clone(&calls),
@@ -547,7 +535,7 @@ impl Recording {
             Resource::Path { path, .. } => {
                 self.refuse_bulk && path.to_string().starts_with("bulk/")
             }
-            _ => false,
+            Resource::Organisation(_) | Resource::Repository { .. } => false,
         }
     }
 }
@@ -577,7 +565,10 @@ impl AuthorisationDecision for Recording {
             .filter(|resource| matches!(resource, Resource::Path { .. }))
             .count();
         {
-            let mut asked = self.asked.lock().unwrap();
+            let mut asked = self
+                .asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             asked.paths += paths;
             asked.most = asked.most.max(paths);
         }
@@ -614,6 +605,7 @@ async fn asked_with(bulk: usize, refuse_bulk: bool) -> ([Asked; 3], Vec<String>)
             incoming: assembly.incoming,
             holds: assembly.holds,
             log: assembly.log,
+            commits: assembly.commits,
             derived: assembly.derived,
             drafts: assembly.drafts,
             cache_refs: assembly.cache_refs,
@@ -654,19 +646,15 @@ async fn asked_with(bulk: usize, refuse_bulk: bool) -> ([Asked; 3], Vec<String>)
     ([root, docs, recording.taken()], names)
 }
 
-/// A reader answered path by path is asked about no more paths for a folder in a repository of
-/// 100,000 files than in one of ten, and a page of history puts at most 100 to a question.
+/// A reader answered path by path is asked about as many paths in a repository of 100,000 files
+/// as in one of 100, which fills a question, and no question holds more than 100.
 #[tokio::test]
 async fn a_reader_answered_path_by_path_is_asked_no_more_as_the_repository_grows() {
-    let (small, names) = asked_with(10, false).await;
+    let (small, names) = asked_with(100, false).await;
     let (large, _) = asked_with(100_000, false).await;
     assert_eq!(names, ["README", "bulk", "docs"]);
-    let [small_root, small_docs, small_page] = small;
-    let [large_root, large_docs, large_page] = large;
-    assert_eq!(small_root, large_root);
-    assert_eq!(small_docs, large_docs);
-    assert!(large_page.most <= 100, "{large_page:?}");
-    assert!(large_page.paths <= small_page.paths + 100, "{large_page:?}");
+    assert_eq!(small, large);
+    assert!(large.iter().all(|asked| asked.most <= 100), "{large:?}");
     // The control: each read asks about paths at all.
     assert!(small.iter().all(|asked| asked.paths > 0), "{small:?}");
 }

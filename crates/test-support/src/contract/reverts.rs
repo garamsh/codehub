@@ -138,6 +138,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
         PostLandChecksAdapters {
             objects: harness.objects().clone(),
             derived: harness.derived().clone(),
+            commits: harness.commits().clone(),
             log: log.clone(),
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),

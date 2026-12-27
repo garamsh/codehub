@@ -14,6 +14,7 @@ use app::domain::index::browsing::{ChangesetInfo, EntryKind, FolderEntry, WALK_L
 use app::domain::ledger::changeset::{Change, Changeset};
 use app::domain::organisation::principal::Caller;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::Skip;
 use app::domain::store::derivation::{DerivationError, derive};
 use app::domain::store::file::{File, FileKind};
 use app::domain::store::path::{Path, Prefix};
@@ -26,6 +27,7 @@ use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
 use app::port::driven::organisation::membership::{Access, Role};
+use app::port::driven::store::commits::{Commits, NewCommit};
 use app::port::driving::checks::Checks;
 use app::port::driving::checks::jobs::Jobs;
 use app::port::driving::organisation::members::Members;
@@ -89,12 +91,30 @@ pub(crate) async fn commit<H: Deployment>(
             Err(error) => panic!("the trees of the changeset do not derive: {error}"),
         }
     };
-    let id = changeset.id().unwrap();
-    derived
-        .put_trees(repo.id, id, step.value, step.objects)
+    let skip = match parents.first() {
+        None => Skip::ROOT,
+        Some(parent) => {
+            let of_parent = derived.skip(repo.id, *parent).await.unwrap().unwrap();
+            let jumped = match of_parent.jump {
+                Some(jump) => derived.skip(repo.id, jump.changeset).await.unwrap(),
+                None => None,
+            };
+            Skip::child(*parent, &of_parent, jumped.as_ref())
+        }
+    };
+    let commit = NewCommit {
+        encoding: changeset.encode().unwrap(),
+        root: step.value,
+        folders: step.objects,
+        skip,
+        adds: Vec::new(),
+    };
+    repo.harness
+        .commits()
+        .write(repo.id, &commit)
         .await
         .unwrap();
-    repo.harness.log().append(repo.id, changeset).await.unwrap()
+    commit.id()
 }
 
 /// Stages `files` in `caller`'s draft `message` and lands it with that message.
@@ -790,6 +810,7 @@ fn deciding<H: Deployment>(harness: &H, denied: &'static [&'static str]) -> Sour
             incoming: assembly.incoming,
             holds: assembly.holds,
             log: assembly.log,
+            commits: assembly.commits,
             derived: assembly.derived,
             drafts: assembly.drafts,
             cache_refs: assembly.cache_refs,
@@ -826,7 +847,9 @@ impl AuthorisationDecision for Denying {
             Resource::Path { path, .. } if self.denied.contains(&path.to_string().as_str()) => {
                 Ok(Decision::Deny)
             }
-            _ => self.inner.decide(subject, action, resource).await,
+            Resource::Organisation(_) | Resource::Repository { .. } | Resource::Path { .. } => {
+                self.inner.decide(subject, action, resource).await
+            }
         }
     }
 }

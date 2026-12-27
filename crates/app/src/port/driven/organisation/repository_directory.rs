@@ -7,6 +7,7 @@
 use std::fmt;
 
 use crate::domain::organisation::deletion::Deletion;
+use crate::domain::organisation::description::Description;
 use crate::domain::organisation::name::{OrganisationName, RepositoryName};
 use crate::domain::organisation::repository::RepositoryId;
 
@@ -21,7 +22,23 @@ pub trait RepositoryDirectory: Send + Sync {
     /// [`DirectoryError::OrganisationDeleted`] where a deleted organisation holds it.
     async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError>;
 
-    /// Creates the repository `repository` in `organisation` and returns its identifier.
+    /// Creates the repository `repository` in `organisation` with the empty description and
+    /// returns its identifier.
+    ///
+    /// # Errors
+    ///
+    /// As [`RepositoryDirectory::create_described_repository`].
+    async fn create_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.create_described_repository(organisation, repository, &Description::default())
+            .await
+    }
+
+    /// Creates the repository `repository` in `organisation` described by `description` and
+    /// returns its identifier.
     ///
     /// # Errors
     ///
@@ -29,10 +46,25 @@ pub trait RepositoryDirectory: Send + Sync {
     /// [`DirectoryError::OrganisationDeleted`] where it is deleted,
     /// [`DirectoryError::RepositoryExists`] where it already holds a repository of that name, and
     /// [`DirectoryError::RepositoryDeleted`] where a deleted repository holds the name.
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        description: &Description,
+    ) -> Result<RepositoryId, DirectoryError>;
+
+    /// Replaces the description of the repository `organisation`/`repository` with `description`
+    /// and returns its identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectoryError::RepositoryNotFound`] where
+    /// [`RepositoryDirectory::find_repository`] finds no such repository.
+    async fn describe_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        description: &Description,
     ) -> Result<RepositoryId, DirectoryError>;
 
     /// Creates the repository `repository` in `organisation` hidden, and returns its identifier.
@@ -92,6 +124,53 @@ pub trait RepositoryDirectory: Send + Sync {
         &self,
         organisation: &OrganisationName,
     ) -> Result<Vec<(RepositoryName, RepositoryId)>, DirectoryError>;
+
+    /// The entry of the repository `organisation`/`repository`.
+    ///
+    /// # Errors
+    ///
+    /// As [`RepositoryDirectory::find_repository`].
+    async fn repository_entry(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryEntry, DirectoryError>;
+
+    /// The entries of at most `count` repositories of `organisation` that
+    /// [`RepositoryDirectory::find_repository`] finds, in name order, starting after the name
+    /// `after` where it is given; none where there is no such organisation.
+    ///
+    /// # Errors
+    ///
+    /// The directory's [`DirectoryError`].
+    async fn repository_entries(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&RepositoryName>,
+        count: usize,
+    ) -> Result<Vec<RepositoryEntry>, DirectoryError>;
+
+    /// At most `count` organisations that are not deleted, in name order, starting after the name
+    /// `after` where it is given.
+    ///
+    /// # Errors
+    ///
+    /// The directory's [`DirectoryError`].
+    async fn organisations(
+        &self,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, DirectoryError>;
+
+    /// Those of `names` that are organisations not deleted, in the order given.
+    ///
+    /// # Errors
+    ///
+    /// The directory's [`DirectoryError`].
+    async fn live_organisations(
+        &self,
+        names: &[OrganisationName],
+    ) -> Result<Vec<OrganisationName>, DirectoryError>;
 
     /// The organisation holding `repository` and the name it has there; `None` where no
     /// repository has this identifier or it is deleted.
@@ -171,6 +250,17 @@ pub trait RepositoryDirectory: Send + Sync {
         &self,
         name: &OrganisationName,
     ) -> Result<Vec<RepositoryId>, DirectoryError>;
+}
+
+/// What the directory holds of a repository: its name, its identifier and its description.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RepositoryEntry {
+    /// Its name in its organisation.
+    pub name: RepositoryName,
+    /// Its identifier.
+    pub id: RepositoryId,
+    /// Its description.
+    pub description: Description,
 }
 
 /// Why the directory refused or did not answer.

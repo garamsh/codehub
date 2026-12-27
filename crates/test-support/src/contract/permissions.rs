@@ -670,6 +670,7 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
         holds: assembly.holds.clone(),
         log: assembly.log.clone(),
         derived: assembly.derived.clone(),
+        commits: assembly.commits.clone(),
         drafts: assembly.drafts.clone(),
         cache_refs: assembly.cache_refs.clone(),
         queue: assembly.queue.clone(),

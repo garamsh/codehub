@@ -1252,8 +1252,32 @@ async fn a_request_that_lets_no_page_be_shown_is_told_what_it_lacks() {
     }
 }
 
+/// The admin signed in with a new recovery code at the sign-in page returning to `next`: the
+/// session.
+#[cfg(test)]
+async fn signed_in_to(harness: &Harness, next: &str) -> String {
+    common::give_admin_code(&harness.people);
+    let mut body = form_urlencoded::Serializer::new(String::new());
+    body.append_pair("next", next)
+        .append_pair("code", common::ADMIN_CODE);
+    let signed_in = send(
+        &harness.router,
+        form("/sign-in/recovery", &body.finish(), None),
+    )
+    .await;
+    assert_eq!(location(&signed_in), Some(next), "{}", signed_in.text);
+    set_cookie(&signed_in, SESSION).unwrap().0
+}
+
+/// The sign-in page's address that returns to `next` and asks a browser signed in already.
+#[cfg(test)]
+fn sign_in_again(next: &str) -> String {
+    let next: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
+    format!("/sign-in?next={next}&again=1")
+}
+
 #[tokio::test]
-async fn a_request_for_a_new_sign_in_is_shown_only_after_one() {
+async fn a_request_for_a_new_sign_in_is_shown_only_after_one_for_that_very_request() {
     for asked in [("prompt", "login"), ("max_age", "10")] {
         let harness = harness();
         let old = admin_session(&harness).await;
@@ -1262,45 +1286,68 @@ async fn a_request_for_a_new_sign_in_is_shown_only_after_one() {
 
         let sent = send(&harness.router, page(&request, Some(&old))).await;
         let sign_in = location(&sent).unwrap().to_owned();
-        assert!(
-            sign_in.starts_with("/sign-in?next="),
-            "{asked:?}: {sign_in}"
-        );
         // The page asks though the browser is signed in, and going back without signing in again
         // is sent here once more.
         let asking = send(&harness.router, page(&sign_in, Some(&old))).await;
         assert_eq!(asking.status, StatusCode::OK, "{asked:?}");
-        let next = sign_in.trim_start_matches("/sign-in?next=").to_owned();
-        let (_, back) = form_urlencoded::parse(format!("next={next}").as_bytes())
+        assert!(asking.text.contains("Sign in again"), "{asked:?}");
+        let (_, back) = form_urlencoded::parse(sign_in.split_once('?').unwrap().1.as_bytes())
             .into_owned()
             .next()
             .unwrap();
+        assert_eq!(sign_in, sign_in_again(&back), "{asked:?}");
         let skipped = send(&harness.router, page(&back, Some(&old))).await;
         assert_eq!(location(&skipped), Some(sign_in.as_str()), "{asked:?}");
+        // Nor does the request say itself that its sign-in was made.
+        for claimed in ["signed_in_since=0", "signed_in_for=1", "again=1"] {
+            let claiming = format!("{request}&{claimed}");
+            let skipped = send(&harness.router, page(&claiming, Some(&old))).await;
+            assert_eq!(location(&skipped), Some(sign_in.as_str()), "{claimed}");
+        }
 
-        // A sign-in since then is taken, however long the person then reads the page.
-        common::give_admin_code(&harness.people);
-        let new = admin_session(&harness).await;
+        // A sign-in for the request is taken, though the person then reads the page a while.
+        let new = signed_in_to(&harness, &back).await;
         harness.now.store(NOW + 60, Ordering::SeqCst);
         let shown = send(&harness.router, page(&back, Some(&new))).await;
         assert_eq!(shown.status, StatusCode::OK, "{asked:?}: {}", shown.text);
         assert!(shown.text.contains("Approve"));
+        // It is not one for another request, nor for this one sent again long after.
+        let other = back.replace("n-1", "n-2");
+        assert_ne!(other, back);
+        let refused = send(&harness.router, page(&other, Some(&new))).await;
+        assert_eq!(
+            location(&refused),
+            Some(sign_in_again(&other).as_str()),
+            "{asked:?}"
+        );
+        harness.now.store(NOW + 20 + 601, Ordering::SeqCst);
+        let late = send(&harness.router, page(&back, Some(&new))).await;
+        assert_eq!(location(&late), Some(sign_in.as_str()), "{asked:?}");
     }
 }
 
 #[tokio::test]
-async fn a_time_to_come_that_a_request_names_as_its_sign_in_is_taken_as_now() {
+async fn a_passkey_sign_in_answers_a_request_for_a_new_one() {
     let harness = harness();
-    let asked = authorization(REDIRECT_URI, &[("signed_in_since", "99999999999")]);
+    let (session, _, _) = invited(&harness, "Ada").await;
+    let authenticator = Authenticator::new();
+    let user_handle = registered(&harness, &session, &authenticator).await;
+    let request = authorization(REDIRECT_URI, &[("prompt", "login")]);
+    let request = format!("/authorize?{request}");
 
-    let sent = send(&harness.router, page(&format!("/authorize?{asked}"), None)).await;
+    let new = signed_in_with(&harness, &authenticator, &user_handle, &request).await;
 
-    // A sign-in can follow now, where none would ever follow the time named.
-    let sign_in = location(&sent).unwrap();
-    assert!(
-        sign_in.ends_with(&format!("signed_in_since%3D{NOW}")),
-        "{sign_in}"
-    );
+    let shown = send(&harness.router, page(&request, Some(&new))).await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.text);
+    // The control: a sign-in for the account page is not one for the request.
+    let second = Authenticator {
+        id: vec![0x5b; 16],
+        ..Authenticator::new()
+    };
+    registered(&harness, &session, &second).await;
+    let other = signed_in_with(&harness, &second, &user_handle, "/account").await;
+    let sent = send(&harness.router, page(&request, Some(&other))).await;
+    assert_eq!(sent.status, StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
@@ -1317,4 +1364,195 @@ async fn a_request_too_long_to_return_to_is_refused_before_the_sign_in() {
 
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert!(refused.text.contains("too long"));
+}
+
+/// Registers `authenticator` through the pages for the person of `session`.
+#[cfg(test)]
+async fn registered(harness: &Harness, session: &str, authenticator: &Authenticator) -> String {
+    let cookies = [(SESSION, session)];
+    let options = script("/account/passkeys/options", &json!({}), &cookies);
+    let options = send(&harness.router, options).await.json();
+    let made = script(
+        "/account/passkeys",
+        &authenticator.create(&options),
+        &cookies,
+    );
+    let made = send(&harness.router, made).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.text);
+    options["publicKey"]["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Signs in through the pages with `authenticator`, whose person's user handle is `user_handle`,
+/// at the sign-in page returning to `next`: the session.
+#[cfg(test)]
+async fn signed_in_with(
+    harness: &Harness,
+    authenticator: &Authenticator,
+    user_handle: &str,
+    next: &str,
+) -> String {
+    let options = script("/sign-in/passkey/options", &json!({}), &[]);
+    let options = send(&harness.router, options).await;
+    let ceremony = set_cookie(&options, CEREMONY).unwrap().0;
+    let mut assertion = authenticator.get(&options.json(), user_handle);
+    assertion["next"] = json!(next);
+    let signed_in = send(
+        &harness.router,
+        script("/sign-in/passkey", &assertion, &[(CEREMONY, &ceremony)]),
+    )
+    .await;
+    assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.text);
+    set_cookie(&signed_in, SESSION).unwrap().0
+}
+
+#[tokio::test]
+async fn the_account_page_lists_renames_and_deletes_passkeys() {
+    let harness = harness();
+    let (session, _, _) = invited(&harness, "Ada").await;
+    let authenticator = Authenticator::new();
+    let user_handle = registered(&harness, &session, &authenticator).await;
+    let by_passkey = signed_in_with(&harness, &authenticator, &user_handle, "/account").await;
+    let id = URL_SAFE_NO_PAD.encode(&authenticator.id);
+    let account = || send(&harness.router, page("/account", Some(&session)));
+    let listed = account().await;
+    // 1_800_000_000 seconds since 1970.
+    assert!(
+        listed.text.contains("<li>laptop, registered on 2027-01-15"),
+        "{}",
+        listed.text
+    );
+
+    let renamed = format!("id={id}&name=Ada%27s+%3Cphone%3E");
+    let renamed = form("/account/passkeys/rename", &renamed, Some(&session));
+    let renamed = send(&harness.router, renamed).await;
+    assert_eq!(location(&renamed), Some("/account"));
+    assert!(
+        account()
+            .await
+            .text
+            .contains("<li>Ada&#39;s &lt;phone&gt;,")
+    );
+    let refused = format!("id={id}&name=+spaced");
+    let refused = form("/account/passkeys/rename", &refused, Some(&session));
+    assert_eq!(
+        send(&harness.router, refused).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    let delete = |id: &str| {
+        form(
+            "/account/passkeys/delete",
+            &format!("id={id}"),
+            Some(&session),
+        )
+    };
+    let unknown = send(&harness.router, delete("AAAA")).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    let deleted = send(&harness.router, delete(&id)).await;
+    assert_eq!(location(&deleted), Some("/account"));
+    assert!(account().await.text.contains("You have no passkey."));
+    // The browser the passkey signed in is signed out.
+    let elsewhere = send(&harness.router, page("/account", Some(&by_passkey))).await;
+    assert_eq!(location(&elsewhere), Some("/sign-in?next=%2Faccount"));
+}
+
+#[tokio::test]
+async fn the_last_passkey_is_not_deleted_where_no_recovery_code_is_left() {
+    let harness = harness();
+    let admin = admin_session(&harness).await;
+    let authenticator = Authenticator::new();
+    registered(&harness, &admin, &authenticator).await;
+    let id = URL_SAFE_NO_PAD.encode(&authenticator.id);
+
+    let refused = form(
+        "/account/passkeys/delete",
+        &format!("id={id}"),
+        Some(&admin),
+    );
+    let refused = send(&harness.router, refused).await;
+
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(refused.text.contains("last passkey"), "{}", refused.text);
+    assert!(refused.text.contains("<li>laptop"), "{}", refused.text);
+}
+
+#[tokio::test]
+async fn an_old_sign_in_signs_in_again_before_it_changes_what_its_person_signs_in_with() {
+    let harness = harness();
+    let (session, _, _) = invited(&harness, "Ada").await;
+    let authenticator = Authenticator::new();
+    let user_handle = registered(&harness, &session, &authenticator).await;
+    let id = format!("id={}", URL_SAFE_NO_PAD.encode(&authenticator.id));
+    let late = NOW + 601;
+    harness.now.store(late, Ordering::SeqCst);
+    let sign_in = sign_in_again("/account");
+
+    for (path, body) in [
+        ("/account/passkeys/delete", id.as_str()),
+        ("/account/recovery-codes", ""),
+    ] {
+        let sent = send(&harness.router, form(path, body, Some(&session))).await;
+        assert_eq!(location(&sent), Some(sign_in.as_str()), "{path}");
+    }
+    let cookies = [(SESSION, session.as_str())];
+    let sent = script("/account/passkeys/options", &json!({}), &cookies);
+    let sent = send(&harness.router, sent).await;
+    assert_eq!(sent.status, StatusCode::FORBIDDEN);
+    assert_eq!(sent.json()["redirect"], json!(sign_in));
+
+    // The page asks though the browser is signed in, and returns to the account page.
+    let asking = send(&harness.router, page(&sign_in, Some(&session))).await;
+    assert_eq!(asking.status, StatusCode::OK);
+    assert!(asking.text.contains("Sign in again"), "{}", asking.text);
+    assert!(
+        asking.text.contains("data-next=\"/account\""),
+        "{}",
+        asking.text
+    );
+    let again = signed_in_with(&harness, &authenticator, &user_handle, "/account").await;
+    let codes = form("/account/recovery-codes", "", Some(&again));
+    assert_eq!(send(&harness.router, codes).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_admins_page_lists_the_people_each_with_the_change_of_their_standing() {
+    let harness = harness();
+    let (person, admin, _) = invited(&harness, "Ada").await;
+    let subject = |text: &str| {
+        let start = text.find("subject <code>").unwrap() + "subject <code>".len();
+        text[start..start + 36].to_owned()
+    };
+    let account = send(&harness.router, page("/account", Some(&person))).await;
+    let ada = subject(&account.text);
+    let row = |name: &str, action: &str| {
+        format!(
+            "<tr><td>{name}</td><td><code>{ada}</code></td><td></td><td>{}</td><td><form method=\"post\" action=\"/people/{action}\"><input type=\"hidden\" name=\"subject\" value=\"{ada}\">",
+            if action == "suspend" { "" } else { "Suspended" }
+        )
+    };
+
+    let listed = send(&harness.router, page("/people", Some(&admin))).await;
+    assert!(
+        listed.text.contains(&row("Ada", "suspend")),
+        "{}",
+        listed.text
+    );
+    assert!(listed.text.contains("<td>Admin</td>"));
+
+    let suspend = form("/people/suspend", &format!("subject={ada}"), Some(&admin));
+    let suspended = send(&harness.router, suspend).await;
+    assert!(
+        suspended.text.contains(&row("Ada", "unsuspend")),
+        "{}",
+        suspended.text
+    );
+    // After a suspension a person has their passkeys too, not recovery codes alone.
+    assert!(
+        suspended
+            .text
+            .contains("with a passkey they had or a recovery code")
+    );
 }

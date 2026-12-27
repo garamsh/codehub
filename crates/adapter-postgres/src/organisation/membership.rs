@@ -346,4 +346,51 @@ impl Membership for PostgresMembership {
             .map_err(backend)?;
         Ok(())
     }
+
+    async fn organisations_of(
+        &self,
+        principal: PrincipalId,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, MembershipError> {
+        let count = i64::try_from(count).map_err(backend)?;
+        let found = self
+            .statements
+            .query_scalar::<String>(
+                "select organisation from members where principal = $1::uuid \
+                 and ($2::text is null or organisation > $2 collate \"C\") \
+                 order by organisation collate \"C\" limit $3",
+            )
+            .bind(conversion::principal_column(principal))
+            .bind(after.map(OrganisationName::as_str))
+            .bind(count)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        found
+            .into_iter()
+            .map(|name| name.parse().map_err(backend))
+            .collect()
+    }
+
+    async fn public_among(
+        &self,
+        repositories: &[RepositoryId],
+    ) -> Result<Vec<bool>, MembershipError> {
+        let ids = repositories
+            .iter()
+            .map(|repository| conversion::repository_column(*repository))
+            .collect::<Result<Vec<i64>, String>>()
+            .map_err(MembershipError::Backend)?;
+        let public = self
+            .statements
+            .query_scalar::<i64>(
+                "select repository from public_repositories where repository = any($1)",
+            )
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(ids.iter().map(|id| public.contains(id)).collect())
+    }
 }

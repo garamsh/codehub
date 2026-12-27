@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::domain::index::ancestry::Skip;
 use app::domain::index::blame::Blame;
 use app::domain::index::file_version::FileVersionNode;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
+use app::domain::store::ancestry::Skip;
 use app::domain::store::path::Path;
 use app::domain::store::tree::Tree;
 use app::port::driven::index::derived_data::{DerivedData, DerivedDataError};
@@ -35,18 +35,6 @@ impl RecordedDerived {
 
 #[async_trait::async_trait]
 impl DerivedData for RecordedDerived {
-    async fn put_trees(
-        &self,
-        repository: RepositoryId,
-        changeset: Address,
-        root: Address,
-        trees: BTreeMap<Address, Tree>,
-    ) -> Result<(), DerivedDataError> {
-        self.inner
-            .put_trees(repository, changeset, root, trees)
-            .await
-    }
-
     async fn root(
         &self,
         repository: RepositoryId,

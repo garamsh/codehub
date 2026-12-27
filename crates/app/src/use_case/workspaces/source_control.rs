@@ -36,6 +36,7 @@ use crate::port::driven::organisation::authorisation_decision::{
 use crate::port::driven::organisation::membership::Access;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
 use crate::port::driven::store::collection_marks::{CollectionMarks, Unmarked};
+use crate::port::driven::store::commits::Commits;
 use crate::port::driven::store::content_holds::{ContentHolds, Registered};
 use crate::port::driven::store::incoming_uploads::IncomingUploads;
 use crate::port::driven::store::object_store::{Holder, ObjectStore};
@@ -90,6 +91,8 @@ pub struct SourceControlAdapters {
     pub log: Arc<dyn ChangesetLog>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
+    /// Stores each commit with its folders.
+    pub commits: Arc<dyn Commits>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
     /// Holds the cache refs, whose workspace refs a landing and a discard remove.
@@ -295,6 +298,7 @@ pub struct SourceControlService<P = NoAfterLanding> {
     holds: Arc<dyn ContentHolds>,
     log: Arc<dyn ChangesetLog>,
     derived: Arc<dyn DerivedData>,
+    commits: Arc<dyn Commits>,
     drafts: Arc<dyn DraftStore>,
     cache_refs: Arc<dyn CacheRefs>,
     queue: Arc<dyn JobQueue>,
@@ -328,6 +332,7 @@ impl SourceControlService {
             holds,
             log,
             derived,
+            commits,
             drafts,
             cache_refs,
             queue,
@@ -342,6 +347,7 @@ impl SourceControlService {
             holds,
             log,
             derived,
+            commits,
             drafts,
             cache_refs,
             queue,
@@ -424,6 +430,7 @@ impl<P> SourceControlService<P> {
             holds,
             log,
             derived,
+            commits,
             drafts,
             cache_refs,
             queue,
@@ -446,6 +453,7 @@ impl<P> SourceControlService<P> {
             holds,
             log,
             derived,
+            commits,
             drafts,
             cache_refs,
             queue,
@@ -650,6 +658,8 @@ impl<P> SourceControlService<P> {
         Proposing {
             log: &*self.log,
             derived: &*self.derived,
+            commits: &*self.commits,
+            objects: &*self.objects,
         }
     }
 
@@ -1160,6 +1170,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 &*self.objects,
                 &*self.log,
                 &*self.derived,
+                &*self.commits,
                 repository,
                 &caller.author(),
                 staged,

@@ -22,6 +22,7 @@ use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::ledger::changeset_log::ChangesetLog;
 use crate::port::driven::ledger::changeset_log::ChangesetLogError;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
+use crate::port::driven::store::commits::Commits;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driving::checks::jobs::JobsError;
 use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
@@ -192,6 +193,8 @@ pub struct PostLandChecksAdapters {
     pub objects: Arc<dyn ObjectStore>,
     /// Stores derived data.
     pub derived: Arc<dyn DerivedData>,
+    /// Stores each commit with its folders.
+    pub commits: Arc<dyn Commits>,
     /// Stores changesets and the refs.
     pub log: Arc<dyn ChangesetLog>,
     /// Finds a repository's organisation.
@@ -580,6 +583,7 @@ impl PostLandChecks {
             &*adapters.objects,
             &*adapters.log,
             &*adapters.derived,
+            &*adapters.commits,
             repository,
             AUTHOR,
             staged,

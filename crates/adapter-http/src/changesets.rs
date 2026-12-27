@@ -194,14 +194,14 @@ pub async fn list(
         .changesets(&caller, repository, from, &under, limit)
         .await
         // A cursor this repository did not give is a malformed request, not a thing not found.
-        .map_err(|error| match error {
-            SourceControlError::Changesets(ChangesetsError::Log(ChangesetLogError::NotFound(
-                _,
-            ))) => match query.cursor {
-                Some(_) => Problem::bad_request("cursor is not one of this repository"),
-                None => error.into(),
-            },
-            error => error.into(),
+        .map_err(|error| match (&error, &query.cursor) {
+            (
+                SourceControlError::Changesets(ChangesetsError::Log(ChangesetLogError::NotFound(
+                    _,
+                ))),
+                Some(_),
+            ) => Problem::bad_request("cursor is not one of this repository"),
+            _ => error.into(),
         })?;
     Ok(Json(ChangesetsBody {
         changesets: bodies(&ports, &caller, repository, page.changesets).await?,

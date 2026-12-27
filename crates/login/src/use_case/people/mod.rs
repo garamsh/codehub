@@ -96,6 +96,8 @@ impl Accounts {
             token: token.hash(),
             authenticated_at: now,
             expires_at: now + i64::from(self.settings.session_lifetime),
+            passkey: None,
+            signed_in_for: None,
         };
         Ok((token, start))
     }
@@ -232,12 +234,17 @@ impl People for Accounts {
         &self,
         code: &str,
         source: RequestSource,
+        request: Option<&str>,
         now: i64,
     ) -> Result<Secret, PeopleError> {
         let key = AttemptKey::recovery(source);
         self.admit(&key, self.settings.recovery_attempts, now)
             .await?;
         let (session, start) = self.new_session(now)?;
+        let start = SessionStart {
+            signed_in_for: request.map(SecretHash::of),
+            ..start
+        };
         // The attempt is withdrawn in the step that uses the code, so the code is not used up by a
         // sign-in whose session is not answered.
         let redeemed = self
@@ -256,7 +263,15 @@ impl People for Accounts {
         session: &str,
         now: i64,
     ) -> Result<Vec<RecoveryCode>, PeopleError> {
-        let person = self.person_of(session, now).await?;
+        let (session, person) = self
+            .store
+            .session(&SecretHash::of(session), now)
+            .await
+            .map_err(PeopleError::Store)?
+            .ok_or(PeopleError::NotSignedIn)?;
+        if !session.is_recent(now) {
+            return Err(PeopleError::NotRecent);
+        }
         let (codes, hashes) = new_recovery_codes()?;
         self.store
             .replace_recovery_codes(&person.subject, &hashes)
@@ -271,10 +286,7 @@ impl People for Accounts {
             .session(&SecretHash::of(session), now)
             .await
             .map_err(PeopleError::Store)?;
-        Ok(kept.map(|(session, person)| SignedIn {
-            person,
-            authenticated_at: session.authenticated_at,
-        }))
+        Ok(kept.map(|(session, person)| SignedIn { person, session }))
     }
 
     async fn sign_out(&self, session: &str) -> Result<(), PeopleError> {
@@ -336,6 +348,18 @@ impl People for Accounts {
                 PeopleStoreError::Unavailable(error.to_string()),
             )),
         }
+    }
+
+    async fn list(&self, session: &str, now: i64) -> Result<Vec<Person>, PeopleError> {
+        self.admin_of(session, now).await?;
+        let mut people = self.store.people().await.map_err(PeopleError::Store)?;
+        people.sort_by_cached_key(|person| {
+            (
+                person.name.as_str().to_lowercase(),
+                person.subject.to_bytes(),
+            )
+        });
+        Ok(people)
     }
 
     async fn suspend(&self, session: &str, subject: &Subject, now: i64) -> Result<(), PeopleError> {

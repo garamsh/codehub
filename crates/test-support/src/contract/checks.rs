@@ -2330,6 +2330,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
         PostLandChecksAdapters {
             objects: harness.objects().clone(),
             derived: counting.clone(),
+            commits: harness.commits().clone(),
             log: harness.log().clone(),
             directory: harness.directory().clone(),
             queue: harness.queue().clone(),

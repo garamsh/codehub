@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
 use app::domain::organisation::deletion::{Deletion, Retention};
+use app::domain::organisation::description::Description;
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::organisation::principal::{Caller, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
@@ -20,7 +21,9 @@ use app::port::driven::organisation::directory_changes::{
 };
 use app::port::driven::organisation::directory_outbox::DirectoryOutbox;
 use app::port::driven::organisation::membership::{Access, Role};
-use app::port::driven::organisation::repository_directory::{DirectoryError, RepositoryDirectory};
+use app::port::driven::organisation::repository_directory::{
+    DirectoryError, RepositoryDirectory, RepositoryEntry,
+};
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::{Members, MembersError};
 use app::port::driving::organisation::repositories::{Repositories, RepositoriesError};
@@ -140,12 +143,26 @@ impl RepositoryDirectory for Racing {
         Err(DirectoryError::OrganisationExists(name.clone()))
     }
 
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         organisation: &OrganisationName,
         repository: &RepositoryName,
+        description: &Description,
     ) -> Result<RepositoryId, DirectoryError> {
-        self.inner.create_repository(organisation, repository).await
+        self.inner
+            .create_described_repository(organisation, repository, description)
+            .await
+    }
+
+    async fn describe_repository(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        description: &Description,
+    ) -> Result<RepositoryId, DirectoryError> {
+        self.inner
+            .describe_repository(organisation, repository, description)
+            .await
     }
 
     async fn create_hidden_repository(
@@ -179,6 +196,40 @@ impl RepositoryDirectory for Racing {
         organisation: &OrganisationName,
     ) -> Result<Vec<(RepositoryName, RepositoryId)>, DirectoryError> {
         self.inner.repositories_of(organisation).await
+    }
+
+    async fn repository_entry(
+        &self,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+    ) -> Result<RepositoryEntry, DirectoryError> {
+        self.inner.repository_entry(organisation, repository).await
+    }
+
+    async fn repository_entries(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&RepositoryName>,
+        count: usize,
+    ) -> Result<Vec<RepositoryEntry>, DirectoryError> {
+        self.inner
+            .repository_entries(organisation, after, count)
+            .await
+    }
+
+    async fn organisations(
+        &self,
+        after: Option<&OrganisationName>,
+        count: usize,
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        self.inner.organisations(after, count).await
+    }
+
+    async fn live_organisations(
+        &self,
+        names: &[OrganisationName],
+    ) -> Result<Vec<OrganisationName>, DirectoryError> {
+        self.inner.live_organisations(names).await
     }
 
     async fn names_of(
@@ -633,6 +684,7 @@ async fn names_the_repository_in_each_resource_it_asks_the_decision_about() {
                 holds: harness.holds.clone(),
                 log: harness.log.clone(),
                 derived: harness.derived.clone(),
+                commits: harness.commits.clone(),
                 drafts: harness.drafts.clone(),
                 cache_refs: harness.cache_refs.clone(),
                 queue: harness.queue.clone(),
