@@ -112,6 +112,9 @@ impl fmt::Display for Count {
 pub struct Id([u8; 16]);
 
 impl Id {
+    /// `00000000-0000-7000-8000-000000000000`, the first UUIDv7 there is.
+    pub(crate) const CODEHUB: Self = Self([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0]);
+
     /// The id's 16 bytes.
     #[must_use]
     pub const fn bytes(&self) -> [u8; 16] {

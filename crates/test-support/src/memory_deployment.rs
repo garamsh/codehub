@@ -7,15 +7,18 @@ use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
     MemoryCheckPlanning, MemoryCollectionMarks, MemoryCommits, MemoryContentHolds,
     MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore,
-    MemoryIdentityVerification, MemoryJobQueue, MemoryJobSecrets, MemoryMembership,
-    MemoryObjectStore, MemoryOwedChecks, MemoryPackageIndex, MemoryPackageTarballs,
-    MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory, MemoryRunnerRegistry,
+    MemoryIdentityVerification, MemoryJobQueue, MemoryJobSecrets, MemoryLandings, MemoryLedger,
+    MemoryMembership, MemoryObjectStore, MemoryOwedChecks, MemoryPackageIndex,
+    MemoryPackageTarballs, MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory,
+    MemoryRunnerRegistry,
 };
 use app::domain::checks::check::CheckDefinition;
 use app::domain::checks::run::RunSettings;
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
+use ledger::port::driven::landings::Landings;
+use ledger::port::driven::ledger::Ledger;
 
 use crate::contract::runner_deployment::RunnerDeployment;
 use crate::contract::{Deployment, HeldRelay};
@@ -131,6 +134,10 @@ pub struct MemoryDeployment<K: Definitions> {
     pub holds: Arc<MemoryContentHolds>,
     /// The job secrets.
     pub job_secrets: Arc<MemoryJobSecrets>,
+    /// The ledger.
+    pub ledger: Arc<MemoryLedger>,
+    /// The landings, over the ledger, the log, the membership and the directory.
+    pub landings: Arc<MemoryLandings>,
 }
 
 impl<K: Definitions> Default for MemoryDeployment<K> {
@@ -142,6 +149,8 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
         let log = Arc::new(MemoryChangesetLog::default());
         let derived = Arc::new(MemoryDerivedData::default());
         let marks = Arc::new(MemoryCollectionMarks::default());
+        let ledger = Arc::new(MemoryLedger::new());
+        let landings = MemoryLandings::new(ledger.clone(), log.clone(), &membership, &directory);
         Self {
             objects: Arc::default(),
             owed: Arc::new(log.owed_checks()),
@@ -151,6 +160,8 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
                 Arc::clone(&marks),
             )),
             log,
+            ledger,
+            landings: Arc::new(landings),
             derived,
             drafts: Arc::default(),
             outbox: Arc::new(directory.outbox()),
@@ -222,6 +233,14 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn commits(&self) -> &Arc<MemoryCommits> {
         &self.commits
+    }
+
+    fn landings(&self) -> Arc<dyn Landings> {
+        self.landings.clone()
+    }
+
+    fn ledger(&self) -> Arc<dyn Ledger> {
+        self.ledger.clone()
     }
 
     fn drafts(&self) -> &Arc<MemoryDraftStore> {

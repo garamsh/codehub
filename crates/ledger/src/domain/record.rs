@@ -1328,7 +1328,7 @@ mod tests {
             before: None,
             after: Some(Commit {
                 name: CommitName::Sha1([1; 20]),
-                digest: ContentDigest::from_bytes([1; 32]),
+                digest: ContentDigest::V1([1; 32]),
             }),
             arrived: BTreeSet::new(),
             left: BTreeSet::new(),
@@ -1434,7 +1434,7 @@ mod tests {
                 before: None,
                 after: Some(Commit {
                     name: CommitName::Sha1([1; 20]),
-                    digest: ContentDigest::from_bytes([1; 32]),
+                    digest: ContentDigest::V1([1; 32]),
                 }),
                 arrived: arrived.into_iter().collect(),
                 left: BTreeSet::from([at(3, 1)]),
@@ -1498,7 +1498,7 @@ mod tests {
         };
         let commit = |name: CommitName, byte: u8| Commit {
             name,
-            digest: ContentDigest::from_bytes([byte; 32]),
+            digest: ContentDigest::V1([byte; 32]),
         };
         let record = SessionRecord {
             term: Count::ONE,

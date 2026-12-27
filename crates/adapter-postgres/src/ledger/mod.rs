@@ -8,6 +8,7 @@
 //! takeover takes the term's lock exclusive.
 
 pub(crate) mod changeset_log;
+pub(crate) mod landings;
 pub(crate) mod release_refs;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +16,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
-use ledger::domain::body::{Body, named_exactly};
+use ledger::domain::body::{Body, named_exactly, says_whose};
 use ledger::domain::digest::{BodyDigest, EditsDigest, RecordDigest};
 use ledger::domain::field::{Bytes, Count, Id, Spelled, Text, Time, Word};
 use ledger::domain::lock::LockKey;
@@ -778,6 +779,7 @@ impl PostgresLedger {
         &self,
         transaction: &mut PgConnection,
         attempt: Option<Attempt>,
+        repository: Count,
         request: RecordDigest,
         table: Table,
     ) -> Result<Option<RecordDigest>, LedgerError> {
@@ -787,12 +789,13 @@ impl PostgresLedger {
         let taken: Option<bool> = self
             .statements
             .query_scalar(
-                "insert into ledger.attempts (principal, id, request) \
-                 values ($1::uuid, $2::uuid, $3) on conflict do nothing returning true",
+                "insert into ledger.attempts (principal, id, request, repository) \
+                 values ($1::uuid, $2::uuid, $3, $4) on conflict do nothing returning true",
             )
             .bind(attempt.principal.to_string())
             .bind(attempt.id.to_string())
             .bind(request.bytes().to_vec())
+            .bind(i64::from(repository))
             .fetch_optional(&mut *transaction)
             .await
             .map_err(backend)?;
@@ -950,6 +953,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
+                change.header.repository,
                 change.request(&[]),
                 Table::Changes,
             )
@@ -1000,6 +1004,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
+                version.header.repository,
                 version.request(&[]),
                 Table::Versions,
             )
@@ -1144,11 +1149,15 @@ impl Ledger for PostgresLedger {
         if !named_exactly(&[statement.body, statement.used], &bodies) {
             return Err(LedgerError::Bodies);
         }
+        if !says_whose(statement.used, &bodies) {
+            return Err(LedgerError::Nobodys);
+        }
         let (mut transaction, term) = self.begin(statement.header.at).await?;
         if let Some(done) = self
             .claim(
                 &mut transaction,
                 attempt,
+                statement.header.repository,
                 statement.request(&bodies),
                 Table::Statements,
             )
@@ -1311,6 +1320,7 @@ impl Ledger for PostgresLedger {
             .claim(
                 &mut transaction,
                 attempt,
+                session.header.repository,
                 session.request(&[]),
                 Table::Sessions,
             )
@@ -1401,11 +1411,15 @@ impl Ledger for PostgresLedger {
         if !named_exactly(&[movement.used], &bodies) {
             return Err(LedgerError::Bodies);
         }
+        if !says_whose(movement.used, &bodies) {
+            return Err(LedgerError::Nobodys);
+        }
         let (mut transaction, term) = self.begin(movement.header.at).await?;
         if let Some(done) = self
             .claim(
                 &mut transaction,
                 attempt,
+                movement.header.repository,
                 movement.request(&bodies),
                 Table::Moves,
             )

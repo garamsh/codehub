@@ -198,17 +198,41 @@ const ROWS: &str = "
     insert into content_holds (repository, job, address, accepted_at) values ($r, 7, $h, 0);
     insert into chunked_files (repository, id, job, list, chunks, size, registered_at)
         values ($r, decode(repeat('02', 16), 'hex'), 7, $h, '', 0, 0);
+    insert into ledger.changes (repository, change, term, at, who_principal, owner, record_digest)
+        values ($r, $r, 1, now(), '00000000-0000-7000-8000-000000000009', '00000000-0000-7000-8000-000000000009', decode(md5('change' || $r) || md5('change'), 'hex'));
+    insert into ledger.versions (repository, change, version, term, at, who_principal, generation,
+            name, digest, made_how, record_digest)
+        values ($r, $r, 1, 1, now(), '00000000-0000-7000-8000-000000000009', 1, 'n', 'd', 'sealed', decode(md5('version' || $r) || md5('version'), 'hex'));
+    insert into ledger.edits values ($r, 'e', $r, 1, 1);
+    insert into ledger.statements (repository, id, change, term, at, who_principal, generation,
+            about_change, kind, record_digest)
+        values ($r, '00000000-0000-7000-8000-000000000009', $r, 1, now(), '00000000-0000-7000-8000-000000000009', 2, $r, 'request', decode(md5('statement' || $r) || md5('statement'), 'hex'));
+    insert into ledger.sessions (repository, id, term, at, who_principal, record_digest)
+        values ($r, '00000000-0000-7000-8000-000000000009', 1, now(), '00000000-0000-7000-8000-000000000009', decode(md5('session' || $r) || md5('session'), 'hex'));
+    insert into ledger.refs (repository, ref, position, last_move) values ($r, 'main', 1, $h);
+    insert into ledger.moves (repository, ref, position, term, at, who_principal, record_digest)
+        values ($r, 'main', 1, 1, now(), '00000000-0000-7000-8000-000000000009', decode(md5('move' || $r) || md5('move'), 'hex'));
+    insert into ledger.move_filled values ($r, 'main', 1, 0, 'owner', '{}');
+    insert into ledger.bodies (repository, digest) values ($r, 'b');
+    insert into ledger.removals (repository, of, term, at, who_principal, reason, record_digest)
+        values ($r, 'b', 1, now(), '00000000-0000-7000-8000-000000000009', 'personal', decode(md5('removal' || $r) || md5('removal'), 'hex'));
+    insert into ledger.attempts (principal, id, repository)
+        values ('00000000-0000-7000-8000-000000000009', md5($r::text)::uuid, $r);
 ";
 
 /// The tables that name a repository, each with how many rows it holds for `repository`. A table
 /// names one in the column `repository`, or several in `repositories`; what hangs on another of
-/// these is counted with it.
+/// these is counted with it. The history of permissions in `organisation` outlives a repository
+/// (ADR 0117), so it is not among them.
 #[cfg(test)]
 async fn rows_of(connection: &mut PgConnection, repository: RepositoryId) -> Vec<(String, i64)> {
     let tables: Vec<(String, String)> = sqlx::query_as(
-        "select table_name::text, column_name::text from information_schema.columns \
-         where table_schema = 'public' and column_name in ('repository', 'repositories') \
-         order by table_name",
+        "select case table_schema when 'public' then table_name::text \
+                 else table_schema || '.' || table_name end, column_name::text \
+         from information_schema.columns \
+         where table_schema in ('public', 'ledger') \
+             and column_name in ('repository', 'repositories') \
+         order by 1",
     )
     .fetch_all(&mut *connection)
     .await

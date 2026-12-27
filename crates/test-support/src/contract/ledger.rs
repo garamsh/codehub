@@ -52,7 +52,7 @@ fn header(at: i64) -> Header {
 fn commit(byte: u8) -> Commit {
     Commit {
         name: CommitName::Sha1([byte; 20]),
-        digest: ContentDigest::from_bytes([byte; 32]),
+        digest: ContentDigest::V1([byte; 32]),
     }
 }
 
@@ -475,7 +475,14 @@ pub async fn a_request_sent_again_gets_the_first_outcome_whatever_the_server_fil
     };
     let sent = |n: u16, salt: u8, text: &[u8]| {
         let body = Body::new([salt; 32], text.to_vec());
-        let used = Body::new([salt; 32], vec![salt]);
+        let permissions = Used {
+            paths: BTreeSet::from([Text::from("a")]),
+            permissions: Permissions::Grants {
+                copy: count(u64::from(salt)),
+                grants: BTreeSet::new(),
+            },
+        };
+        let used = Body::new([salt; 32], permissions.bytes());
         let mut statement = approval(n, change, About::Change(change));
         statement.header.who = Who {
             proof: Some(ledger::domain::who::Proof {

@@ -35,8 +35,8 @@ const REMOVE_POOL: &str = "with own as ( \
 
 /// A statement for each table holding a repository's rows, a table before those it refers to.
 /// `draft_changes` goes with its drafts. The directory outbox stays: the deletion it holds may not
-/// have been delivered yet.
-const REMOVALS: [&str; 31] = [
+/// have been delivered yet. The history of permissions stays too (ADR 0117).
+const REMOVALS: [&str; 42] = [
     batch!("upload_grants"),
     batch!("chunked_files"),
     batch!("content_holds"),
@@ -68,6 +68,17 @@ const REMOVALS: [&str; 31] = [
     batch!("blames"),
     batch!("changeset_skips"),
     batch!("changesets"),
+    batch!("ledger.move_filled"),
+    batch!("ledger.moves"),
+    batch!("ledger.refs"),
+    batch!("ledger.removals"),
+    batch!("ledger.bodies"),
+    batch!("ledger.versions"),
+    batch!("ledger.statements"),
+    batch!("ledger.edits"),
+    batch!("ledger.sessions"),
+    batch!("ledger.changes"),
+    batch!("ledger.attempts"),
 ];
 
 /// The purge in PostgreSQL. A claim is the `purge_lease_expires_at` of a repository or an

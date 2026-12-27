@@ -69,7 +69,7 @@ fn header(at: i64) -> Header {
 fn commit(byte: u8) -> Commit {
     Commit {
         name: CommitName::Sha1([byte; 20]),
-        digest: ContentDigest::from_bytes([byte; 32]),
+        digest: ContentDigest::V1([byte; 32]),
     }
 }
 
