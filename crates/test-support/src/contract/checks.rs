@@ -2339,6 +2339,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
             objects: harness.objects().clone(),
             derived: counting.clone(),
             commits: harness.commits().clone(),
+            holds: harness.holds().clone(),
             landings: harness.landings(),
             log: harness.log().clone(),
             directory: harness.directory().clone(),

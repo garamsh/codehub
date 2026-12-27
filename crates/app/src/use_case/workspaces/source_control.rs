@@ -1697,17 +1697,20 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         } else {
             landing
         };
-        // A large file is read whole for the digest of the edits, before the gate, so that no
-        // other landing waits for it.
+        let ports = LandingPorts {
+            objects: &*self.objects,
+            holds: &*self.holds,
+            log: &*self.log,
+            derived: &*self.derived,
+            commits: &*self.commits,
+            landings: &*self.landings,
+        };
+        // A large file whose SHA-256 nothing kept is read for the digest of the edits before the
+        // gate, so that no other landing waits for it.
         let whole = WholeFiles::default();
-        for change in staged.changes.values() {
-            if let Change::File(file) = change {
-                whole
-                    .sha256(&*self.objects, repository, *file)
-                    .await
-                    .map_err(LandError::from)?;
-            }
-        }
+        whole
+            .read_ahead(ports, repository, staged.base, &staged.changes)
+            .await?;
         // The gate covers the attempts at the move alone (ADR 0039). The draft was read before it,
         // so removing the draft after it orders nothing a landing reads.
         let recorded = {
@@ -1732,13 +1735,6 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                 ),
                 repository,
                 writing,
-            };
-            let ports = LandingPorts {
-                objects: &*self.objects,
-                log: &*self.log,
-                derived: &*self.derived,
-                commits: &*self.commits,
-                landings: &*self.landings,
             };
             let recorded = land::land(
                 ports,

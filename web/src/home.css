@@ -1,5 +1,5 @@
-/* The repository list, after home-1920-dark of the branch design/web-ui. The right column of
-   the drawing's two holds nothing yet, and keeps the list where the drawing has it. */
+/* The repository list and the column beside it, after home-1920-dark of the branch
+   design/web-ui. */
 
 .home {
 	display: grid;
@@ -135,6 +135,63 @@
 .new-repository .actions {
 	display: flex;
 	gap: 8px;
+}
+
+.home-aside section + section {
+	margin-top: 32px;
+}
+
+.home-aside h2 {
+	height: 36px;
+	display: flex;
+	align-items: center;
+	margin-bottom: 6px;
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.home-aside li {
+	position: relative;
+	min-height: 58px;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	border-top: 1px solid var(--border);
+}
+
+.home-aside .mark {
+	width: 24px;
+	flex: none;
+	display: grid;
+	place-items: center;
+}
+
+.home-aside .about {
+	flex: 1;
+	min-width: 0;
+}
+
+.home-aside .about > a {
+	display: block;
+	line-height: 21px;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The message's link covers its row. */
+.home-aside .about > a::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+
+.home-aside small {
+	display: block;
+	font-size: 13px;
+	line-height: 19px;
+	color: var(--muted-foreground);
 }
 
 @media (max-width: 1400px) {

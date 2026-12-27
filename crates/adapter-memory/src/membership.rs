@@ -299,6 +299,30 @@ impl Membership for MemoryMembership {
             .collect())
     }
 
+    async fn team_members_of(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        after: Option<PrincipalId>,
+        count: usize,
+    ) -> Result<Vec<(PrincipalId, Role)>, MembershipError> {
+        let state = lock(&self.state);
+        let held = state
+            .teams
+            .get(&(organisation.clone(), team.clone()))
+            .ok_or_else(|| MembershipError::NoSuchTeam(team.clone()))?;
+        Ok(held
+            .members
+            .iter()
+            .filter(|principal| after.is_none_or(|after| **principal > after))
+            .filter_map(|principal| {
+                let member = state.members.get(&(organisation.clone(), *principal))?;
+                Some((*principal, member.role))
+            })
+            .take(count)
+            .collect())
+    }
+
     async fn teams_of(
         &self,
         organisation: &OrganisationName,

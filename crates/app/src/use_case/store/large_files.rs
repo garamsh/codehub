@@ -268,6 +268,13 @@ where
             ),
             Naming::Lost => return Ok(true),
         };
+        // Kept before the file is answered as named, so a landing of it finds the value.
+        if let Registered::Named(sha256) = &outcome {
+            self.ports
+                .holds
+                .keep_file_sha256(claimed.repository, claimed.registration.address(), *sha256)
+                .await?;
+        }
         self.ports
             .holds
             .finish_registration(&claimed, &outcome, until)

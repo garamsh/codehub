@@ -51,10 +51,14 @@
 
 .changes .by {
 	display: flex;
-	gap: 6px;
+	gap: 4px;
 	font-size: 13px;
 	line-height: 20px;
 	color: var(--muted-foreground);
+}
+
+.changes .by > :not(:last-child)::after {
+	content: ",";
 }
 
 .changes .by .author {

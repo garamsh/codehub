@@ -186,9 +186,23 @@ test("moves between screens by their addresses, back and by reload", async ({
 });
 
 test("goes to sign in once the session is gone", async ({ page, context }) => {
+	await page.clock.install();
 	await answerApi(page);
+	let beside = 0;
+	page.on("requestfinished", (request) => {
+		if (/\/proposals$|changesets\?limit=5$/.test(request.url())) {
+			beside += 1;
+		}
+	});
 	await open(page, `/${ORG}`);
-	await expect(page.getByRole("heading", { name: "저장소" })).toBeVisible();
+	// Each row asks for its newest change after the list shows. A request the screen sends
+	// once the answers are 401 signs it out before the click below.
+	await expect(
+		page.getByRole("main").locator(".repo-row .message"),
+	).toHaveCount(6);
+	// And for what it adds beside the list. No check still running is read again after this.
+	await expect.poll(() => beside).toBe(12);
+	await page.clock.pauseAt(Date.now() + 1_000);
 	await context.clearCookies();
 	await page.route("**/web/api/**", (route) =>
 		route.fulfill({ status: 401, json: { detail: "signed out" } }),
@@ -427,4 +441,238 @@ test("passes the accessibility check on changes and overflows at no width", asyn
 			).toBeLessThanOrEqual(0);
 		}
 	}
+});
+
+test("lists the open changes, searches them in the address and opens one", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/changes`);
+	await expect(page).toHaveTitle("변경 · 가람/codehub · codehub");
+	const main = page.getByRole("main");
+	const rows = main.getByRole("list").first().getByRole("listitem");
+	await expect(rows).toHaveCount(2);
+	await expect(rows.nth(0)).not.toContainText("겹");
+	await expect(rows.nth(1)).toContainText("main과 겹침");
+	await expect(main).toContainText("최근에 합친 변경");
+	const entries = await page.evaluate(() => history.length);
+	await page.getByRole("searchbox", { name: "변경 찾기" }).fill("그림");
+	await expect(rows).toHaveCount(1);
+	await expect(page).toHaveURL(/\/changes\?q=/);
+	expect(await page.evaluate(() => history.length)).toBe(entries);
+
+	await rows
+		.getByRole("link", { name: "첫 설치 안내에 그림 더하기" })
+		.press("Enter");
+	await expect(page).toHaveURL(/\/proposals\/install\/pictures$/);
+	await expect(page).toHaveTitle(
+		"변경 install/pictures · 가람/codehub · codehub",
+	);
+
+	await page.goBack();
+	await expect(rows).toHaveCount(1);
+	await page.getByRole("link", { name: "합침", exact: true }).press("Enter");
+	await expect(page).toHaveURL(/\?state=merged$/);
+	await expect(main.getByRole("listitem")).toHaveCount(5);
+	await page.reload();
+	await expect(main.getByRole("listitem")).toHaveCount(5);
+});
+
+test("shows one open change with its difference and the checks it would run", async ({
+	page,
+}) => {
+	await answerApi(page);
+	// Opened by its link.
+	await open(page, `/${ORG}/codehub/proposals/database-version`);
+	const side = page.getByRole("complementary");
+	await expect(side.getByRole("listitem")).toHaveText([
+		"빌드와 시험약 6분",
+		"DB 시험이미 통과",
+		"문서 링크알 수 없음",
+	]);
+	await expect(side).toContainText("<img src=x");
+	await expect(page.getByRole("region", { name: "내용" })).toContainText(
+		"const OLD",
+	);
+	await page.getByRole("link", { name: "deployment.md" }).press("Enter");
+	await expect(page).toHaveURL(/\/proposals\/database-version\?file=/);
+});
+
+test("says that a change's checks cannot be seen where the server plans none", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/proposals/install/pictures`);
+	await expect(page.getByRole("complementary")).toContainText(
+		"이 변경의 검사는 아직 볼 수 없습니다.",
+	);
+});
+
+test("passes the accessibility check on open changes and overflows at no width", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/changes`);
+	for (const width of [1920, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const path of [
+			`/${ORG}/codehub/changes`,
+			`/${ORG}/codehub/changes?state=merged`,
+			`/${ORG}/codehub/proposals/install/pictures`,
+		]) {
+			await page.goto(path);
+			await page.waitForLoadState("networkidle");
+			const found = await new AxeBuilder({ page }).analyze();
+			expect(found.violations, `${path} at ${width}`).toEqual([]);
+			expect(
+				await page.evaluate(
+					() => document.documentElement.scrollWidth - innerWidth,
+				),
+				`${path} at ${width}`,
+			).toBeLessThanOrEqual(0);
+		}
+	}
+});
+
+test("opens a change's checks and what one wrote, each at its address", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/checks`);
+	await expect(page).toHaveTitle("검사 · 가람/codehub · codehub");
+	const main = page.getByRole("main");
+	await expect(main).toContainText("아직 계획 전");
+	const landed = page.getByRole("navigation", { name: "합친 순서" });
+	await landed.getByRole("link").nth(1).press("Enter");
+	await expect(page).toHaveURL(/\/checks\?change=sha256/);
+	await expect(main).toContainText("검사 2개가 실패해서");
+	await expect(main.locator(".ran li")).toHaveText([
+		"빌드통과48초",
+		"시험실패48초",
+		"느린 시험시간 넘김",
+		"문서 링크취소",
+		"배포건너뜀",
+	]);
+	const output = page.getByRole("region", { name: "시험" });
+	await expect(output).toContainText("test result: FAILED <img src=x>");
+	await main.getByRole("link", { name: /빌드/ }).press("Enter");
+	await expect(page).toHaveURL(/&check=/);
+	await expect(page.getByRole("region", { name: "빌드" })).toContainText(
+		"built",
+	);
+	await page.goBack();
+	await expect(output).toContainText("test result");
+	await page.reload();
+	await expect(output).toContainText("test result");
+	expect(await page.evaluate(() => "ran" in window)).toBe(false);
+});
+
+test("reads a running check again while the screen is seen, and not while hidden", async ({
+	page,
+}) => {
+	await page.clock.install();
+	await answerApi(page);
+	let reads = 0;
+	await page.route("**/web/api/**/checks", (route) => {
+		reads += 1;
+		return route.fulfill({
+			json: {
+				checks: [
+					{
+						name: "시험",
+						state: reads < 3 ? "running" : "passed",
+						output_tail: "",
+						started_at: 0,
+						ended_at: reads < 3 ? null : 9,
+						revert: null,
+					},
+				],
+			},
+		});
+	});
+	await open(page, `/${ORG}/codehub/checks`);
+	const row = page.getByRole("main").locator(".ran li");
+	await expect(row).toContainText("도는 중");
+	const see = (state: string) =>
+		page.evaluate((value) => {
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				get: () => value,
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+		}, state);
+	await see("hidden");
+	await page.clock.runFor(30_000);
+	expect(reads).toBe(1);
+	await see("visible");
+	await page.clock.runFor(5_000);
+	await expect.poll(() => reads).toBe(2);
+	await expect(row).toContainText("도는 중");
+	await page.clock.runFor(5_000);
+	await expect(row).toContainText("9초");
+	await page.clock.runFor(30_000);
+	expect(reads).toBe(3);
+});
+
+test("passes the accessibility check on checks and overflows at no width", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/checks`);
+	for (const width of [1920, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const path of [
+			`/${ORG}/codehub/checks`,
+			`/${ORG}/codehub/checks?change=sha256%3A${"c9".padStart(64, "0")}`,
+			`/${ORG}/bare/checks`,
+		]) {
+			await page.goto(path);
+			await page.waitForLoadState("networkidle");
+			const found = await new AxeBuilder({ page }).analyze();
+			expect(found.violations, `${path} at ${width}`).toEqual([]);
+			expect(
+				await page.evaluate(
+					() => document.documentElement.scrollWidth - innerWidth,
+				),
+				`${path} at ${width}`,
+			).toBeLessThanOrEqual(0);
+		}
+	}
+});
+
+test("shows beside the list what waits in the repositories in view", async ({
+	page,
+}) => {
+	await answerApi(page);
+	const asked = new Set<string>();
+	page.on("request", (request) => {
+		const found = /\/repos\/([^/]+)\/refs$/.exec(request.url());
+		if (found?.[1]) {
+			asked.add(found[1]);
+		}
+	});
+	// Low enough that the last repositories are out of view.
+	await page.setViewportSize({ width: 1920, height: 400 });
+	await open(page, `/${ORG}`);
+	const main = page.getByRole("main");
+	await expect(
+		main.getByRole("region", { name: "확인할 변경" }).getByRole("link"),
+	).toHaveCount(3);
+	await expect(main.getByRole("region", { name: "최근 검사" })).toContainText(
+		"통과",
+	);
+	await page.waitForLoadState("networkidle");
+	expect([...asked]).toContain("garam");
+	expect([...asked]).not.toContain("aurora");
+	await main.locator(".repo-row").last().scrollIntoViewIfNeeded();
+	await expect.poll(() => asked.has("aurora")).toBe(true);
+});
+
+test("says beside a repository where its checks stand, and leads to them", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub`);
+	await page.getByRole("link", { name: /main 통과/ }).press("Enter");
+	await expect(page).toHaveURL(/\/codehub\/checks\?change=sha256/);
 });

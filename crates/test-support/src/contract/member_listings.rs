@@ -6,7 +6,7 @@ use app::domain::organisation::name::{OrganisationName, RepositoryName, TeamName
 use app::domain::organisation::principal::{Caller, PrincipalId};
 use app::domain::store::path::{Path, Prefix};
 use app::port::driven::organisation::authorisation_decision::Action;
-use app::port::driven::organisation::membership::{Access, Holder, Role};
+use app::port::driven::organisation::membership::{Access, Holder, MembershipError, Role};
 use app::port::driven::organisation::repository_directory::DirectoryError;
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::{
@@ -159,6 +159,80 @@ pub async fn an_admin_reads_the_members_and_teams_a_page_at_a_time<H: Deployment
         members,
     };
     assert_eq!(listed, [sized("api", 0), sized("ops", 1), sized("web", 2)]);
+}
+
+/// The members in a team are listed a page at a time with their roles in the organisation, the
+/// rest of the organisation and the teams of its name elsewhere left out, and no team of the name
+/// is told apart from a team nobody is in.
+pub async fn an_admin_reads_the_members_of_a_team_a_page_at_a_time<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    harness.repository(&ada, "acme").await;
+    let eve = harness.caller("eve").await;
+    harness.repository(&eve, "other").await;
+    let bob = harness.caller("bob").await;
+    let cyd = harness.caller("cyd").await;
+    let dan = harness.caller("dan").await;
+    let port = members(&harness);
+    let (acme, other) = (organisation("acme"), organisation("other"));
+    for (member, role) in [
+        (&bob, Role::Member),
+        (&cyd, Role::Admin),
+        (&dan, Role::Member),
+    ] {
+        port.add_member(&ada, &acme, member.principal().id(), role)
+            .await
+            .unwrap();
+    }
+    for name in ["web", "empty"] {
+        port.create_team(&ada, &acme, &team(name)).await.unwrap();
+    }
+    port.create_team(&eve, &other, &team("web")).await.unwrap();
+    port.add_team_member(&eve, &other, &team("web"), eve.principal().id())
+        .await
+        .unwrap();
+    for member in [&ada, &bob, &cyd] {
+        port.add_team_member(&ada, &acme, &team("web"), member.principal().id())
+            .await
+            .unwrap();
+    }
+    let web = team("web");
+
+    let expected = by_id(vec![
+        listed_member(&ada, Role::Admin),
+        listed_member(&bob, Role::Member),
+        listed_member(&cyd, Role::Admin),
+    ]);
+    for limit in [1, 2, 3, 100] {
+        let (mut listed, mut after) = (Vec::new(), None);
+        loop {
+            let found = port
+                .team_members(&ada, &acme, &web, page(after, limit))
+                .await
+                .unwrap();
+            assert!(found.entries.len() as u64 <= limit);
+            listed.extend(found.entries);
+            assert!(listed.len() <= expected.len(), "{listed:?}");
+            after = found.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(listed, expected, "{limit} at a time");
+    }
+
+    let empty = port
+        .team_members(&ada, &acme, &team("empty"), page(None, 10))
+        .await
+        .unwrap();
+    assert_eq!((empty.entries, empty.next), (Vec::new(), None));
+    let none = port
+        .team_members(&ada, &acme, &team("none"), page(None, 10))
+        .await;
+    assert_eq!(
+        none.unwrap_err(),
+        MembersError::Membership(MembershipError::NoSuchTeam(team("none")))
+    );
 }
 
 /// Who holds a grant in a repository is listed with all its grants there, members by their ids
@@ -328,6 +402,10 @@ pub async fn only_an_admin_reads_members_teams_and_grants<H: Deployment>() {
         assert_eq!(listed.unwrap_err(), denied);
         let teams = port.teams(caller, &acme, page(None, 10)).await;
         assert_eq!(teams.unwrap_err(), denied);
+        let of_team = port
+            .team_members(caller, &acme, &team("web"), page(None, 10))
+            .await;
+        assert_eq!(of_team.unwrap_err(), denied);
         for repository_name in [&app, &repository("none")] {
             let grants = port
                 .grants(caller, &acme, repository_name, page(None, 10))
@@ -357,6 +435,10 @@ pub async fn a_deleted_organisation_lists_no_members_teams_or_grants<H: Deployme
     assert_eq!(listed.unwrap_err(), gone);
     let teams = port.teams(&ada, &acme, page(None, 10)).await;
     assert_eq!(teams.unwrap_err(), gone);
+    let of_team = port
+        .team_members(&ada, &acme, &team("web"), page(None, 10))
+        .await;
+    assert_eq!(of_team.unwrap_err(), gone);
     let app = repository("app");
     let grants = port.grants(&ada, &acme, &app, page(None, 10)).await;
     assert_eq!(
@@ -369,4 +451,8 @@ pub async fn a_deleted_organisation_lists_no_members_teams_or_grants<H: Deployme
     assert_eq!(listed.unwrap_err(), denied);
     let teams = port.teams(&eve, &acme, page(None, 10)).await;
     assert_eq!(teams.unwrap_err(), denied);
+    let of_team = port
+        .team_members(&eve, &acme, &team("web"), page(None, 10))
+        .await;
+    assert_eq!(of_team.unwrap_err(), denied);
 }

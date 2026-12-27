@@ -901,6 +901,22 @@ async fn does_not_forward_the_routes_it_keeps_back_or_a_path_not_in_normal_form(
     assert_eq!(forwarded.uri, "/v1/orgs/o/repos?limit=5");
 }
 
+#[tokio::test]
+async fn forwards_a_query_value_that_holds_an_encoded_slash() {
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    let received = harness.api.received();
+    let path = "orgs/o/repos/r/proposals/plan?name=fix%2Fone";
+    let answer = harness
+        .get(&format!("/web/api/{path}"), Some(&cookie))
+        .await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        locked(&harness.api.received)[received].uri,
+        format!("/v1/{path}")
+    );
+}
+
 #[test]
 fn builds_no_api_url_that_parsing_moves_off_the_path_it_was_given() {
     let api = "http://api.test:8080/base";

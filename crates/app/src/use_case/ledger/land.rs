@@ -33,9 +33,10 @@ use crate::domain::store::path::Path;
 use crate::domain::store::tree::{DeriveError, Tree, Trees};
 use crate::domain::workspaces::draft::Draft;
 use crate::observability;
-use crate::port::driven::index::derived_data::DerivedData;
+use crate::port::driven::index::derived_data::{DerivedData, DerivedDataError};
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError};
 use crate::port::driven::store::commits::{Commits, NewCommit};
+use crate::port::driven::store::content_holds::ContentHolds;
 use crate::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 use crate::port::driving::workspaces::source_control::{
     LandError, Landed, LandedWorkspace, Landing, PathConflict,
@@ -50,6 +51,8 @@ use crate::use_case::ledger::overlap::{Meeting, meetings};
 pub(crate) struct LandingPorts<'a> {
     /// Stores blobs.
     pub(crate) objects: &'a dyn ObjectStore,
+    /// Keeps the SHA-256 of the files stored as chunks.
+    pub(crate) holds: &'a dyn ContentHolds,
     /// Says what is on `main`.
     pub(crate) log: &'a dyn ChangesetLog,
     /// Holds the folders.
@@ -232,8 +235,9 @@ pub(crate) trait LandingJudge: Sync {
     ) -> impl Future<Output = Result<(), LandError>> + Send;
 }
 
-/// The SHA-256 of whole files whose address is their chunk list's, each read once for a landing
-/// however often it is tried.
+/// The SHA-256 of whole files whose address is their chunk list's: the one the store has kept, or
+/// one read from the chunks and kept then. Each is asked for once for a landing however often it
+/// is tried.
 #[derive(Default)]
 pub(crate) struct WholeFiles(Mutex<BTreeMap<Address, [u8; 32]>>);
 
@@ -243,35 +247,96 @@ impl WholeFiles {
         known.get(&list).copied()
     }
 
-    /// The SHA-256 of `file`'s bytes. That of a file in one blob is its address.
+    fn remember(&self, list: Address, sha256: [u8; 32]) {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known.insert(list, sha256);
+    }
+
+    /// The SHA-256 of `file`'s bytes. That of a file in one blob is its address. One the store has
+    /// not kept is read chunk by chunk and kept at once, so a request that ends early leaves it.
     ///
     /// # Errors
     ///
-    /// The failure of the object store, or of a chunk list that is none.
-    pub(crate) async fn sha256(
+    /// The failure of the object store or of what is kept, or of a chunk list that is none.
+    async fn sha256(
         &self,
-        objects: &dyn ObjectStore,
+        ports: LandingPorts<'_>,
         repository: RepositoryId,
         file: File,
-    ) -> Result<[u8; 32], ObjectStoreError> {
+    ) -> Result<[u8; 32], LandError> {
         if !file.chunked {
             return Ok(*file.content.digest());
         }
         if let Some(known) = self.known(file.content) {
             return Ok(known);
         }
+        if let Some(kept) = ports.holds.file_sha256(repository, file.content).await? {
+            self.remember(file.content, kept);
+            return Ok(kept);
+        }
         let mut hasher = Sha256::new();
-        for chunk in chunk_list(objects, repository, file.content)
+        for chunk in chunk_list(ports.objects, repository, file.content)
             .await?
             .chunks()
         {
             let address = Address::from_digest(chunk.digest);
-            hasher.update(objects.get(repository, address).await?);
+            let bytes = ports.objects.get(repository, address).await?;
+            // What is kept is never read again, so it is computed from the chunks' own bytes alone.
+            if Address::of(&bytes) != address {
+                return Err(ObjectStoreError::Backend(format!(
+                    "the bytes stored as chunk {address} are not that chunk's"
+                ))
+                .into());
+            }
+            hasher.update(bytes);
         }
         let sha256 = hasher.finalize().into();
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        known.insert(file.content, sha256);
+        ports
+            .holds
+            .keep_file_sha256(repository, file.content, sha256)
+            .await?;
+        self.remember(file.content, sha256);
         Ok(sha256)
+    }
+
+    /// Learns the SHA-256 of each file `changes` writes and of each it replaces in `base`, the
+    /// draft's, so that what has to be read for one is read before the landing is let through. The
+    /// base is read and not `main`, whose ref would be one more round trip of every landing: what
+    /// `main` changed since at these paths is merged or refused.
+    ///
+    /// # Errors
+    ///
+    /// The failure of derived data, of the object store or of what is kept.
+    pub(crate) async fn read_ahead(
+        &self,
+        ports: LandingPorts<'_>,
+        repository: RepositoryId,
+        base: Option<Address>,
+        changes: &BTreeMap<Path, Change>,
+    ) -> Result<(), LandError> {
+        let root = match base {
+            Some(base) => match ports.derived.root(repository, base).await {
+                Ok(root) => Some(root),
+                // A base the log lacks is refused by the attempt, as not on `main`.
+                Err(DerivedDataError::NotFound(_)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            },
+            None => None,
+        };
+        for (path, change) in changes {
+            let before = file_at(ports.derived, repository, root, path).await?;
+            let after = match change {
+                Change::File(file) => Some(*file),
+                Change::Deletion => None,
+            };
+            if before == after {
+                continue;
+            }
+            for file in [before, after].into_iter().flatten() {
+                self.sha256(ports, repository, file).await?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -362,6 +427,7 @@ async fn attempt(
 ) -> Result<records::Landed, LandError> {
     let LandingPorts {
         objects,
+        holds,
         log,
         derived,
         commits,
@@ -403,6 +469,10 @@ async fn attempt(
         (Some(_), false) if staged.base == main => How::Sealed,
         (Some(_), false) => How::Carried,
     };
+    // Only a landing keeps what a merge made: a plan and a proposal rebase too, and store nothing.
+    for (list, sha256) in &rebased.chunked {
+        holds.keep_file_sha256(repository, *list, *sha256).await?;
+    }
     let changeset = Changeset {
         parents: main.into_iter().collect(),
         author: request.author.clone(),
@@ -508,7 +578,7 @@ async fn edits(
         let mut entries = [None, None];
         for (entry, file) in entries.iter_mut().zip([before, after]) {
             if let Some(file) = file {
-                let sha256 = whole.sha256(ports.objects, repository, file).await?;
+                let sha256 = whole.sha256(ports, repository, file).await?;
                 *entry = Some(match file.kind {
                     FileKind::Regular => Entry::file_of(false, sha256),
                     FileKind::Executable => Entry::file_of(true, sha256),
@@ -535,6 +605,8 @@ pub(crate) struct Rebased {
     pub(crate) changes: BTreeMap<Path, Change>,
     /// Whether a file of it was merged with what `main` changed.
     pub(crate) merged: bool,
+    /// The chunk list of each merged file stored in chunks, with the file's SHA-256.
+    pub(crate) chunked: Vec<(Address, [u8; 32])>,
 }
 
 /// The landing's delta against `main`: unchanged where no path overlaps what `main` changed since
@@ -552,6 +624,7 @@ pub(crate) async fn rebase(
     let whole = |changes| Rebased {
         changes,
         merged: false,
+        chunked: Vec::new(),
     };
     if base == main {
         return Ok(whole(landing));
@@ -590,12 +663,18 @@ pub(crate) async fn rebase(
         Ok(Rebase::Merge(merged)) => {
             let mut changes = landing;
             changes.retain(|path, _| !ours.contains_key(path));
+            let mut chunked = Vec::new();
             for (path, change) in merged {
-                changes.insert(path, stored(objects, repository, change).await?);
+                let (change, sha256) = stored(objects, repository, change).await?;
+                if let (Change::File(file), Some(sha256)) = (change, sha256) {
+                    chunked.push((file.content, sha256));
+                }
+                changes.insert(path, change);
             }
             Ok(Rebased {
                 changes,
                 merged: true,
+                chunked,
             })
         }
         Err(conflicts) => Err(LandError::Conflicts(
@@ -656,28 +735,32 @@ async fn merge_change(
     })
 }
 
-/// A merged change as a delta records it, its content stored in the object store.
+/// A merged change as a delta records it, its content stored in the object store, and the SHA-256
+/// of the file where it is stored in chunks.
 async fn stored(
     objects: &dyn ObjectStore,
     repository: RepositoryId,
     change: merge::Change,
-) -> Result<Change, LandError> {
+) -> Result<(Change, Option<[u8; 32]>), LandError> {
     Ok(match change {
-        merge::Change::Delete => Change::Deletion,
+        merge::Change::Delete => (Change::Deletion, None),
         merge::Change::Write(version) => {
             // A text merge can outgrow what one blob holds (ADR 0082).
             let cut = !version.chunked
                 && u64::try_from(version.content.len()).is_ok_and(|size| size > WHOLE_FILE_MAX);
-            let content = if cut {
-                put_chunked(objects, repository, &version.content).await?
+            let (content, sha256) = if cut {
+                let sha256 = Sha256::digest(&version.content).into();
+                let list = put_chunked(objects, repository, &version.content).await?;
+                (list, Some(sha256))
             } else {
-                objects.put(repository, version.content).await?
+                (objects.put(repository, version.content).await?, None)
             };
-            Change::File(File {
+            let file = File {
                 kind: version.kind,
                 chunked: version.chunked || cut,
                 content,
-            })
+            };
+            (Change::File(file), sha256)
         }
     })
 }

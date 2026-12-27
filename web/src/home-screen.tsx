@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 import { ago } from "./ago";
 import type { Api } from "./api";
 import { AuthorName } from "./author-name";
 import { changeset, type ListedRepo, repositories } from "./data";
 import { Face } from "./face";
+import { type Around, HomeAside, useAround, useSeen } from "./home-aside";
 import { Icon } from "./icons";
 import { NewRepository } from "./new-repository";
 import { Problem } from "./problem";
@@ -28,6 +29,12 @@ export function HomeScreen({
 }) {
 	const repos = useLoad(`repos:${org}`, () => repositories(api, org));
 	const [adding, setAdding] = useState(false);
+	const [around, setAround] = useState<ReadonlyMap<string, Partial<Around>>>(
+		new Map(),
+	);
+	const report = useCallback((repo: string, part: Partial<Around>) => {
+		setAround((all) => new Map(all).set(repo, { ...all.get(repo), ...part }));
+	}, []);
 	if (repos.kind === "failed") {
 		return <Problem error={repos.error} />;
 	}
@@ -64,11 +71,13 @@ export function HomeScreen({
 									org={org}
 									repo={repo}
 									now={now}
+									report={report}
 								/>
 							))}
 						</ul>
 					))}
 			</div>
+			<HomeAside org={org} around={around} now={now} />
 		</main>
 	);
 }
@@ -79,19 +88,26 @@ function RepoRow({
 	org,
 	repo,
 	now,
+	report,
 }: {
 	api: Api;
 	org: string;
 	repo: ListedRepo;
 	now: number;
+	/** Takes what the repository adds to the column beside the list. */
+	report: (repo: string, part: Partial<Around>) => void;
 }) {
-	const latest = useLoad(`latest:${org}/${repo.name}/${repo.main}`, async () =>
-		repo.main ? changeset(api, org, repo.name, repo.main) : null,
+	const latest = useLoad(
+		`latest:${org}/${repo.name}/${repo.main}`,
+		async () => (repo.main ? changeset(api, org, repo.name, repo.main) : null),
+		(change) => change?.checks.state === "running",
 	);
+	const [row, seen] = useSeen<HTMLLIElement>();
+	useAround(api, org, repo.name, seen, report);
 	const change = latest.kind === "ready" ? latest.value : null;
 	const status = change && statusOf(change.checks);
 	return (
-		<li className="repo-row">
+		<li className="repo-row" ref={row}>
 			<Icon name="repo" size={20} />
 			<span className="title">
 				<a href={repoHref(org, repo.name)}>{repo.name}</a>
