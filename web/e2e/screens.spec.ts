@@ -190,7 +190,7 @@ test("goes to sign in once the session is gone", async ({ page, context }) => {
 	await answerApi(page);
 	let beside = 0;
 	page.on("requestfinished", (request) => {
-		if (/\/proposals\?|changesets\?limit=5$/.test(request.url())) {
+		if (/\/proposals$|changesets\?limit=5$/.test(request.url())) {
 			beside += 1;
 		}
 	});
