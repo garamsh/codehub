@@ -3,21 +3,16 @@
 #[cfg(test)]
 pub mod common;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adapter_memory::MemoryCheckPlanning;
 use app::domain::checks::check::CheckKey;
 use app::domain::checks::job::{Job, JobId, JobResult, NewJob, Outcome, Produced, Resolution};
 use app::domain::checks::revert::Revert;
-use app::domain::ledger::changeset::Changeset;
-use app::domain::ledger::proposal::ProposalName;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
-use app::domain::store::path::Path;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
-use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
 use app::port::driving::checks::jobs::{Jobs, JobsError};
 use app::port::driving::checks::revert::RevertError;
 use app::port::driving::workspaces::source_control::LandError;
@@ -25,102 +20,15 @@ use app::use_case::checks::jobs::{JobsAdapters, JobsService};
 use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use app::use_case::ledger::landing_attempts::LandingAttempts;
 use common::Harness;
+use ledger::port::driven::ledger::LedgerError;
 use test_support::contract::Deployment;
+use test_support::contract::landings::Refusing;
 use test_support::contract::runner_deployment::{
     RunnerDeployment, check, definitions, land, organisation, runner, text,
 };
 
-const LOG_DOWN: &str = "log down";
+const LEDGER_DOWN: &str = "ledger down";
 const RECORDING_DOWN: &str = "queue is down";
-
-/// A log that fails every move of `main` and otherwise is the one it wraps.
-struct FailsMainSwap(Arc<adapter_memory::MemoryChangesetLog>);
-
-#[async_trait::async_trait]
-impl ChangesetLog for FailsMainSwap {
-    async fn changesets(
-        &self,
-        repository: RepositoryId,
-        after: Option<Address>,
-        limit: usize,
-    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
-        self.0.changesets(repository, after, limit).await
-    }
-
-    async fn append(
-        &self,
-        repository: RepositoryId,
-        changeset: Changeset,
-    ) -> Result<Address, ChangesetLogError> {
-        self.0.append(repository, changeset).await
-    }
-
-    async fn get(
-        &self,
-        repository: RepositoryId,
-        id: Address,
-    ) -> Result<Changeset, ChangesetLogError> {
-        self.0.get(repository, id).await
-    }
-
-    async fn first_parent_chain(
-        &self,
-        repository: RepositoryId,
-        head: Option<Address>,
-        base: Option<Address>,
-        limit: usize,
-    ) -> Result<Option<Vec<Changeset>>, ChangesetLogError> {
-        self.0
-            .first_parent_chain(repository, head, base, limit)
-            .await
-    }
-
-    async fn read_ref(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-    ) -> Result<Option<Address>, ChangesetLogError> {
-        self.0.read_ref(repository, name).await
-    }
-
-    async fn compare_and_swap(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Option<Address>,
-        new: Address,
-    ) -> Result<(), ChangesetLogError> {
-        if name == Ref::Main {
-            return Err(ChangesetLogError::Backend(LOG_DOWN.to_owned()));
-        }
-        self.0
-            .compare_and_swap(repository, name, expected, new)
-            .await
-    }
-
-    async fn delete_ref(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Address,
-    ) -> Result<(), ChangesetLogError> {
-        self.0.delete_ref(repository, name, expected).await
-    }
-
-    async fn folder_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
-        self.0.folder_refs(repository).await
-    }
-
-    async fn proposal_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
-        self.0.proposal_refs(repository).await
-    }
-}
 
 /// A check planning that refuses to record a failed revert and does everything else as
 /// [`MemoryCheckPlanning`] does.
@@ -187,14 +95,17 @@ async fn a_failed_revert_that_cannot_be_recorded_returns_both_failures() {
         .await
         .unwrap();
     let job = harness.jobs().claim(&bot, 0).await.unwrap().unwrap().job.id;
-    let log = Arc::new(FailsMainSwap(harness.log.clone()));
+    let failing = Refusing::new(harness.landings(), u32::MAX, |_| {
+        Err(LedgerError::Backend(LEDGER_DOWN.to_owned()))
+    });
     let planning = Arc::new(RecordRefusingPlanning(harness.planning.clone()));
     let checks = Arc::new(PostLandChecks::new(
         PostLandChecksAdapters {
             objects: harness.objects.clone(),
             derived: harness.derived.clone(),
             commits: harness.commits.clone(),
-            log: log.clone(),
+            landings: failing,
+            log: harness.log.clone(),
             directory: harness.directory.clone(),
             queue: harness.queue.clone(),
             planning: planning.clone(),
@@ -213,7 +124,7 @@ async fn a_failed_revert_that_cannot_be_recorded_returns_both_failures() {
             incoming: harness.objects.clone(),
             holds: harness.holds.clone(),
             derived: harness.derived.clone(),
-            log,
+            log: harness.log.clone(),
             drafts: harness.drafts.clone(),
             authorisation: harness.authorisation.clone(),
             directory: harness.directory.clone(),
@@ -238,8 +149,8 @@ async fn a_failed_revert_that_cannot_be_recorded_returns_both_failures() {
     };
     assert_eq!(
         **error,
-        RevertError::Land(LandError::Log(ChangesetLogError::Backend(
-            LOG_DOWN.to_owned()
+        RevertError::Land(LandError::Ledger(LedgerError::Backend(
+            LEDGER_DOWN.to_owned()
         )))
     );
     assert_eq!(

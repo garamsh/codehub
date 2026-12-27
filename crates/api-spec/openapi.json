@@ -4121,7 +4121,7 @@
             }
           },
           "409": {
-            "description": "The draft conflicts with what `main` changed since its base, or `main` moved; the body names the conflicting paths.",
+            "description": "The draft conflicts with what `main` changed since its base, `main` or a permission the landing uses changed meanwhile, the store no longer held the commit, the attempt id was used for another landing, or the draft changes nothing; the body names the conflicting paths the caller may read, and `answer` says which where it is one of its values.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4139,13 +4139,24 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The landing could not be judged now, with `Retry-After`, or whether it landed is not known, with `attempt` to ask again with; `answer` says which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
           {
             "bearer": []
           }
-        ]
+        ],
+        "description": "One attempt id is for one landing; new work takes a new id. Asked again with an id that landed, the answer is what that landing did, and nothing lands again: what was recorded into the workspace since stays in it, open."
       }
     },
     "/v1/orgs/{org}/repos/{repo}/files/{path}": {
@@ -8914,6 +8925,22 @@
               "type": "string"
             },
             "description": "The paths a 403 or a 409 is about."
+          },
+          "answer": {
+            "type": "string",
+            "enum": [
+              "conflict",
+              "changed",
+              "expired",
+              "busy",
+              "unknown"
+            ],
+            "description": "What a landing was answered with: `conflict`, paths do not merge; `changed`, what it was judged on kept changing, ask again; `expired`, the store no longer held the commit, ask again; `busy`, what the caller may do could not be asked in time, so nothing landed, wait; `unknown`, whether it landed is not known, ask again with the same `attempt`. Absent from every other problem."
+          },
+          "attempt": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The attempt to ask again with, where `answer` is `unknown`."
           }
         }
       },
@@ -9282,17 +9309,63 @@
           "message": {
             "type": "string",
             "description": "The changeset's message; where absent or empty, the workspace's description."
+          },
+          "attempt": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A UUIDv7 the caller makes for this landing, to ask again with where the answer was lost. Where absent, the server makes one."
           }
         }
       },
       "Landed": {
         "type": "object",
         "required": [
-          "changeset"
+          "changeset",
+          "position",
+          "change",
+          "version",
+          "attempt"
         ],
         "properties": {
           "changeset": {
             "$ref": "#/components/schemas/Address"
+          },
+          "position": {
+            "type": "integer",
+            "description": "The position of this move among the moves of `main`, from 1."
+          },
+          "change": {
+            "type": "integer",
+            "description": "The number of the change that arrived, in the repository."
+          },
+          "version": {
+            "type": "integer",
+            "description": "The version of the change that arrived, from 1. The workspace's own is `workspace.version`."
+          },
+          "attempt": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The attempt's id, the caller's or the one the server made."
+          },
+          "workspace": {
+            "type": "object",
+            "required": [
+              "instance",
+              "version"
+            ],
+            "description": "What of the workspace landed, as it was when it landed, also where the attempt is asked again. Absent where no workspace landed.",
+            "properties": {
+              "instance": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Which opening of the workspace landed."
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The version of the workspace that landed, not the change's. A workspace at a later one holds what was recorded since."
+              }
+            }
           }
         }
       },

@@ -1,6 +1,7 @@
 // What the screens read from the server, each checked for its shape.
 
 import { type Api, getJson } from "./api";
+import { encodePath } from "./route";
 import { list, optionalNumber, optionalText, record, text } from "./shape";
 
 /** A repository as an organisation's list names it. */
@@ -159,6 +160,76 @@ export function recentChangesets(
 		(body) =>
 			list(record(body, "changesets").changesets, "changesets", parseChangeset),
 	);
+}
+
+/** The changeset that brought one line, as blame tells it. */
+export interface BlameLine {
+	changeset: string;
+	author: string;
+	timestamp: number;
+}
+
+/** The changesets of a file's lines in order, or null for a file that is not text. */
+export function blame(
+	api: Api,
+	org: string,
+	repo: string,
+	id: string,
+	path: string,
+): Promise<BlameLine[] | null> {
+	return getJson(
+		api,
+		`${repoPath(org, repo)}/changesets/${encodeURIComponent(id)}/blame/${encodePath(path)}`,
+		(body) => {
+			const answer = record(body, "blame");
+			if (answer.type === "binary") {
+				return null;
+			}
+			return list(answer.lines, "lines", (value) => {
+				const line = record(value, "line");
+				const timestamp = optionalNumber(line.timestamp, "timestamp");
+				return {
+					changeset: text(line.changeset, "changeset"),
+					author: text(line.author, "author"),
+					timestamp: timestamp ?? 0,
+				};
+			});
+		},
+	);
+}
+
+/** The most pages of a path's history read for one screen. */
+const HISTORY_PAGES = 5;
+
+/** The changesets that changed `path` as of `id`, newest first: one page after another until
+ * `enough` of those read, or the history ends. */
+export async function pathChangesets(
+	api: Api,
+	org: string,
+	repo: string,
+	id: string,
+	path: string,
+	limit: number,
+	enough: (read: Changeset[]) => boolean,
+): Promise<Changeset[]> {
+	const all: Changeset[] = [];
+	const base = `${repoPath(org, repo)}/changesets?path=${encodeURIComponent(path)}&limit=${limit}`;
+	let from = `&at=${encodeURIComponent(id)}`;
+	for (let pages = 0; pages < HISTORY_PAGES; pages += 1) {
+		const page = await getJson(api, base + from, (body) => {
+			const answer = record(body, "changesets");
+			return {
+				items: list(answer.changesets, "changesets", parseChangeset),
+				next: optionalText(answer.next, "next"),
+			};
+		});
+		all.push(...page.items);
+		if (enough(all) || !page.next) {
+			break;
+		}
+		from = `&cursor=${encodeURIComponent(page.next)}`;
+	}
+	return all;
 }
 
 /** The names in the folder `path` of a changeset, folders first. */

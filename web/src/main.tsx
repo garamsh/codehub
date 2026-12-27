@@ -22,10 +22,24 @@ if (root) {
 					get query() {
 						return location.search;
 					},
+					get hash() {
+						return location.hash;
+					},
+					mark: (hash) =>
+						history.replaceState(
+							history.state,
+							"",
+							location.pathname + location.search + hash,
+						),
 					assign: (url) => location.assign(url),
 					go: screens.go,
 					moves: screens.moves,
-					scroll: (y) => window.scrollTo(0, y),
+					scroll: ({ page, panes }) => {
+						window.scrollTo(0, page);
+						document.querySelectorAll("[data-scroll]").forEach((pane, at) => {
+							pane.scrollTop = panes[at] ?? 0;
+						});
+					},
 					title: (text) => {
 						document.title = text;
 					},

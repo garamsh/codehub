@@ -18,6 +18,9 @@ const PATHS = {
 	folder: (
 		<path d="M3.500 7a2 2 0 0 1 2-2h4l2 2.500h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
 	),
+	chevronRight: <path d="M9 6l6 6-6 6" />,
+	copy: <path d="M9 9h11v11H9zM5 15H4V4h11v1" />,
+	check: <path d="M5 12l5 5 9-10" />,
 	file: <path d="M6 3h8l4 4v14H6zM14 3v4h4" />,
 	book: (
 		<path d="M12 6c-2-1.500-5-2-8-2v14c3 0 6 .5 8 2 2-1.500 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14" />

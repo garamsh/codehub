@@ -69,6 +69,24 @@ impl Entry {
         Self::stored(Mode(mode.to_vec()), bytes)
     }
 
+    /// [`Entry::file`] of bytes whose SHA-256 is `sha256`.
+    #[must_use]
+    pub fn file_of(executable: bool, sha256: [u8; 32]) -> Self {
+        Self {
+            sha256,
+            ..Self::file(executable, b"")
+        }
+    }
+
+    /// [`Entry::link`] to a target whose SHA-256 is `sha256`.
+    #[must_use]
+    pub fn link_of(sha256: [u8; 32]) -> Self {
+        Self {
+            sha256,
+            ..Self::link(b"")
+        }
+    }
+
     /// A link whose target is `target`, `120000`.
     #[must_use]
     pub fn link(target: &[u8]) -> Self {

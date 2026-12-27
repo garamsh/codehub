@@ -115,25 +115,140 @@ export const README = `# codehub
 처음이라면 첫 설치 안내부터 보세요. 서버에 올리는 방법은 배포 안내에 있습니다.
 `;
 
+/** The file of the drawings `code` and `blame`: their 36 lines, then filled to the 152 the
+ * drawing counts. */
+export const CODE = [
+	"//! The target a symbolic link of format version 1 may hold (ADR 0107). The server, `ch` and the",
+	"//! job agent share it: the server refuses to record a link that breaks it, and `ch` and the agent",
+	"//! refuse to lay one out, so that no link of a tree leads outside it.",
+	"//!",
+	"//! A target is a relative path in normal form: zero or more `..` parts, then zero or more names,",
+	"//! at least one part in all, separated by single `/`. A name is non-empty, holds no NUL, and is",
+	"//! neither `.` nor `..`. The `..` parts climb from the link's directory and may not climb above",
+	"//! the repository root. Following such a link from inside the tree never leaves it: a `..` only",
+	"//! climbs from a real directory, by no more than its depth, and a name only descends, through a",
+	"//! link that keeps to the same rule.",
+	"",
+	"use std::fmt;",
+	"",
+	"/// The longest target, in bytes: one less than the 4096 bytes of Linux's `PATH_MAX`, which counts",
+	"/// the terminating NUL.",
+	"pub const MAX_TARGET: usize = 4095;",
+	"",
+	'const PARENT: &[u8] = b"..";',
+	"",
+	"/// Why bytes are not a target a link may hold.",
+	"#[derive(Clone, Copy, PartialEq, Eq, Debug)]",
+	"pub enum TargetError {",
+	"    /// The target is empty.",
+	"    Empty,",
+	"    /// The target is longer than [`MAX_TARGET`] bytes; the length it has.",
+	"    TooLong(u64),",
+	"    /// The target starts with `/`.",
+	"    Absolute,",
+	"    /// A part is empty, `.`, or holds NUL, or a `..` follows a name.",
+	"    NotNormal,",
+	"    /// The `..` parts climb above the repository root.",
+	"    Escapes,",
+	"}",
+	"",
+	"impl fmt::Display for TargetError {",
+	"    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {",
+	...Array.from({ length: 116 }, (_, at) => `// ${at + 37}`),
+].join("\n");
+
+/** Where the drawing of a file is: its folders, open, and the file. */
+export const CODE_PATH = "crates/layout-rule/src/link.rs";
+
+/** The names of each folder around the drawing's file. */
+const CODE_TREE: Record<string, [string, "folder" | "regular"][]> = {
+	"": [
+		["crates", "folder"],
+		["deploy", "folder"],
+		["docs", "folder"],
+		["e2e", "folder"],
+		["Cargo.toml", "regular"],
+		["Makefile", "regular"],
+		["README.md", "regular"],
+	],
+	crates: [
+		["adapter-postgres", "folder"],
+		["app", "folder"],
+		["ch", "folder"],
+		["layout-rule", "folder"],
+		["ledger", "folder"],
+		["runner", "folder"],
+	],
+	"crates/layout-rule": [
+		["src", "folder"],
+		["Cargo.toml", "regular"],
+	],
+	"crates/layout-rule/src": [
+		["disk.rs", "regular"],
+		["entry.rs", "regular"],
+		["lib.rs", "regular"],
+		["link.rs", "regular"],
+	],
+};
+
+/** The changes of the drawing `blame`, and the first line each run of lines starts at. */
+const BLAMED: Record<string, Change> = {
+	[address(300)]: {
+		by: "Jin",
+		message: "파일 놓는 규칙을 한곳에 모으기",
+		age: HOUR,
+		state: "passed",
+	},
+	[address(301)]: {
+		by: "Kai",
+		message: "링크가 저장소 밖을 못 가리키게 하기",
+		age: 3 * DAY,
+		state: "passed",
+	},
+	[address(302)]: {
+		by: "박",
+		message: "오류 글을 알아보기 쉽게",
+		age: DAY,
+		state: "passed",
+	},
+};
+const RUNS: [number, number][] = [
+	[1, 300],
+	[10, 301],
+	[22, 300],
+	[31, 302],
+];
+
 /** What a test changes of the answers. */
 export interface Answers {
 	/** The text of README.md. */
 	readme?: string;
+	/** Whether the folders are those around the drawing's file. */
+	code?: boolean;
+	/** The bytes of a file by its path, and the status they are answered with. */
+	files?: Record<string, { body: string | Buffer; status?: number }>;
 }
 
 /** Answers `/web/api/` and `/web/content/` of `page` with the drawings' data. The folders:
- * `void` is empty, `big` holds 5000 files. Organisation `locked` answers 403. */
+ * `void` is empty, `docs/big` holds 5000 files. Organisation `locked` answers 403. */
 export async function answerApi(page: Page, answers: Answers = {}) {
-	await page.route("**/web/content/**", (route) =>
-		route.fulfill({
+	await page.route("**/web/content/**", (route) => {
+		const path = decodeURIComponent(
+			new URL(route.request().url()).pathname.split("/files/")[1] ?? "",
+		);
+		const file = answers.files?.[path];
+		return route.fulfill({
+			status: file?.status ?? 200,
 			contentType: "text/plain; charset=utf-8",
-			body: answers.readme ?? README,
-		}),
-	);
+			body:
+				file?.body ??
+				(path.endsWith("link.rs") ? CODE : (answers.readme ?? README)),
+		});
+	});
 	await page.route("**/web/api/**", (route) => {
 		const url = new URL(route.request().url());
 		const path = decodeURIComponent(url.pathname.slice("/web/api/".length));
-		const answer = body(path, url.searchParams);
+		const answer = body(path, url.searchParams, answers);
 		return answer === undefined
 			? route.fulfill({ status: 404, json: { detail: "not found" } })
 			: route.fulfill(
@@ -145,7 +260,7 @@ export async function answerApi(page: Page, answers: Answers = {}) {
 }
 
 /** The body of `path`, null where it is forbidden, undefined where there is nothing. */
-function body(path: string, query: URLSearchParams): unknown {
+function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	const [orgs, org, repos, name, what, id, view] = path.split("/");
 	if (orgs !== "orgs") {
 		return undefined;
@@ -197,6 +312,14 @@ function body(path: string, query: URLSearchParams): unknown {
 		};
 	}
 	if (what === "changesets" && id === undefined) {
+		if (query.get("path")) {
+			return {
+				changesets: Object.entries(BLAMED).map(([at, change]) =>
+					changeset(at, change),
+				),
+				next: null,
+			};
+		}
 		const people = ["Jin", "Kai", "Mina", "Ian", "박"];
 		return {
 			changesets: people.map((by, at) =>
@@ -219,12 +342,35 @@ function body(path: string, query: URLSearchParams): unknown {
 		);
 	}
 	if (view === "tree") {
-		return { entries: tree(query.get("path") ?? "") };
+		const folder = query.get("path") ?? "";
+		return { entries: answers.code ? codeTree(folder) : tree(folder) };
+	}
+	if (view === "blame") {
+		return {
+			type: "lines",
+			lines: CODE.split("\n").map((_, at) => {
+				const run = RUNS.findLast(([first]) => first <= at + 1);
+				const id = address(run?.[1] ?? 300);
+				return {
+					changeset: id,
+					author: "https://login.test sam",
+					timestamp: changeset(id, BLAMED[id] as Change).timestamp,
+				};
+			}),
+		};
 	}
 	if (view === "files") {
 		return { files: ROOT.map(([file]) => ({ path: file })) };
 	}
 	return undefined;
+}
+
+function codeTree(path: string) {
+	return (CODE_TREE[path] ?? []).map(([name, kind]) => ({
+		name,
+		kind,
+		last: null,
+	}));
 }
 
 function tree(path: string) {
@@ -242,9 +388,12 @@ function tree(path: string) {
 		return ROOT.map(entry);
 	}
 	if (path === "docs") {
-		return [entry(["void", "folder", "빈 폴더", HOUR])];
+		return [
+			entry(["void", "folder", "빈 폴더", HOUR]),
+			entry(["big", "folder", "파일 많은 폴더", HOUR]),
+		];
 	}
-	if (path === "big") {
+	if (path === "docs/big") {
 		return Array.from({ length: 5000 }, (_, at) =>
 			entry([`file-${at}.rs`, "regular", "변경", HOUR]),
 		);

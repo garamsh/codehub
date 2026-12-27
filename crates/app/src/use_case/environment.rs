@@ -1,7 +1,11 @@
 //! What a use case that runs in the background takes from the process.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
+
+/// A way to wait: a future that completes after the time given.
+pub type Pause = fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The time, a way to wait, and where log lines go.
 pub trait BackgroundEnvironment {

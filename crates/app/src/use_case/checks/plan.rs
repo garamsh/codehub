@@ -77,7 +77,8 @@ pub(crate) async fn plan_of(
         main,
         staged,
     )
-    .await?;
+    .await?
+    .changes;
 
     let mut after = before.clone();
     for (path, change) in changes {

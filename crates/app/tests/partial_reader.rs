@@ -75,3 +75,13 @@ async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read() 
     partial_reader::a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read::<Harness>()
         .await;
 }
+
+#[tokio::test]
+async fn a_plans_conflict_names_no_path_its_maker_may_not_read() {
+    partial_reader::a_plans_conflict_names_no_path_its_maker_may_not_read::<Harness>().await;
+}
+
+#[tokio::test]
+async fn reading_a_proposal_that_merges_stores_nothing() {
+    partial_reader::reading_a_proposal_that_merges_stores_nothing::<Harness>().await;
+}

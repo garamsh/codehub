@@ -55,8 +55,19 @@ pub struct Problem {
     challenge: &'static str,
     retry_after: Option<u64>,
     npm: bool,
+    /// What a landing was answered with, where it was not made.
+    landing: Option<Box<NotLanded>>,
     /// The failure behind a server error, which the log carries and the body does not.
     cause: Option<String>,
+}
+
+/// The answer of a landing that was not made, or not known to be.
+#[derive(Debug, PartialEq, Eq)]
+struct NotLanded {
+    /// One of ADR 0115's answers.
+    answer: &'static str,
+    /// The attempt a landing whose outcome is not known is asked again with.
+    attempt: Option<String>,
 }
 
 impl Problem {
@@ -68,6 +79,7 @@ impl Problem {
             challenge: BEARER,
             retry_after: None,
             npm: false,
+            landing: None,
             cause: None,
         }
     }
@@ -78,13 +90,8 @@ impl Problem {
         paths: impl IntoIterator<Item = String>,
     ) -> Self {
         Self {
-            status,
-            detail: detail.into(),
             paths: paths.into_iter().collect(),
-            challenge: BEARER,
-            retry_after: None,
-            npm: false,
-            cause: None,
+            ..Self::new(status, detail)
         }
     }
 
@@ -204,6 +211,36 @@ impl Problem {
         }
     }
 
+    /// The landing could not be judged, since what the caller may do could not be asked; the
+    /// caller may try again in [`RETRY_AFTER_UNJUDGED`] seconds.
+    pub(crate) fn unjudged(error: &AuthorisationError) -> Self {
+        Self {
+            retry_after: Some(RETRY_AFTER_UNJUDGED),
+            ..Self::unavailable("what you may do could not be asked, so nothing landed; try again")
+        }
+        .answering("busy")
+        .because(error)
+    }
+
+    /// Says that a landing was answered with `answer`.
+    #[must_use]
+    fn answering(mut self, answer: &'static str) -> Self {
+        self.landing = Some(Box::new(NotLanded {
+            answer,
+            attempt: None,
+        }));
+        self
+    }
+
+    /// The same, of a request that lands nothing, which no landing's answer is said of.
+    #[must_use]
+    fn of_no_landing(self) -> Self {
+        Self {
+            landing: None,
+            ..self
+        }
+    }
+
     /// The request took longer than the server allows.
     pub(crate) fn timed_out() -> Self {
         Self::new(
@@ -239,6 +276,12 @@ impl IntoResponse for Problem {
         });
         if let (false, Value::Object(members)) = (self.paths.is_empty(), &mut body) {
             members.insert("paths".to_owned(), json!(self.paths));
+        }
+        if let (Some(landing), Value::Object(members)) = (self.landing, &mut body) {
+            members.insert("answer".to_owned(), json!(landing.answer));
+            if let Some(attempt) = landing.attempt {
+                members.insert("attempt".to_owned(), json!(attempt));
+            }
         }
         if let (true, Value::Object(members)) = (self.npm, &mut body) {
             members.insert("error".to_owned(), json!(self.detail));
@@ -538,6 +581,9 @@ impl From<UploadsError> for Problem {
 /// what it claimed in one step.
 const RETRY_AFTER_COLLECTED: u64 = 5;
 
+/// The seconds a landing that could not be judged is told to wait.
+const RETRY_AFTER_UNJUDGED: u64 = 5;
+
 impl From<LandError> for Problem {
     fn from(error: LandError) -> Self {
         match error {
@@ -545,9 +591,52 @@ impl From<LandError> for Problem {
                 StatusCode::CONFLICT,
                 "the draft conflicts with changes landed on main since its base",
                 conflicts.keys().map(ToString::to_string),
-            ),
+            )
+            .answering("conflict"),
+            LandError::UnreadableConflicts(conflicts) => Self::naming(
+                StatusCode::CONFLICT,
+                "the draft conflicts with changes landed on main since its base, on a path you may \
+                 not read",
+                conflicts.keys().map(ToString::to_string),
+            )
+            .answering("conflict"),
             LandError::MainMoved { .. } => {
                 Self::new(StatusCode::CONFLICT, "main moved while landing; land again")
+                    .answering("changed")
+            }
+            LandError::Changed => Self::new(
+                StatusCode::CONFLICT,
+                "what the landing was judged on changed while landing; land again",
+            )
+            .answering("changed"),
+            LandError::Expired => Self::new(
+                StatusCode::CONFLICT,
+                "the store no longer held the commit; land again",
+            )
+            .answering("expired"),
+            LandError::Unknown { attempt } => Self {
+                landing: Some(Box::new(NotLanded {
+                    answer: "unknown",
+                    attempt: Some(attempt.to_string()),
+                })),
+                ..Self::unavailable(
+                    "whether the landing was made is not known; ask again with the same attempt",
+                )
+            },
+            LandError::AnswersTooOld => Self {
+                retry_after: Some(RETRY_AFTER_UNJUDGED),
+                ..Self::unavailable(
+                    "what you may do could not be asked quickly enough, so nothing landed; try \
+                     again",
+                )
+            }
+            .answering("busy"),
+            LandError::AttemptReused => Self::new(
+                StatusCode::CONFLICT,
+                "the attempt id was used for another landing",
+            ),
+            LandError::NothingChanged => {
+                Self::new(StatusCode::CONFLICT, "the draft changes nothing")
             }
             LandError::BaseNotOnMain => {
                 Self::new(StatusCode::CONFLICT, "the draft's base is not on main")
@@ -559,6 +648,8 @@ impl From<LandError> for Problem {
             LandError::Access(error) => error.into(),
             LandError::Tree(_)
             | LandError::Encode(_)
+            | LandError::Ledger(_)
+            | LandError::Entropy
             | LandError::ChecksNotQueued { .. }
             | LandError::CacheRefs(_) => Self::failed(&error),
         }
@@ -673,7 +764,13 @@ impl From<ProposalError> for Problem {
                 "a file of the draft stands where a directory is, or under a file",
                 conflicts.keys().map(ToString::to_string),
             ),
-            ProposalError::Changeset(error) => error.into(),
+            ProposalError::Changeset(LandError::UnreadableConflicts(conflicts)) => Self::naming(
+                StatusCode::CONFLICT,
+                "a file of the draft stands where a directory is, or under a file, on a path you \
+                 may not read",
+                conflicts.keys().map(ToString::to_string),
+            ),
+            ProposalError::Changeset(error) => Self::from(error).of_no_landing(),
             ProposalError::Log(error) => error.into(),
             ProposalError::Derived(error) => error.into(),
         }
@@ -837,7 +934,7 @@ impl From<ChecksError> for Problem {
 impl From<PlanError> for Problem {
     fn from(error: PlanError) -> Self {
         match error {
-            PlanError::Rebase(error) => error.into(),
+            PlanError::Rebase(error) => Self::from(error).of_no_landing(),
             PlanError::Drafts(error) => error.into(),
             missing @ PlanError::MissingProposal(_) => {
                 Self::new(StatusCode::NOT_FOUND, missing.to_string())
@@ -879,6 +976,82 @@ impl From<RunsError> for Problem {
             RunsError::Log(error) => error.into(),
             RunsError::CacheRefs(_) => Self::failed(&error),
             RunsError::Queue(error) => error.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use app::port::driving::workspaces::source_control::PathConflict;
+
+    use super::*;
+
+    /// Each answer of a landing that is not `moved`, by its status, its word, whether it says when
+    /// to ask again and the attempt it names (ADR 0115, "Answers").
+    #[test]
+    fn a_landing_is_answered_with_the_words_of_the_ledger() {
+        const ATTEMPT: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let conflicts =
+            BTreeMap::from([("a".parse().unwrap(), PathConflict::FileAgainstDirectory)]);
+        let answers = [
+            (LandError::Conflicts(conflicts.clone()), 409, "conflict"),
+            (LandError::UnreadableConflicts(conflicts), 409, "conflict"),
+            (LandError::MainMoved { current: None }, 409, "changed"),
+            (LandError::Changed, 409, "changed"),
+            (LandError::Expired, 409, "expired"),
+            (
+                LandError::Unknown {
+                    attempt: ATTEMPT.parse().unwrap(),
+                },
+                503,
+                "unknown",
+            ),
+        ];
+        for (error, status, answer) in answers {
+            let problem = Problem::from(error);
+            assert_eq!(problem.status.as_u16(), status, "{answer}");
+            let landing = problem.landing.unwrap();
+            assert_eq!(landing.answer, answer);
+            let attempt = (answer == "unknown").then_some(ATTEMPT);
+            assert_eq!(landing.attempt.as_deref(), attempt);
+            assert_eq!(problem.retry_after, None);
+        }
+        for busy in [
+            Problem::unjudged(&AuthorisationError::Backend("down".to_owned())),
+            Problem::from(LandError::AnswersTooOld),
+        ] {
+            assert_eq!(busy.status.as_u16(), 503);
+            assert_eq!(busy.retry_after, Some(5));
+            assert_eq!(busy.landing.unwrap().answer, "busy");
+        }
+        for error in [
+            LandError::AttemptReused,
+            LandError::NothingChanged,
+            LandError::BaseNotOnMain,
+        ] {
+            let problem = Problem::from(error);
+            assert_eq!((problem.status.as_u16(), problem.landing), (409, None));
+        }
+    }
+
+    /// What refuses a plan or a proposal names the paths as a landing does, and is no answer of a
+    /// landing.
+    #[test]
+    fn a_plan_and_a_proposal_carry_no_answer_of_a_landing() {
+        for conflicts in [LandError::Conflicts, LandError::UnreadableConflicts] {
+            let error = || {
+                let path = "a".parse().unwrap();
+                conflicts(BTreeMap::from([(path, PathConflict::FileAgainstDirectory)]))
+            };
+            for problem in [
+                Problem::from(PlanError::Rebase(error())),
+                Problem::from(ProposalError::Changeset(error())),
+            ] {
+                assert_eq!((problem.status.as_u16(), problem.landing), (409, None));
+                assert_eq!(problem.paths, ["a"]);
+            }
         }
     }
 }

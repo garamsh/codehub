@@ -337,11 +337,13 @@ pub struct PathEntry {
     pub content: String,
 }
 
-/// The message a draft lands with.
+/// The message a draft lands with, and the attempt it is.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Landing {
     /// The message.
     pub message: String,
+    /// The id of the attempt, a UUIDv7, which says what became of it where it is asked again.
+    pub attempt: String,
 }
 
 /// The changeset a landing made.
@@ -349,6 +351,30 @@ pub struct Landing {
 pub struct Landed {
     /// The changeset's address.
     pub changeset: String,
+    /// The position of the move among the moves of `main`; absent from a server older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u64>,
+    /// The number of the change that arrived; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<u64>,
+    /// The version of the change that arrived; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    /// The id of the attempt; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    /// What of the workspace landed; absent as `position` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<LandedWorkspace>,
+}
+
+/// What of a workspace landed.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LandedWorkspace {
+    /// Which opening of the workspace.
+    pub instance: u64,
+    /// The version of it.
+    pub version: u64,
 }
 
 /// A file at the head of the repository.
@@ -439,6 +465,12 @@ pub struct Problem {
     /// The paths a 403 or a 409 is about.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// What a landing was answered with; absent from every other problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// The attempt a landing whose outcome is not known is asked again with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
 }
 
 /// A principal, or a workload's SPIFFE ID, to register as a runner: exactly one of the two.

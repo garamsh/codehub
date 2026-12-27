@@ -80,16 +80,16 @@ While they share one database, PostgreSQL stopping stops all but cached content.
 
 ## Built
 
-- One application, `crates/app`, divided by system (`structure.md`), over the PostgreSQL schema `public`, with the adapters of `adapter-postgres` divided the same way. The ledger's part that `app` still holds is its module `ledger` until #508.
+- One application, `crates/app`, divided by system (`structure.md`), over the PostgreSQL schema `public`, with the adapters of `adapter-postgres` divided the same way. The ledger's part that `app` still holds is its module `ledger`: the reading of commits and refs, and a landing's rebase and judging.
 - The test of the boundaries (ADR 0114): `cargo nextest run -p app -p adapter-postgres -E 'binary(systems)'` fails where a module names a system it may not call, calls another system's use case, or has SQL, in the adapter or in a function of its schema, that names another system's table or schema, unless the crossing is listed with the slice that removes it. Export, backup, import, collection and purge reach the systems ADR 0114 lets them.
-- The ledger's crate, `crates/ledger`, and its records in the schema `ledger` (ADR 0114, ADR 0115), and a landing written in one call (ADR 0128), which nothing calls yet (`source-control.md`).
+- The ledger's crate, `crates/ledger`, and its records in the schema `ledger` (ADR 0114, ADR 0115), and each landing and revert written in one call that moves `main` with its record (ADR 0128; `source-control.md`).
 - The numbered history of an organisation's permissions and the lock under which they change, in the schema `organisation` (ADR 0115, ADR 0117; `access.md`).
 - The roles of the server binary (`operations.md`), which share PostgreSQL and the object store.
 
 ## Decided, not built
 
 - The schemas of the other systems (ADR 0114), and with them the end of the crossings the test lists.
-- The ledger in use and its order (ADR 0115), rules and parts (ADR 0116), the copy of permissions (ADR 0117), checks by position with a confirmed revert (ADR 0118), and the index that follows (ADR 0119).
+- The ledger's records of seals, checks and proposals, and the feed of them (ADR 0115), rules and parts (ADR 0116), the copy of permissions (ADR 0117), checks by position with a confirmed revert (ADR 0118), and the index that follows (ADR 0119).
 - Caches in front of the store, and passes for many objects (ADR 0114, ADR 0117).
 
 ## Rationale

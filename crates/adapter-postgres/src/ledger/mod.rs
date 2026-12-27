@@ -1,6 +1,6 @@
 //! The ledger's adapters: the records of the `ledger` crate in the schema `ledger` (ADR 0114,
 //! ADR 0115), migration `0045_ledger.sql`, and, in the modules declared below, the changeset log
-//! and the release refs that `app` keeps in the schema `public` until #508.
+//! and the release refs that `app` keeps in the schema `public` until #497.
 //!
 //! Every write is one transaction under READ COMMITTED that first takes the term's advisory lock
 //! shared, in a statement of its own, then compares the database's timeline with the one the term

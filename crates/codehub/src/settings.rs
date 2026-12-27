@@ -16,6 +16,7 @@ use app::domain::organisation::bundle::LAYER_LIMIT;
 use app::domain::organisation::deletion::Retention;
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::organisation::spiffe::SpiffeGrants;
+use app::port::driven::organisation::authorisation_decision::{MAX_OUTSIDE_LIMIT, OUTSIDE_LIMIT};
 use app::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::use_case::ledger::landing_attempts::LandingAttempts;
 use app::use_case::organisation::administration::Administration;
@@ -946,6 +947,23 @@ pub struct AuthorisationOptions {
     /// point decides each evaluation by its own resource properties (ADR 0041).
     #[arg(long, env = "CODEHUB_AUTHZEN_EVALUATIONS")]
     pub authzen_evaluations: bool,
+    /// How long, in seconds, the decision point's answer is used for a landing, from when it was
+    /// asked; 1 to 300 (ADR 0117). A permission taken away there works that much longer. A landing
+    /// whose paths are not all answered within it is answered `busy`.
+    #[arg(
+        long,
+        env = "CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS",
+        default_value_t = OUTSIDE_LIMIT.as_secs(),
+        value_parser = clap::value_parser!(u64).range(1..=MAX_OUTSIDE_LIMIT.as_secs())
+    )]
+    pub authzen_answer_limit_seconds: u64,
+}
+
+impl AuthorisationOptions {
+    /// How long an answer of the decision point is used for a landing.
+    pub(crate) const fn answer_limit(&self) -> Duration {
+        Duration::from_secs(self.authzen_answer_limit_seconds)
+    }
 }
 
 /// The client that gets the AuthZEN decision point's token, which delivering changes to garam
@@ -2363,6 +2381,7 @@ mod tests {
                 authorisation: Authorisation::Authzen,
                 authzen_url: Some("http://pdp.example".to_owned()),
                 authzen_evaluations: false,
+                authzen_answer_limit_seconds: 60,
             },
             authzen: AuthzenClientOptions {
                 authzen_token_endpoint: Some("http://issuer.example/token".to_owned()),
@@ -2574,8 +2593,34 @@ mod tests {
         let default = parse(&required);
         let on = parse(&[&required[..], &["--authzen-evaluations"]].concat());
 
+        assert_eq!(default.authorisation.answer_limit(), Duration::from_mins(1));
         assert!(!default.authorisation.authzen_evaluations);
         assert!(on.authorisation.authzen_evaluations);
+    }
+
+    #[test]
+    fn uses_an_answer_for_60_seconds_unless_told_and_for_5_minutes_at_most() {
+        let limited = |limit: &[&str]| {
+            let required = [
+                "all",
+                "--postgres-url=postgres://db.example/codehub",
+                "--s3-endpoint=http://objects.example:9000",
+                "--s3-region=eu-test-1",
+                "--s3-bucket=bucket",
+                "--s3-access-key=access",
+                "--s3-secret-key=secret",
+            ];
+            Cli::try_from_args(command_line(&[&required[..], limit].concat()))
+        };
+        for refused in ["0", "301"] {
+            let given = format!("--authzen-answer-limit-seconds={refused}");
+            assert!(limited(&[&given]).is_err(), "{refused}");
+        }
+        // The control: both ends of the range are taken.
+        for taken in ["1", "300"] {
+            let given = format!("--authzen-answer-limit-seconds={taken}");
+            assert!(limited(&[&given]).is_ok(), "{taken}");
+        }
     }
 
     #[test]
@@ -2718,7 +2763,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 149, "{all:?}");
+        assert_eq!(all.len(), 150, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2739,7 +2784,12 @@ mod tests {
             "introspection-issuer",
             "introspection-audience",
         ];
-        let decision_settings = ["authorisation", "authzen-url", "authzen-evaluations"];
+        let decision_settings = [
+            "authorisation",
+            "authzen-url",
+            "authzen-evaluations",
+            "authzen-answer-limit-seconds",
+        ];
         let runner_settings = [
             "runner-claim-hold",
             "runner-heartbeat-interval",

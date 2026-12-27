@@ -8,8 +8,10 @@ rust-version.workspace = true
 async-trait.workspace = true
 aws-lc-rs.workspace = true
 chunking = { path = "../chunking" }
+futures-util.workspace = true
 gix-imara-diff.workspace = true
 layout-rule = { path = "../layout-rule" }
+ledger = { path = "../ledger" }
 metrics.workspace = true
 sha2.workspace = true
 tracing.workspace = true

@@ -343,7 +343,13 @@ httpRoute:
 # OpenBao Transit key named transitKey, reached as `transit` below says. A key the deployment never
 # sees cannot leak from it, so `transit` is the mode for production; keySecret must then name no
 # Secret.
+#
+# answerLimitSeconds (CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS, ADR 0117) is how long an answer of the
+# decision point is used for a landing, 1 to 300 seconds; the server's default, 60, where unset. A
+# permission taken away there works that much longer, and a landing of so many paths that they are
+# not all answered within it is answered `busy`.
 authzen:
+  answerLimitSeconds: null
   signer: file
   transitKey: ""
   keySecret: {name: "", key: key.pem}

@@ -2,6 +2,7 @@
 //! objects the server writes itself, and collection.
 
 pub mod collection;
+pub(crate) mod discarding_objects;
 pub(crate) mod kept_objects;
 pub mod large_files;
 pub(super) mod stored_file;

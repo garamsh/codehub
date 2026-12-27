@@ -815,6 +815,7 @@ fn deciding<H: Deployment>(harness: &H, denied: &'static [&'static str]) -> Sour
             holds: assembly.holds,
             log: assembly.log,
             commits: assembly.commits,
+            landings: assembly.landings,
             derived: assembly.derived,
             drafts: assembly.drafts,
             cache_refs: assembly.cache_refs,

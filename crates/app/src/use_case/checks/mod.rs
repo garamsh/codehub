@@ -41,6 +41,7 @@ use crate::port::driven::organisation::repository_directory::RepositoryDirectory
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driven::workspaces::draft_store::DraftStore;
 use crate::port::driving::checks::{Checks, ChecksError, Plan, PlanError};
+use crate::port::driving::workspaces::source_control::LandError;
 use crate::use_case::checks::plan::{PlanPorts, plan, plan_of};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::tree_checks::tree_files;
@@ -49,6 +50,7 @@ use crate::use_case::checks::visibility::{
 };
 use crate::use_case::index::browsing::Readable;
 use crate::use_case::organisation::{readable_repository, require, require_paths};
+use crate::use_case::store::discarding_objects::DiscardingObjects;
 
 /// The driven ports the checks are built over.
 pub struct ChecksAdapters {
@@ -126,6 +128,9 @@ impl ChecksService {
                     PlanError::HiddenDefinitions
                 }
                 .into());
+            }
+            Err(PlanError::Rebase(LandError::Conflicts(conflicts))) => {
+                return Err(PlanError::Rebase(reader.conflicts(conflicts).await?).into());
             }
             made => made?,
         };
@@ -350,7 +355,12 @@ impl Checks for ChecksService {
             .changes
             .retain(|path, _| paths.binary_search(path).is_ok());
         let base = changeset.parents.first().copied();
-        let made = plan_of(&self.plan_ports(), repository, base, changeset.changes).await;
+        // A file the rebase merges is held for this request alone: a plan asked for stores nothing.
+        let ports = PlanPorts {
+            objects: Arc::new(DiscardingObjects::over(Arc::clone(&self.objects))),
+            ..self.plan_ports()
+        };
+        let made = plan_of(&ports, repository, base, changeset.changes).await;
         let (made, definitions) = match made {
             Ok((made, definitions)) => (Ok(made), definitions),
             Err(error) => (Err(error), Vec::new()),

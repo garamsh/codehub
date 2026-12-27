@@ -6,6 +6,9 @@ import type { Fetch } from "./session";
 /** The largest README drawn as Markdown, in bytes. */
 export const README_LIMIT = 256 * 1024;
 
+/** The largest file whose lines are shown, in bytes: what `/web/content/` answers. */
+export const FILE_LIMIT = 2 * 1024 * 1024;
+
 /** A file's text, or why it is not to be shown here. */
 export type Content =
 	| { kind: "text"; text: string }

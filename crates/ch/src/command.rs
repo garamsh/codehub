@@ -369,10 +369,10 @@ async fn land(
         .as_deref()
         .ok_or_else(|| Failure::Usage("land needs --message outside a view".to_owned()))?;
     let session = Session::open(context).await?;
-    let landed = session
-        .api(context)
-        .land(session.repository()?, &arguments.draft, message)
-        .await?;
+    let api = session.api(context);
+    let repository = session.repository()?;
+    let landed = api.land(repository, &arguments.draft, message).await?;
+    workspace::tell_left_open(&api, repository, &arguments.draft, None).await;
     if json {
         print_json(out, &landed)
     } else {

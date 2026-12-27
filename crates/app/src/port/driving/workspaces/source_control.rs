@@ -5,6 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use ledger::domain::field::{FieldError, Id};
+use ledger::port::driven::ledger::LedgerError;
+
 use crate::domain::index::browsing::{About, ChangesetInfo, ChangesetPage, FolderEntry};
 use crate::domain::index::file_version::FileVersionError;
 use crate::domain::ledger::changeset::Change;
@@ -260,23 +263,29 @@ pub trait SourceControl: Send + Sync {
         prefix: &Prefix,
     ) -> Result<Vec<ListedFile>, SourceControlError>;
 
-    /// Lands the caller's draft `draft` on `main`, removes it, and returns the landed changeset's
-    /// identifier. The caller is the changeset's author; a landing with an empty message takes the
-    /// draft's description as its message.
+    /// Lands the caller's draft `draft` on `main`, removes it, and returns what landed. The caller
+    /// is the changeset's author; a landing with an empty message takes the draft's description as
+    /// its message.
+    ///
+    /// `attempt` is the id of this landing, unique among the caller's, and is made here where it is
+    /// none. Asked again with it, a landing that landed answers what it did, though more was
+    /// recorded in the draft since: that stays in the draft and does not land (ADR 0128).
     ///
     /// # Errors
     ///
     /// [`SourceControlError::Land`], naming why the draft did not land, with
     /// [`AccessError::PathsDenied`] naming every path the draft changes that `caller` may not
-    /// write; nothing moves `main` on an error, except that a failure to remove the draft is
-    /// reported after `main` advanced.
+    /// write and [`LandError::AttemptReused`] an `attempt` that did something else; nothing moves
+    /// `main` on an error, except that a failure to remove the draft is reported after `main`
+    /// advanced and that [`LandError::Unknown`] says it is not known.
     async fn land(
         &self,
         caller: &Caller,
         repository: RepositoryId,
         draft: &DraftName,
         landing: Landing,
-    ) -> Result<Address, SourceControlError>;
+        attempt: Option<Id>,
+    ) -> Result<Landed, SourceControlError>;
 
     /// Closes the caller's workspace `draft` without landing it, where its version is `version`,
     /// cancelling first each of its runs that has not ended (ADR 0075).
@@ -940,6 +949,32 @@ pub struct Landing {
     pub timestamp: i64,
 }
 
+/// What a landing did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Landed {
+    /// The landed changeset's identifier.
+    pub changeset: Address,
+    /// The position of its move among those of `main` (ADR 0115).
+    pub position: u64,
+    /// The number of its change.
+    pub change: u64,
+    /// The version of the change that landed.
+    pub version: u64,
+    /// The id of the attempt that landed it.
+    pub attempt: Id,
+    /// What of the workspace landed; none for a revert, which has none.
+    pub workspace: Option<LandedWorkspace>,
+}
+
+/// What of a workspace landed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LandedWorkspace {
+    /// Which opening of the workspace.
+    pub instance: u64,
+    /// The version of it that landed, though more may have been recorded since.
+    pub version: u64,
+}
+
 /// Which previous versions a history follows (ADR 0081).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Walk {
@@ -1020,12 +1055,34 @@ pub enum PathConflict {
 pub enum LandError {
     /// Paths conflict with what `main` changed since the draft's base; each with its reason.
     Conflicts(BTreeMap<Path, PathConflict>),
+    /// The same, and at least one of the paths is one the caller may not read; carries the others.
+    UnreadableConflicts(BTreeMap<Path, PathConflict>),
     /// `main` moved between the landing's read and its compare-and-swap; the landing was not
     /// applied.
     MainMoved {
         /// Where `main` points.
         current: Option<Address>,
     },
+    /// Something else the landing was judged on, the permissions it uses among them, kept changing
+    /// before `main` was moved; the landing was not applied.
+    Changed,
+    /// The store's hold on the commit had ended before `main` was moved (ADR 0113); the landing
+    /// was not applied.
+    Expired,
+    /// Whether the landing was applied is not known: the connection broke as `main` was moved, or
+    /// the caller of an attempt asked again could not be judged.
+    /// Asked again with `attempt` it is.
+    Unknown {
+        /// The id of the attempt.
+        attempt: Id,
+    },
+    /// An outside does not answer for every path before its first answers are too old to land by
+    /// (ADR 0117); the landing was not applied.
+    AnswersTooOld,
+    /// The attempt id was used for something else.
+    AttemptReused,
+    /// The draft changes no path, so there is nothing to judge and `main` does not move.
+    NothingChanged,
     /// The draft's base is not `main` or a first-parent ancestor of it.
     BaseNotOnMain,
     /// The draft's tree could not be derived.
@@ -1040,6 +1097,10 @@ pub enum LandError {
     Drafts(DraftStoreError),
     /// The landed changeset has no encoding.
     Encode(EncodeError),
+    /// The ledger failed.
+    Ledger(LedgerError),
+    /// No random bytes were to be had.
+    Entropy,
     /// The caller may not land the draft.
     Access(AccessError),
     /// The draft landed and `main` advanced to `landed`, but its checks were not queued; carries
@@ -1059,10 +1120,24 @@ impl fmt::Display for LandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Conflicts(paths) => write!(f, "{} conflicting paths", paths.len()),
+            Self::UnreadableConflicts(_) => {
+                write!(f, "conflicts on a path the caller may not read")
+            }
             Self::MainMoved {
                 current: Some(current),
             } => write!(f, "main moved to {current}"),
             Self::MainMoved { current: None } => write!(f, "main was unset"),
+            Self::Changed => write!(f, "what the landing was judged on changed"),
+            Self::Expired => write!(f, "the store's hold on the commit had ended"),
+            Self::Unknown { attempt } => {
+                write!(f, "the outcome of the attempt {attempt} is not known")
+            }
+            Self::AnswersTooOld => write!(
+                f,
+                "the answers that allow the landing grow too old before it is made"
+            ),
+            Self::AttemptReused => write!(f, "the attempt id was used for something else"),
+            Self::NothingChanged => write!(f, "the draft changes nothing"),
             Self::BaseNotOnMain => write!(f, "the draft's base is not on main"),
             Self::Tree(error) => write!(f, "{error}"),
             Self::Objects(error) => write!(f, "{error}"),
@@ -1070,6 +1145,8 @@ impl fmt::Display for LandError {
             Self::Derived(error) => write!(f, "{error}"),
             Self::Drafts(error) => write!(f, "{error}"),
             Self::Encode(error) => write!(f, "{error}"),
+            Self::Ledger(error) => write!(f, "{error}"),
+            Self::Entropy => write!(f, "no random bytes were to be had"),
             Self::Access(error) => write!(f, "{error}"),
             Self::ChecksNotQueued { landed, cause } => write!(
                 f,
@@ -1115,6 +1192,23 @@ impl From<DraftStoreError> for LandError {
 impl From<AccessError> for LandError {
     fn from(error: AccessError) -> Self {
         Self::Access(error)
+    }
+}
+
+impl From<LedgerError> for LandError {
+    fn from(error: LedgerError) -> Self {
+        if matches!(error, LedgerError::AttemptReused) {
+            Self::AttemptReused
+        } else {
+            Self::Ledger(error)
+        }
+    }
+}
+
+/// A number or an id the ledger does not take.
+impl From<FieldError> for LandError {
+    fn from(error: FieldError) -> Self {
+        Self::Ledger(LedgerError::Backend(error.to_string()))
     }
 }
 
