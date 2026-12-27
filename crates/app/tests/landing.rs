@@ -100,3 +100,13 @@ async fn an_unread_path_put_as_it_is_is_answered_as_one_put_otherwise() {
 async fn an_unread_path_deleted_is_answered_alike_whatever_main_has() {
     landing::an_unread_path_deleted_is_answered_alike_whatever_main_has::<Harness>().await;
 }
+
+#[tokio::test]
+async fn reading_is_asked_of_a_landing_whatever_main_holds() {
+    landing::reading_is_asked_of_a_landing_whatever_main_holds::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_unread_landing_is_told_alike_whatever_main_had() {
+    landing::an_unread_landing_is_told_alike_whatever_main_had::<Harness>().await;
+}

@@ -722,8 +722,8 @@ impl LandingJudge for RevertedChecks<'_> {
     }
 
     /// A revert lands whatever `main` holds.
-    async fn tells_unchanged(&self, _paths: &BTreeSet<&Path>) -> Result<bool, LandError> {
-        Ok(false)
+    fn tells_unchanged(&self) -> bool {
+        false
     }
 
     async fn forget(&self) -> Result<(), LandError> {

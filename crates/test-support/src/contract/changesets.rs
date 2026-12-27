@@ -888,9 +888,12 @@ pub async fn a_folder_with_nothing_readable_under_it_is_not_shown<H: Deployment>
     assert_eq!(shown(root.unwrap()), ["open", "secret"]);
 }
 
-/// A changeset that changes no path is told to whoever may read the repository, one reading part
-/// of it and one an outside decision point answers included, and is listed only without a path.
-pub async fn a_changeset_that_changes_nothing_is_told_to_a_reader<H: Deployment>() {
+/// A changeset that changes no path is told only to who reads the whole repository: not to one
+/// reading part of it, nor where an outside decision point never answers for the whole. It is
+/// listed only without a path.
+pub async fn a_changeset_that_changes_nothing_is_told_only_to_a_reader_of_the_whole_repository<
+    H: Deployment,
+>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
@@ -905,22 +908,28 @@ pub async fn a_changeset_that_changes_nothing_is_told_to_a_reader<H: Deployment>
     .await;
     let bea = reader(&harness, &ada, "bea", &["open"]).await;
 
+    let source_control = harness.source_control();
+    let told = source_control.changeset(&ada, repo.id, empty).await;
+    assert_eq!(told.unwrap().about.unwrap().message, "empty");
+    let all = source_control
+        .changesets(&ada, repo.id, Some(empty), &Prefix::whole(), 10)
+        .await
+        .unwrap();
+    assert_eq!(messages(&all.changesets), ["empty", "one"]);
+
     for (source_control, caller) in [
         (harness.source_control(), &bea),
         (deciding(&harness, &[]), &ada),
     ] {
         let told = source_control.changeset(caller, repo.id, empty).await;
-        assert_eq!(told.unwrap().about.unwrap().message, "empty");
-        let all = source_control
-            .changesets(caller, repo.id, Some(empty), &Prefix::whole(), 10)
-            .await
-            .unwrap();
-        assert_eq!(messages(&all.changesets), ["empty", "one"]);
-        let under = source_control
-            .changesets(caller, repo.id, Some(empty), &prefix("open"), 10)
-            .await
-            .unwrap();
-        assert_eq!(messages(&under.changesets), ["one"]);
+        assert_eq!(told.unwrap().about, None);
+        for under in [Prefix::whole(), prefix("open")] {
+            let listed = source_control
+                .changesets(caller, repo.id, Some(empty), &under, 10)
+                .await
+                .unwrap();
+            assert_eq!(messages(&listed.changesets), ["one"]);
+        }
     }
 }
 

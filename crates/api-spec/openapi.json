@@ -4549,7 +4549,7 @@
             }
           },
           "409": {
-            "description": "The draft conflicts with what `main` changed since its base, `main` or a permission the landing uses changed meanwhile, the store no longer held the commit, the attempt id was used for another landing, or the draft changes nothing; the body names the conflicting paths the caller may read, and `answer` says which where it is one of its values.",
+            "description": "The draft conflicts with what `main` changed since its base, `main` or a permission the landing uses changed meanwhile, the store no longer held the commit, the attempt id was used for another landing, the draft changes nothing, or `main` already has these changes; the body names the conflicting paths the caller may read, and `answer` says which where it is one of its values.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5587,7 +5587,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets": {
       "get": {
         "summary": "List changesets newest first along first parents, from `main` or a named changeset, a page at a time.",
-        "description": "Only changesets that change a path the caller may read are listed, and with `path` only those that change that path or one under it; the rest are omitted with nothing to tell they exist. A changeset that changes no path is listed only without `path`. A request reads at most 10,000 changesets along the chain, so a page filtered by `path` may hold fewer than `limit` and still name a `next`.",
+        "description": "Only changesets that change a path the caller may read are listed, and with `path` only those that change that path or one under it; the rest are omitted with nothing to tell they exist. A changeset that changes no path is listed only without `path`, and only to whoever may read the whole repository. A request reads at most 10,000 changesets along the chain, so a page filtered by `path` may hold fewer than `limit` and still name a `next`.",
         "parameters": [
           {
             "name": "org",
@@ -5708,7 +5708,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}": {
       "get": {
         "summary": "Read a changeset: its parents, who made it, when and why, and where its checks stand.",
-        "description": "Who made it, when and why are `null` where the caller may read none of the paths it changes against its first parent (ADR 0112). A changeset that changes no path is told whole to whoever may read the repository.",
+        "description": "Who made it, when and why are `null` where the caller may read none of the paths it changes against its first parent (ADR 0112). A changeset that changes no path is told whole only to whoever may read the whole repository, and is `null` in the same fields to anyone else.",
         "parameters": [
           {
             "name": "org",

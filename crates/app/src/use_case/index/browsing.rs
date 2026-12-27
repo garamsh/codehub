@@ -166,7 +166,8 @@ impl<'a> Readable<'a> {
 }
 
 /// The changeset `id`, told who made it, when and why where the reader may read a path it changes,
-/// or where it changes none.
+/// and one that changes none only where it may read the whole repository: to another, that it
+/// changes none would say what `main` held where it was landed.
 ///
 /// # Errors
 ///
@@ -187,7 +188,11 @@ where
         .keys()
         .map(|path| ((), (), path))
         .collect();
-    let shown = changeset.changes.is_empty() || !readable.first_allowed(paths).await?.is_empty();
+    let shown = if changeset.changes.is_empty() {
+        matches!(readable, Readable::Everything)
+    } else {
+        !readable.first_allowed(paths).await?.is_empty()
+    };
     Ok(info(id, changeset, shown))
 }
 
@@ -201,7 +206,8 @@ fn info(id: Address, changeset: Changeset, shown: bool) -> ChangesetInfo {
 
 /// Up to `limit` changesets from `from` along first parents, newest first, that change a path
 /// `under` covers which the reader may read, and where the next page starts. A changeset that
-/// changes no path is among them where `under` covers every path. At most
+/// changes no path is among them where `under` covers every path and the reader may read the whole
+/// repository. At most
 /// [`WALK_LIMIT`] changesets are read, so a page may hold fewer than `limit` and go on.
 ///
 /// # Errors
@@ -248,7 +254,7 @@ where
                 break;
             }
             let shown = if changeset.changes.is_empty() {
-                under.components().is_empty()
+                under.components().is_empty() && matches!(readable, Readable::Everything)
             } else {
                 visible.contains_key(&at)
             };

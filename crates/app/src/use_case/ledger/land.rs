@@ -223,15 +223,9 @@ pub(crate) trait LandingJudge: Sync {
     fn forget(&self) -> impl Future<Output = Result<(), LandError>> + Send;
 
     /// Whether a landing that leaves `main` as it is may be refused for that, which says what
-    /// `main` holds at `paths`: only to one who may read each of them.
-    ///
-    /// # Errors
-    ///
-    /// The [`LandError`] of reading being undecided.
-    fn tells_unchanged(
-        &self,
-        paths: &BTreeSet<&Path>,
-    ) -> impl Future<Output = Result<bool, LandError>> + Send;
+    /// `main` holds at the draft's paths: only to one who may read each of them. Decided before
+    /// the gate and whatever `main` holds, so that neither the asking nor its failure says more.
+    fn tells_unchanged(&self) -> bool;
 
     /// Whether `changes`, the delta rebased onto `main`, may land on `main`; the attempt moves
     /// `main` from there alone, so what is judged is what lands.
@@ -514,11 +508,7 @@ async fn attempt(
         .await?;
     // Only after the permissions are judged, and told to who may read the paths alone: to another
     // the answer is the same whatever `main` holds there.
-    if changeset.changes.is_empty()
-        && judge
-            .tells_unchanged(&staged.changes.keys().collect())
-            .await?
-    {
+    if changeset.changes.is_empty() && judge.tells_unchanged() {
         return Err(nothing_to_land(derived, repository, main, staged).await?);
     }
     let mut record = records::Landing {

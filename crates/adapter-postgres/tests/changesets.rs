@@ -83,8 +83,8 @@ async fn a_folder_with_nothing_readable_under_it_is_not_shown() {
 }
 
 #[tokio::test]
-async fn a_changeset_that_changes_nothing_is_told_to_a_reader() {
-    changesets::a_changeset_that_changes_nothing_is_told_to_a_reader::<Harness>().await;
+async fn a_changeset_that_changes_nothing_is_told_only_to_a_reader_of_the_whole_repository() {
+    changesets::a_changeset_that_changes_nothing_is_told_only_to_a_reader_of_the_whole_repository::<Harness>().await;
 }
 
 #[tokio::test]
