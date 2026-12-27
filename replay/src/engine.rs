@@ -94,6 +94,8 @@ pub struct Replay {
     pub extra: BTreeMap<String, Vec<u8>>,
     /// The `Makefile` targets each check calls; empty where none are looked for.
     pub targets: BTreeMap<String, Vec<String>>,
+    /// The commit codehub was built from, for the record; none where not told.
+    pub server: Option<String>,
     /// The Git name of the content at each address read from codehub.
     names: HashMap<String, String>,
 }
@@ -148,6 +150,7 @@ impl Replay {
             record,
             extra,
             targets: BTreeMap::new(),
+            server: None,
             names: HashMap::new(),
         }
     }
@@ -200,6 +203,7 @@ impl Replay {
         let asked = Event::Start {
             from: from.to_owned(),
             extra: self.extra.keys().cloned().collect(),
+            server: self.server.clone(),
         };
         match self.record.events().first() {
             None => self.record.add(asked),

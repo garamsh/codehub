@@ -92,6 +92,7 @@ status=0
 "$REPLAY_BIN/replay" run --server "$server" --repository replay/codehub \
   --token-file "$REPLAY_WORK/token" --record "$REPLAY_RESULTS/record.jsonl" \
   --clone . --from "$REPLAY_FROM" --to "$REPLAY_TO" --wait-checks \
+  --server-commit "$(git rev-parse HEAD)" \
   --extra ".codehub/checks.toml=$REPLAY_WORK/checks.toml" \
   --extra .codehub/present.sh=replay/ci/present.sh --check-targets .codehub/checks.mk \
   --extra .codehub/checks.mk=.codehub/checks.mk || status=$?

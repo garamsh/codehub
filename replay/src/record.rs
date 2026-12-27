@@ -21,6 +21,9 @@ pub enum Event {
         from: String,
         /// The paths of `--extra`.
         extra: Vec<String>,
+        /// The commit the codehub replayed into was built from; none where not told.
+        #[serde(default)]
+        server: Option<String>,
     },
     /// A commit landed.
     Landed {

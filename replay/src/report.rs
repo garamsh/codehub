@@ -97,6 +97,7 @@ struct Totals<'a> {
     concluded: Vec<u64>,
     waiting: Vec<u64>,
     machine: Vec<u64>,
+    servers: BTreeSet<&'a str>,
     planned: Vec<u64>,
     unseen: usize,
     unended: usize,
@@ -125,7 +126,11 @@ impl<'a> Totals<'a> {
         let mut nothing: BTreeSet<(&str, &str)> = BTreeSet::new();
         for event in events {
             match event {
-                Event::Start { from, .. } => seed = from,
+                Event::Start { from, server, .. } => {
+                    seed = from;
+                    self.servers
+                        .insert(server.as_deref().unwrap_or("not recorded"));
+                }
                 Event::Landed {
                     commit,
                     asked_ms,
@@ -297,6 +302,12 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
         all.refused.len(),
         all.reverted.len(),
     );
+    let servers: Vec<&str> = all.servers.iter().copied().collect();
+    let _ = writeln!(
+        text,
+        "The codehub replayed into was built from: {}.\n",
+        servers.join(", ")
+    );
     text.push_str("| Compared (median / 95th percentile) | GitHub | codehub |\n|---|---|---|\n");
     for (compared, github, codehub) in [
         (
@@ -447,6 +458,7 @@ mod tests {
         Event::Start {
             from: from.to_owned(),
             extra: Vec::new(),
+            server: Some("abc123".to_owned()),
         }
     }
 
@@ -509,6 +521,7 @@ mod tests {
             "2 batches, 4 commits after their seeds: 3 landed, 1 of them with the same folder, \
              1 refused, 1 reverted.",
             // The seeds' 70 s and 900 s are in no column.
+            "The codehub replayed into was built from: abc123.",
             "| Asking to `main` | 100 s / 200 s (n=2) | 5 s / 7 s (n=3) |",
             "| Check conclusion | 100 s / 200 s (n=2) | 40 s / 100 s (n=3) |",
             "| Landing to its checks planned |  | 1 s / 1 s (n=3) |",

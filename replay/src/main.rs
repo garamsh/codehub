@@ -63,6 +63,9 @@ enum Command {
         /// `Makefile`, and those lacking recorded.
         #[arg(long)]
         check_targets: Option<PathBuf>,
+        /// The commit the server at --server was built from, for the report to name.
+        #[arg(long)]
+        server_commit: Option<String>,
     },
     /// Prints the comparison table over the records of one or more batches.
     Report {
@@ -152,6 +155,7 @@ async fn run(cli: Cli) -> Result<(), Stop> {
             check_limit,
             extra,
             check_targets,
+            server_commit,
         } => {
             let mut extras = BTreeMap::new();
             for one in extra {
@@ -172,6 +176,7 @@ async fn run(cli: Cli) -> Result<(), Stop> {
                 Record::open(&server.record)?,
                 extras,
             );
+            replay.server = server_commit;
             if let Some(makefile) = check_targets {
                 replay.targets = targets::of_checks(&std::fs::read_to_string(makefile)?);
             }
