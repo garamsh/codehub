@@ -251,6 +251,13 @@
 	color: var(--muted-foreground);
 }
 
+.info .mark {
+	width: 15px;
+	flex: none;
+	display: grid;
+	place-items: center;
+}
+
 .info .faces {
 	display: flex;
 	flex-wrap: wrap;
