@@ -53,8 +53,11 @@ export function Search({
 			return;
 		}
 		return keys((event) => {
-			const target = event.target as { tagName?: string } | null;
-			const typing = /^(INPUT|TEXTAREA)$/.test(target?.tagName ?? "");
+			const { target } = event;
+			const typing =
+				target !== null &&
+				"tagName" in target &&
+				/^(INPUT|TEXTAREA)$/.test(String(target.tagName));
 			if (event.key === focusKey && !typing) {
 				event.preventDefault();
 				input.current?.focus();
@@ -81,7 +84,7 @@ export function Search({
 					input.current,
 					...event.currentTarget.querySelectorAll("a"),
 				];
-				const at = items.indexOf(event.target as HTMLInputElement);
+				const at = items.findIndex((item) => item === event.target);
 				if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 					event.preventDefault();
 					items[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus();

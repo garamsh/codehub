@@ -33,6 +33,19 @@ function unescapeText(value: string): string {
 	);
 }
 
+// The parser's `Generic` token keeps a `switch` on `type` from narrowing these.
+function isCheckbox(token: Token): token is Tokens.Checkbox {
+	return token.type === "checkbox";
+}
+
+function isList(token: Token): token is Tokens.List {
+	return token.type === "list";
+}
+
+function isTable(token: Token): token is Tokens.Table {
+	return token.type === "table";
+}
+
 function draw(tokens: Token[], source: Source): ReactNode {
 	return tokens.map((token, index) => (
 		// biome-ignore lint/suspicious/noArrayIndexKey: the tokens of one text never move.
@@ -46,6 +59,15 @@ function drawToken(token: Token, source: Source): ReactNode {
 		children
 			? draw(children, source)
 			: unescapeText("text" in token ? String(token.text) : "");
+	if (isCheckbox(token)) {
+		return <input type="checkbox" checked={token.checked} disabled readOnly />;
+	}
+	if (isList(token)) {
+		return drawList(token, source);
+	}
+	if (isTable(token)) {
+		return drawTable(token, source);
+	}
 	switch (token.type) {
 		case "space":
 		case "def":
@@ -81,55 +103,6 @@ function drawToken(token: Token, source: Source): ReactNode {
 			);
 		case "blockquote":
 			return <blockquote>{inner()}</blockquote>;
-		case "checkbox":
-			return (
-				<input
-					type="checkbox"
-					checked={(token as Tokens.Checkbox).checked}
-					disabled
-					readOnly
-				/>
-			);
-		case "list": {
-			const listed = token as Tokens.List;
-			const items = listed.items.map((item, index) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: the items of one text never move.
-				<li key={index}>{draw(item.tokens, source)}</li>
-			));
-			return listed.ordered ? (
-				<ol start={Number(listed.start) || 1}>{items}</ol>
-			) : (
-				<ul>{items}</ul>
-			);
-		}
-		case "table": {
-			const table = token as Tokens.Table;
-			return (
-				<div className="table">
-					<table>
-						<thead>
-							<tr>
-								{table.header.map((cell, index) => (
-									// biome-ignore lint/suspicious/noArrayIndexKey: the cells never move.
-									<th key={index}>{draw(cell.tokens, source)}</th>
-								))}
-							</tr>
-						</thead>
-						<tbody>
-							{table.rows.map((row, at) => (
-								// biome-ignore lint/suspicious/noArrayIndexKey: the rows never move.
-								<tr key={at}>
-									{row.map((cell, index) => (
-										// biome-ignore lint/suspicious/noArrayIndexKey: the cells never move.
-										<td key={index}>{draw(cell.tokens, source)}</td>
-									))}
-								</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
-			);
-		}
 		case "link": {
 			const target = safeHref(String(token.href), source);
 			if (!target) {
@@ -156,6 +129,46 @@ function drawToken(token: Token, source: Source): ReactNode {
 		default:
 			return token.raw;
 	}
+}
+
+function drawList(list: Tokens.List, source: Source): ReactNode {
+	const items = list.items.map((item, index) => (
+		// biome-ignore lint/suspicious/noArrayIndexKey: the items of one text never move.
+		<li key={index}>{draw(item.tokens, source)}</li>
+	));
+	return list.ordered ? (
+		<ol start={Number(list.start) || 1}>{items}</ol>
+	) : (
+		<ul>{items}</ul>
+	);
+}
+
+function drawTable(table: Tokens.Table, source: Source): ReactNode {
+	return (
+		<div className="table">
+			<table>
+				<thead>
+					<tr>
+						{table.header.map((cell, index) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: the cells never move.
+							<th key={index}>{draw(cell.tokens, source)}</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{table.rows.map((row, at) => (
+						// biome-ignore lint/suspicious/noArrayIndexKey: the rows never move.
+						<tr key={at}>
+							{row.map((cell, index) => (
+								// biome-ignore lint/suspicious/noArrayIndexKey: the cells never move.
+								<td key={index}>{draw(cell.tokens, source)}</td>
+							))}
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+	);
 }
 
 /** A Markdown text of a repository. Text the parser gives up on shows as it is written. */
