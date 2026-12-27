@@ -1127,6 +1127,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
     let owed_checks = owed_checks_relay(
         PostLandChecksAdapters {
             objects: objects.clone(),
+            holds: Arc::new(PostgresContentHolds::new(&database)),
             derived: Arc::new(PostgresDerivedData::new(&database)),
             commits: Arc::new(PostgresCommits::new(&database)),
             landings: Arc::new(PostgresLedger::new(&database)),

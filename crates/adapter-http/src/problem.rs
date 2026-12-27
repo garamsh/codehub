@@ -651,7 +651,8 @@ impl From<LandError> for Problem {
             | LandError::Ledger(_)
             | LandError::Entropy
             | LandError::ChecksNotQueued { .. }
-            | LandError::CacheRefs(_) => Self::failed(&error),
+            | LandError::CacheRefs(_)
+            | LandError::Holds(_) => Self::failed(&error),
         }
     }
 }

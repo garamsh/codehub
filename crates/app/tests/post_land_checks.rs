@@ -94,6 +94,7 @@ fn adapters(harness: &Harness, planning: Arc<dyn CheckPlanning>) -> PostLandChec
         objects: harness.objects().clone(),
         derived: harness.derived().clone(),
         commits: harness.commits().clone(),
+        holds: harness.holds().clone(),
         landings: harness.landings(),
         log: harness.log().clone(),
         directory: harness.directory().clone(),
