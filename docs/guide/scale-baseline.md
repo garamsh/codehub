@@ -131,7 +131,7 @@ At 35 a second no request answered 500. The failures were two:
 | B, 1 ms | 1,076 | 1,024 |
 
 - **503:** each replica serves 512 requests at once (`--max-in-flight`), 1,024 together, and 2,100 landings less 1,024 is 1,076.
-- **401:** the harness keeps the token it took when a landing started for that whole landing, and the realm's tokens last 300 s. A landing still running then is refused. This is the harness's limit, not the server's, so **the successes and latencies at 35 a second are not a measure of what the server can complete**.
+- **401:** in the harness these runs used, a landing kept the token it took when it started, and the realm's tokens last 300 s, so a landing still running then was refused. That was the harness's limit and not the server's: **the successes and latencies at 35 a second are not a measure of what the server can complete**. The harness now sends the newest token it has fetched on each request; the figures at 35 a second are not measured again yet.
 
 Where the time of a landing goes at 3.5 a second, from the replicas' metrics (run A / run B, delay 0; 220 landings with the probes):
 

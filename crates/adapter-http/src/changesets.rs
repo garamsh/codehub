@@ -35,6 +35,12 @@ pub struct ActorBody {
     subject: String,
 }
 
+impl ActorBody {
+    pub(crate) fn new(subject: String) -> Self {
+        Self { subject }
+    }
+}
+
 #[derive(Serialize)]
 pub struct ChecksSummaryBody {
     state: &'static str,

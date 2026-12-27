@@ -8,7 +8,7 @@ use std::fmt;
 use ledger::domain::field::{FieldError, Id};
 use ledger::port::driven::ledger::LedgerError;
 
-use crate::domain::index::browsing::{ChangesetInfo, ChangesetPage, FolderEntry};
+use crate::domain::index::browsing::{About, ChangesetInfo, ChangesetPage, FolderEntry};
 use crate::domain::index::file_version::FileVersionError;
 use crate::domain::ledger::changeset::Change;
 use crate::domain::ledger::merge::FileConflict;
@@ -420,6 +420,20 @@ pub trait SourceControl: Send + Sync {
         path: Option<&Path>,
     ) -> Result<ChangesetDiff, SourceControlError>;
 
+    /// Up to `limit` of `repository`'s proposals in name order, from the first after `after`, each
+    /// with what its changeset changes of the files `caller` may read (ADR 0112).
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::changeset_diff`].
+    async fn proposals(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        after: Option<&ProposalName>,
+        limit: usize,
+    ) -> Result<ProposalPage, SourceControlError>;
+
     /// The refs of `repository` the caller may read: `main`, `last-green`, the last-green of each
     /// folder it may read, the release refs and the proposal refs.
     ///
@@ -499,6 +513,35 @@ pub trait SourceControl: Send + Sync {
         name: &ProposalName,
         expected: Address,
     ) -> Result<(), SourceControlError>;
+}
+
+/// A proposal as a reader of its repository sees it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProposalSummary {
+    /// Its name.
+    pub name: ProposalName,
+    /// The changeset its ref points at.
+    pub changeset: Address,
+    /// Who made it, when and why; `None` where the reader may read none of the paths it changes
+    /// (ADR 0112).
+    pub about: Option<About>,
+    /// The files it changes of those the reader may read.
+    pub files: usize,
+    /// The lines it adds and removes in those files; `None` beyond [`MAX_DIFF_FILES`] of them.
+    pub lines: Option<LineCounts>,
+    /// Of the files it changes that the reader may read, those landing it on `main` as it is now
+    /// would refuse as conflicting, in path order; `None` beyond [`MAX_DIFF_FILES`] of them,
+    /// where they are not worked out.
+    pub conflicts: Option<Vec<Path>>,
+}
+
+/// One page of a repository's proposals.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProposalPage {
+    /// The proposals, in name order.
+    pub proposals: Vec<ProposalSummary>,
+    /// The name the next page starts after; `None` where the list ends.
+    pub next: Option<ProposalName>,
 }
 
 /// The refs of a repository as one read of them found them.

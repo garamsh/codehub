@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder, Response};
@@ -65,17 +66,17 @@ impl Api {
 
     /// The API of the repository `repository` of the organisation `organisation` at `base`,
     /// called with `token`.
-    pub const fn session<'a>(
+    pub fn session<'a>(
         &'a self,
         base: &'a str,
-        token: String,
+        token: impl Into<Token<'a>>,
         organisation: &'a str,
         repository: &'a str,
     ) -> Session<'a> {
         Session {
             api: self,
             base,
-            token,
+            token: token.into(),
             organisation,
             repository,
         }
@@ -170,11 +171,45 @@ pub fn address(bytes: &[u8]) -> String {
     address
 }
 
-/// One repository at one server, called with one token.
+/// The token a session's requests carry.
+pub enum Token<'a> {
+    /// This one, on every request.
+    Given(String),
+    /// The one `tokens` holds for `of` when each request is sent, so that what outlasts a token,
+    /// such as a slow landing, goes on with the one fetched after it.
+    Latest {
+        /// The tokens, replaced while the sessions last.
+        tokens: &'a RwLock<Vec<String>>,
+        /// Which of them, round robin.
+        of: usize,
+    },
+}
+
+impl From<String> for Token<'_> {
+    fn from(token: String) -> Self {
+        Self::Given(token)
+    }
+}
+
+impl Token<'_> {
+    /// The token a request sent now carries; empty where there is none to hold.
+    fn current(&self) -> String {
+        match self {
+            Self::Given(token) => token.clone(),
+            Self::Latest { tokens, of } => {
+                let tokens = tokens.read().unwrap_or_else(PoisonError::into_inner);
+                let at = of % tokens.len().max(1);
+                tokens.get(at).cloned().unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// One repository at one server.
 pub struct Session<'a> {
     api: &'a Api,
     base: &'a str,
-    token: String,
+    token: Token<'a>,
     organisation: &'a str,
     repository: &'a str,
 }
@@ -197,7 +232,7 @@ impl Session<'_> {
     /// Sends a request to the API; `None` where it got no answer.
     pub async fn send(&self, request: RequestBuilder) -> Option<Response> {
         self.api.requests.fetch_add(1, Ordering::Relaxed);
-        request.bearer_auth(&self.token).send().await.ok()
+        request.bearer_auth(self.token.current()).send().await.ok()
     }
 
     /// Moves bytes the way `grant` says, with no token; `body` is what an upload sends.
@@ -431,6 +466,38 @@ mod tests {
             .await
             .unwrap_err();
         assert!(failure.is_timeout());
+    }
+
+    #[tokio::test]
+    async fn each_request_of_a_session_carries_the_token_held_when_it_is_sent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(|headers: axum::http::HeaderMap| async move {
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned()
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let tokens = RwLock::new(vec!["first".to_owned()]);
+        let api = Api::new();
+        let session = api.session(
+            &base,
+            Token::Latest {
+                tokens: &tokens,
+                of: 1,
+            },
+            "o",
+            "r",
+        );
+        let sent = async || {
+            let answer = session.send(session.request(reqwest::Method::GET, &base));
+            answer.await.unwrap().text().await.unwrap()
+        };
+        assert_eq!(sent().await, "Bearer first");
+        *tokens.write().unwrap() = vec!["second".to_owned()];
+        assert_eq!(sent().await, "Bearer second");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 pub mod assembly;
 pub mod checks;
+pub(crate) mod discarding_objects;
 pub mod environment;
 pub mod index;
 pub mod ledger;
