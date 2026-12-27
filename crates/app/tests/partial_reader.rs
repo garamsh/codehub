@@ -82,6 +82,16 @@ async fn a_plans_conflict_names_no_path_its_maker_may_not_read() {
 }
 
 #[tokio::test]
+async fn a_hidden_file_changes_no_conflict_a_partial_reader_is_told() {
+    partial_reader::a_hidden_file_changes_no_conflict_a_partial_reader_is_told::<Harness>().await;
+}
+
+#[tokio::test]
+async fn conflicts_are_not_worked_out_past_the_most_files() {
+    partial_reader::conflicts_are_not_worked_out_past_the_most_files::<Harness>().await;
+}
+
+#[tokio::test]
 async fn reading_a_proposal_that_merges_stores_nothing() {
     partial_reader::reading_a_proposal_that_merges_stores_nothing::<Harness>().await;
 }

@@ -996,7 +996,12 @@ pub async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_rea
             .map(|proposal| {
                 (
                     proposal.name.to_string(),
-                    proposal.conflicts.iter().map(ToString::to_string).collect(),
+                    proposal
+                        .conflicts
+                        .unwrap()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                 )
             })
             .collect()
@@ -1079,6 +1084,77 @@ pub async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_rea
     );
 }
 
+/// A proposal's conflicts answer the same whether or not `main` has a file the reader may not
+/// read where the proposal has a folder, and name the clash after it in name order either way.
+pub async fn a_hidden_file_changes_no_conflict_a_partial_reader_is_told<H: RunnerDeployment>() {
+    let mut answers = Vec::new();
+    for hidden in [false, true] {
+        let harness = H::start().await;
+        let ada = harness.caller("ada").await;
+        let repo = harness.repository(&ada, "acme").await;
+        land(&repo, &ada, "base", &[("kept", "1\n")]).await.unwrap();
+        let files = [("a/c/x", "x\n"), ("z/f/x", "x\n")];
+        proposed(&harness, &repo, &ada, "mine", &files).await;
+        land(&repo, &ada, "clash", &[("z/f", "main\n")])
+            .await
+            .unwrap();
+        if hidden {
+            land(&repo, &ada, "hidden", &[("a/c", "main\n")])
+                .await
+                .unwrap();
+        }
+        let grants = [("a/c/x", Access::Read), ("z", Access::Read)];
+        let rae = member(&harness, &ada, "rae", &grants).await;
+        let page = harness
+            .source_control()
+            .proposals(&rae, repo.id, None, 20)
+            .await
+            .unwrap();
+        let told: Vec<_> = page
+            .proposals
+            .into_iter()
+            .map(|proposal| (proposal.files, proposal.lines, proposal.conflicts))
+            .collect();
+        answers.push(told);
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0][0].2, Some(vec!["z/f".parse::<Path>().unwrap()]));
+}
+
+/// Conflicts are worked out for as many readable changed files as lines are counted for, and for
+/// one more are not, which is not the empty list. A file the reader may not read is not counted.
+pub async fn conflicts_are_not_worked_out_past_the_most_files<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("a/0", "1\n")]).await.unwrap();
+    let paths: Vec<String> = (0..=MAX_DIFF_FILES).map(|n| format!("a/{n}")).collect();
+    let over: Vec<(&str, &str)> = paths.iter().map(|path| (&**path, "mine\n")).collect();
+    let mut at = over[..MAX_DIFF_FILES].to_vec();
+    at.push(("b/0", "mine\n"));
+    proposed(&harness, &repo, &ada, "at", &at).await;
+    proposed(&harness, &repo, &ada, "over", &over).await;
+    land(&repo, &ada, "clash", &[("a/0", "main\n")])
+        .await
+        .unwrap();
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Read)]).await;
+    let page = harness
+        .source_control()
+        .proposals(&rae, repo.id, None, 20)
+        .await
+        .unwrap();
+    let told: Vec<_> = page
+        .proposals
+        .into_iter()
+        .map(|proposal| (proposal.files, proposal.conflicts))
+        .collect();
+    let clash = vec!["a/0".parse::<Path>().unwrap()];
+    assert_eq!(
+        told,
+        [(MAX_DIFF_FILES, Some(clash)), (MAX_DIFF_FILES + 1, None)]
+    );
+}
+
 /// Listing and planning a proposal whose file `main` also changed, on other lines, merge the two
 /// to answer, and leave the object store holding what it held.
 pub async fn reading_a_proposal_that_merges_stores_nothing<H: RunnerDeployment>() {
@@ -1115,6 +1191,10 @@ pub async fn reading_a_proposal_that_merges_stores_nothing<H: RunnerDeployment>(
         .await
         .unwrap();
 
-    assert!(listed.proposals[0].conflicts.is_empty(), "{listed:?}");
+    assert_eq!(
+        listed.proposals[0].conflicts,
+        Some(Vec::new()),
+        "{listed:?}"
+    );
     assert_eq!(held().await, before);
 }

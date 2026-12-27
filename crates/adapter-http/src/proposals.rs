@@ -54,7 +54,7 @@ pub struct ListedProposalBody {
     files: usize,
     added: Option<u64>,
     removed: Option<u64>,
-    conflicts: Vec<String>,
+    conflicts: Option<Vec<String>>,
 }
 
 impl From<ProposalSummary> for ListedProposalBody {
@@ -78,7 +78,9 @@ impl From<ProposalSummary> for ListedProposalBody {
             files: proposal.files,
             added: proposal.lines.map(|lines| lines.added),
             removed: proposal.lines.map(|lines| lines.removed),
-            conflicts: proposal.conflicts.iter().map(ToString::to_string).collect(),
+            conflicts: proposal
+                .conflicts
+                .map(|paths| paths.iter().map(ToString::to_string).collect()),
         }
     }
 }

@@ -12304,11 +12304,14 @@
             "description": "Lines removed in those files, as `added`."
           },
           "conflicts": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "type": "string"
             },
-            "description": "Of the files the caller may read that the proposal changes, those landing it on `main` as it is now would refuse as conflicting. Only those: a conflict in a file the caller may not read is not told, so an empty list does not say the proposal can be merged."
+            "description": "Of the files the caller may read that the proposal changes, those landing it on `main` as it is now would refuse as conflicting. Only those: a conflict in a file the caller may not read is not told, so an empty list does not say the proposal can be merged. `null` where the caller may read more than 300 of the changed files: conflicts are then not worked out, which is not the empty list."
           }
         },
         "description": "`author`, `actor`, `timestamp` and `message` are `null` where the caller may read none of the paths the changeset changes, of which there is at least one."

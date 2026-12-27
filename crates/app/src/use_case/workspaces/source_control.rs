@@ -53,7 +53,7 @@ use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use crate::port::driving::workspaces::source_control::{
     ChangesetDiff, DiscardError, FileBlame, FileContent, FileDiff, LandError, Landed, Landing,
-    LineCounts, ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathDiff,
+    LineCounts, ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathConflict, PathDiff,
     ProposalError, ProposalPage, ProposalSummary, Refs, ReleaseChange, ReleaseError, SourceControl,
     SourceControlError, Version, Walk, Workspace, WorkspaceError,
 };
@@ -69,7 +69,7 @@ use crate::use_case::index::history::history;
 use crate::use_case::index::list_files::files_under;
 use crate::use_case::index::read_file::read_file;
 use crate::use_case::ledger::land::{
-    self, Allowed, LandingJudge, LandingPorts, Request, WholeFiles, derive_trees, rebase,
+    self, Allowed, LandingJudge, LandingPorts, Request, WholeFiles, derive_trees_knowing, rebase,
 };
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::ledger::landing_gates::LandingGates;
@@ -817,9 +817,9 @@ impl<P> SourceControlService<P> {
 }
 
 impl<P> SourceControlService<P> {
-    /// The paths among those the caller may read that landing `changes`, made on `base`, on
-    /// `main` would refuse as conflicting. A file both sides changed is merged to find it, and
-    /// the merge is not stored.
+    /// The paths among `changes`, which `reader` may read, that landing them on `main` as it is
+    /// now would refuse as conflicting. A file both sides changed is merged to find it, and the
+    /// merge is not stored.
     async fn conflicts_with(
         &self,
         reader: &Reader<'_>,
@@ -839,37 +839,63 @@ impl<P> SourceControlService<P> {
             changes,
         )
         .await;
-        // A file where the other side has a folder is found only as the trees are derived.
-        let refused = match rebased {
+        let found = match rebased {
             Ok(rebased) => {
-                let landing = Changeset {
-                    parents: main.into_iter().collect(),
-                    author: String::new(),
-                    timestamp: 0,
-                    message: String::new(),
-                    changes: rebased.changes,
-                };
-                derive_trees(&*self.derived, repository, &landing)
-                    .await
-                    .map(drop)
+                self.path_conflicts(repository, main, rebased.changes)
+                    .await?
             }
-            Err(error) => Err(error),
+            Err(LandError::Conflicts(conflicts)) => conflicts,
+            Err(error) => return Err(error.into()),
         };
-        match refused {
-            Ok(()) => Ok(Vec::new()),
-            Err(LandError::Conflicts(conflicts)) => {
-                let shown = reader.conflicts(conflicts).await?;
-                Ok(
-                    if let LandError::Conflicts(shown) | LandError::UnreadableConflicts(shown) =
-                        shown
-                    {
-                        shown.into_keys().collect()
-                    } else {
-                        Vec::new()
-                    },
-                )
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let shown = reader.conflicts(found).await?;
+        Ok(
+            if let LandError::Conflicts(shown) | LandError::UnreadableConflicts(shown) = shown {
+                shown.into_keys().collect()
+            } else {
+                Vec::new()
+            },
+        )
+    }
+
+    /// Every place where `changes` leave a file where `main` has a folder, or the reverse. These
+    /// are found only as the trees are derived, one at a time in name order, so the changes at and
+    /// under each one found are dropped and the rest derived again. What is found under a path the
+    /// caller may read therefore never depends on what else `main` holds (ADR 0112). Each round
+    /// drops a change, so there are no more rounds than changes.
+    async fn path_conflicts(
+        &self,
+        repository: RepositoryId,
+        main: Option<Address>,
+        changes: BTreeMap<Path, Change>,
+    ) -> Result<BTreeMap<Path, PathConflict>, SourceControlError> {
+        let mut landing = Changeset {
+            parents: main.into_iter().collect(),
+            author: String::new(),
+            timestamp: 0,
+            message: String::new(),
+            changes,
+        };
+        let mut known = BTreeMap::new();
+        let mut found = BTreeMap::new();
+        loop {
+            match derive_trees_knowing(&*self.derived, repository, &landing, &mut known).await {
+                Ok(_) => return Ok(found),
+                Err(LandError::Conflicts(conflicts)) => {
+                    let left = landing.changes.len();
+                    for path in conflicts.keys() {
+                        let under = Prefix::from(path.clone());
+                        landing.changes.retain(|changed, _| !under.covers(changed));
+                    }
+                    found.extend(conflicts);
+                    if landing.changes.len() == left {
+                        return Ok(found);
+                    }
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => Err(error.into()),
         }
     }
 
@@ -2013,13 +2039,20 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             let changed = changed_of(&files);
             // Only the changes the caller may read are tried, so what the proposal does
             // elsewhere is neither named nor counted as a conflict (ADR 0112).
-            let tried = changed
-                .iter()
-                .map(|one| (one.path.clone(), one.change))
-                .collect();
-            let conflicts = self
-                .conflicts_with(&reader, repository, base, main, tried)
-                .await?;
+            // Trying more files than a diff answers for costs more than a reader of the list
+            // may ask of the server.
+            let conflicts = if changed.len() > MAX_DIFF_FILES {
+                None
+            } else {
+                let tried = changed
+                    .iter()
+                    .map(|one| (one.path.clone(), one.change))
+                    .collect();
+                Some(
+                    self.conflicts_with(&reader, repository, base, main, tried)
+                        .await?,
+                )
+            };
             proposals.push(ProposalSummary {
                 conflicts,
                 name,
