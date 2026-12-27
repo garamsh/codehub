@@ -161,6 +161,21 @@ pub struct Job {
     /// What came of reverting the changeset because this check failed or timed out; `None` where
     /// no revert was attempted for this job.
     pub revert: Option<Revert>,
+    /// When the job was queued, claimed and ended.
+    pub times: JobTimes,
+}
+
+/// When a job last moved, in seconds since 1970-01-01T00:00:00Z by the clock of whatever keeps
+/// the job; each `None` where the job has not come that far, or where it was recorded before the
+/// time was kept. Reported, and decided by nothing.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct JobTimes {
+    /// When the job was last queued for a runner; `None` for one that never was.
+    pub queued_at: Option<i64>,
+    /// When the claim that holds it, or that ran it, took it; cleared where it is queued again.
+    pub started_at: Option<i64>,
+    /// When it ended, however it ended.
+    pub ended_at: Option<i64>,
 }
 
 /// How a runner says a job ended.

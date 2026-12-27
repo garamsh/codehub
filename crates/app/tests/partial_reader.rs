@@ -66,6 +66,32 @@ async fn a_revert_that_would_widen_a_later_checks_scope_through_its_needs_confli
 }
 
 #[tokio::test]
+async fn a_partial_readers_proposals_count_only_what_it_may_read() {
+    partial_reader::a_partial_readers_proposals_count_only_what_it_may_read::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read() {
+    partial_reader::a_partial_readers_proposal_plan_says_nothing_of_what_it_may_not_read::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn a_plans_conflict_names_no_path_its_maker_may_not_read() {
     partial_reader::a_plans_conflict_names_no_path_its_maker_may_not_read::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_hidden_file_changes_no_conflict_a_partial_reader_is_told() {
+    partial_reader::a_hidden_file_changes_no_conflict_a_partial_reader_is_told::<Harness>().await;
+}
+
+#[tokio::test]
+async fn conflicts_are_not_worked_out_past_the_most_files() {
+    partial_reader::conflicts_are_not_worked_out_past_the_most_files::<Harness>().await;
+}
+
+#[tokio::test]
+async fn reading_a_proposal_that_merges_stores_nothing() {
+    partial_reader::reading_a_proposal_that_merges_stores_nothing::<Harness>().await;
 }

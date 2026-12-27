@@ -741,18 +741,28 @@ pub(crate) async fn new_commit(
 }
 
 /// Derives `changeset`'s trees, loading each tree the derivation asks for.
-async fn derive_trees(
+pub(crate) async fn derive_trees(
     derived: &dyn DerivedData,
     repository: RepositoryId,
     changeset: &Changeset,
+) -> Result<Step<Address, Tree>, LandError> {
+    derive_trees_knowing(derived, repository, changeset, &mut BTreeMap::new()).await
+}
+
+/// [`derive_trees`], reading into `known` the trees it does not hold yet, so deriving again from
+/// fewer changes reads none twice.
+pub(crate) async fn derive_trees_knowing(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    changeset: &Changeset,
+    known: &mut BTreeMap<Address, Tree>,
 ) -> Result<Step<Address, Tree>, LandError> {
     let mut roots = Vec::with_capacity(changeset.parents.len());
     for parent in &changeset.parents {
         roots.push(derived.root(repository, *parent).await?);
     }
-    let mut known = BTreeMap::new();
     loop {
-        match derivation::derive(&Trees { known: &known }, changeset, &roots) {
+        match derivation::derive(&Trees { known }, changeset, &roots) {
             Ok(step) => return Ok(step),
             Err(DerivationError::Step(DeriveError::MissingTree(address))) => {
                 let tree = derived.tree(repository, address).await?;

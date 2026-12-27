@@ -1,7 +1,7 @@
 //! The rows of `jobs`, which the job queue and the check planning both read.
 
 use app::domain::checks::check::CheckKey;
-use app::domain::checks::job::Job;
+use app::domain::checks::job::{Job, JobTimes};
 use app::port::driven::checks::check_planning::CheckPlanningError;
 use app::port::driven::checks::job_queue::JobQueueError;
 use sqlx::FromRow;
@@ -14,11 +14,21 @@ macro_rules! job_columns {
         "id, organisation, repository, changeset, check_name, command, check_labels, blocking, \
          timeout_seconds, folder, inputs, needs, outputs, caches, state, runner, \
          lease_expires_at, deadline, exit_code, output, revert_landed, revert_conflicts, \
-         revert_failed, check_key, output_tree"
+         revert_failed, check_key, output_tree, \
+         queued_at, started_at, ended_at"
     };
 }
 
 pub(crate) use job_columns;
+
+/// Now in seconds since 1970 by the database's clock, which every time of a job is read from.
+macro_rules! now_seconds {
+    () => {
+        "extract(epoch from now())::bigint"
+    };
+}
+
+pub(crate) use now_seconds;
 
 /// A row of `jobs` that does not read as a job; carries a description.
 pub(crate) struct RowError(String);
@@ -67,6 +77,9 @@ pub(crate) struct JobRow {
     revert_failed: Option<String>,
     check_key: Option<Vec<u8>>,
     output_tree: Option<Vec<u8>>,
+    queued_at: Option<i64>,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
 }
 
 impl JobRow {
@@ -119,6 +132,11 @@ impl JobRow {
                 failed: self.revert_failed,
             })
             .map_err(backend)?,
+            times: JobTimes {
+                queued_at: self.queued_at,
+                started_at: self.started_at,
+                ended_at: self.ended_at,
+            },
         })
     }
 }
