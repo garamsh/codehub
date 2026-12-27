@@ -1109,14 +1109,6 @@ pub enum LandError {
     Entropy,
     /// The caller may not land the draft.
     Access(AccessError),
-    /// The draft landed and `main` advanced to `landed`, but its checks were not queued; carries
-    /// why. The landing is not undone.
-    ChecksNotQueued {
-        /// The changeset that landed.
-        landed: Address,
-        /// Why queuing its checks failed.
-        cause: String,
-    },
     /// The draft landed and its checks were queued, but its workspace cache refs were not
     /// removed. The landing is not undone.
     CacheRefs(CacheRefsError),
@@ -1156,10 +1148,6 @@ impl fmt::Display for LandError {
             Self::Ledger(error) => write!(f, "{error}"),
             Self::Entropy => write!(f, "no random bytes were to be had"),
             Self::Access(error) => write!(f, "{error}"),
-            Self::ChecksNotQueued { landed, cause } => write!(
-                f,
-                "changeset {landed} landed and its checks were not queued: {cause}"
-            ),
             Self::CacheRefs(error) => write!(f, "landed, but the cache refs stay: {error}"),
         }
     }

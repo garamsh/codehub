@@ -174,6 +174,7 @@ fn jobs_over(harness: &Harness, objects: Arc<CountingObjects>) -> JobsService {
             planning: harness.planning.clone(),
             definitions: harness.definitions.clone(),
             owed: harness.owed.clone(),
+            positions: harness.positions.clone(),
         },
         LandingAttempts::default(),
     ));

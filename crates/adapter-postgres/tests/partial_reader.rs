@@ -13,6 +13,12 @@ async fn a_partial_reader_sees_the_checks_it_may_read_and_their_output_within_th
 }
 
 #[tokio::test]
+async fn unreadable_definitions_are_shown_to_who_may_read_their_folder() {
+    partial_reader::unreadable_definitions_are_shown_to_who_may_read_their_folder::<Harness>()
+        .await;
+}
+
+#[tokio::test]
 async fn a_partial_readers_plan_names_only_what_it_may_read() {
     partial_reader::a_partial_readers_plan_names_only_what_it_may_read::<Harness>().await;
 }

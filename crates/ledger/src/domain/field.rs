@@ -115,6 +115,9 @@ impl Id {
     /// `00000000-0000-7000-8000-000000000000`, the first UUIDv7 there is.
     pub(crate) const CODEHUB: Self = Self([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0]);
 
+    /// `00000000-0000-7000-8000-000000000001`, the one after [`Id::CODEHUB`].
+    pub(crate) const CHECKS: Self = Self([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1]);
+
     /// The UUIDv7 of the Unix time `millis`, in milliseconds since 1970-01-01T00:00:00Z, and of
     /// `random`, which the caller draws at random. A time past the 48 bits of the field keeps its
     /// low 48 bits.

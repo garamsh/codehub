@@ -63,12 +63,6 @@ async fn two_landings_on_one_repository_at_once_do_not_rebase_and_swap_together(
 }
 
 #[tokio::test]
-async fn a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_landing() {
-    landing::a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_landing::<Harness>()
-        .await;
-}
-
-#[tokio::test]
 async fn an_attempt_reads_no_changeset_between_its_base_and_main() {
     landing::an_attempt_reads_no_changeset_between_its_base_and_main::<Harness>().await;
 }

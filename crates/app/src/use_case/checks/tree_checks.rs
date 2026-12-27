@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use crate::domain::checks::check::{CheckDefinition, CheckKey, needs_fault};
+use crate::domain::checks::check::{CheckDefinition, CheckKey, Need, needs_fault};
 use crate::domain::checks::job::Needs;
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
@@ -225,6 +225,66 @@ pub(crate) async fn definitions_by_folder(
     Ok(definitions)
 }
 
+/// The check file of every folder of the tree `files`, by the folder.
+fn check_files(
+    reader: &dyn CheckDefinitions,
+    files: &BTreeMap<Path, File>,
+) -> BTreeMap<Prefix, Address> {
+    let file = reader.file();
+    files
+        .iter()
+        .filter_map(|(path, found)| {
+            let folder = path.components().strip_suffix(file.components())?;
+            Some((Prefix::new(folder.to_vec()), found.content))
+        })
+        .collect()
+}
+
+/// Every folder of the tree `files` whose check definitions cannot be read, with what is wrong:
+/// each check file that cannot be parsed, and each folder whose checks name others wrongly. A need
+/// of a check of a folder already at fault is not a second fault.
+///
+/// # Errors
+///
+/// The failure of the object store.
+pub(crate) async fn unreadable_folders(
+    objects: &dyn ObjectStore,
+    reader: &dyn CheckDefinitions,
+    repository: RepositoryId,
+    files: &BTreeMap<Path, File>,
+) -> Result<BTreeMap<Prefix, String>, ObjectStoreError> {
+    let mut faults = BTreeMap::new();
+    let mut definitions = Vec::new();
+    for (folder, content) in check_files(reader, files) {
+        let bytes = objects.get(repository, content).await?;
+        match reader.parse(&folder, &bytes) {
+            Ok(read) => definitions.extend(read),
+            Err(error) => {
+                faults.insert(folder, error.to_string());
+            }
+        }
+    }
+    // Each round puts one more folder at fault and leaves its definitions out of the next.
+    loop {
+        let readable: Vec<CheckDefinition> = definitions
+            .iter()
+            .filter(|check| !faults.contains_key(&check.folder))
+            .cloned()
+            .map(|mut check| {
+                check.needs.retain(|need| match need {
+                    Need::Sibling(_) => true,
+                    Need::Elsewhere { folder, .. } => !faults.contains_key(folder),
+                });
+                check
+            })
+            .collect();
+        let Some(fault) = needs_fault(&readable) else {
+            return Ok(faults);
+        };
+        faults.insert(fault.check().folder.clone(), fault.to_string());
+    }
+}
+
 /// The checks the tree `files` defines, read from the check file of every folder, a folder before
 /// the folders under it.
 ///
@@ -239,15 +299,8 @@ pub(crate) async fn read_definitions(
     repository: RepositoryId,
     files: &BTreeMap<Path, File>,
 ) -> Result<Vec<CheckDefinition>, DefinitionsError> {
-    let file = reader.file();
-    let mut found: BTreeMap<Prefix, Address> = BTreeMap::new();
-    for (path, found_file) in files {
-        if let Some(folder) = path.components().strip_suffix(file.components()) {
-            found.insert(Prefix::new(folder.to_vec()), found_file.content);
-        }
-    }
     let mut definitions = Vec::new();
-    for (folder, content) in found {
+    for (folder, content) in check_files(reader, files) {
         let bytes = objects.get(repository, content).await?;
         match reader.parse(&folder, &bytes) {
             Ok(read) => definitions.extend(read),

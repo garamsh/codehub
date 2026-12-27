@@ -3,8 +3,7 @@
 //! authorisation decision, that the caller may do what it asks.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::future::{self, Future};
+use std::future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -47,7 +46,6 @@ use crate::port::driven::store::content_holds::{ContentHolds, Registered};
 use crate::port::driven::store::incoming_uploads::IncomingUploads;
 use crate::port::driven::store::object_store::{Holder, ObjectStore};
 use crate::port::driven::workspaces::draft_store::{DraftStore, DraftStoreError};
-use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
 use crate::port::driving::organisation::AccessError;
 use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
@@ -121,76 +119,6 @@ pub struct SourceControlAdapters {
     /// Reads the check definitions, whose scope a landing that changes them asks to read
     /// (ADR 0112).
     pub definitions: Arc<dyn CheckDefinitions>,
-}
-
-/// Why the post-land checks of a landing failed after it landed.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum AfterLandingError {
-    /// The checks were not queued.
-    Queue(QueueChecksError),
-    /// The definitions could not be read and the changeset was not reverted.
-    Revert(RevertError),
-}
-
-impl fmt::Display for AfterLandingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Queue(error) => write!(f, "{error}"),
-            Self::Revert(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for AfterLandingError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Queue(error) => Some(error),
-            Self::Revert(error) => Some(error),
-        }
-    }
-}
-
-/// What happens after a changeset has landed on `main`.
-pub trait AfterLanding: Send + Sync {
-    /// Acts on `landed` having landed in `repository`, with `timestamp` as the time of anything
-    /// it records.
-    ///
-    /// # Errors
-    ///
-    /// [`AfterLandingError`] where what follows the landing could not be done; the changeset has
-    /// landed all the same.
-    fn after_landing(
-        &self,
-        repository: RepositoryId,
-        landed: Address,
-        timestamp: i64,
-    ) -> impl Future<Output = Result<(), AfterLandingError>> + Send;
-}
-
-impl<T: AfterLanding + ?Sized> AfterLanding for Arc<T> {
-    async fn after_landing(
-        &self,
-        repository: RepositoryId,
-        landed: Address,
-        timestamp: i64,
-    ) -> Result<(), AfterLandingError> {
-        (**self).after_landing(repository, landed, timestamp).await
-    }
-}
-
-/// The step after a landing that does nothing.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoAfterLanding;
-
-impl AfterLanding for NoAfterLanding {
-    async fn after_landing(
-        &self,
-        _repository: RepositoryId,
-        _landed: Address,
-        _timestamp: i64,
-    ) -> Result<(), AfterLandingError> {
-        Ok(())
-    }
 }
 
 /// What allows a caller to write what its landing changes.
@@ -651,9 +579,9 @@ impl LandingJudge for ChangedCheckScopes<'_> {
     }
 }
 
-/// Source control over the driven ports the composition site passes to it, running `P` after
-/// each landing.
-pub struct SourceControlService<P = NoAfterLanding> {
+/// Source control over the driven ports the composition site passes to it. A landing queues no
+/// check and waits for none: the checks follow `main` from their own position (ADR 0118).
+pub struct SourceControlService {
     objects: Arc<dyn ObjectStore>,
     incoming: Arc<dyn IncomingUploads>,
     holds: Arc<dyn ContentHolds>,
@@ -681,16 +609,14 @@ pub struct SourceControlService<P = NoAfterLanding> {
     idle_expiry: Option<Duration>,
     /// Whether `propose` lets a caller that may not write work in its draft (ADR 0105).
     proposers_draft: bool,
-    after_landing: P,
     /// One gate per repository, held while a landing of it rebases and swaps: the landings of one
     /// repository wait for one another within this service, and not across server processes.
     gates: LandingGates,
 }
 
 impl SourceControlService {
-    /// Source control over `adapters` that grants uploads of at most `max_upload_size` bytes,
-    /// tries each landing as often as [`LandingAttempts::default`] says and does nothing after
-    /// a landing.
+    /// Source control over `adapters` that grants uploads of at most `max_upload_size` bytes and
+    /// tries each landing as often as [`LandingAttempts::default`] says.
     pub fn new(adapters: SourceControlAdapters, max_upload_size: u64) -> Self {
         let SourceControlAdapters {
             objects,
@@ -731,13 +657,12 @@ impl SourceControlService {
             pause: |_| Box::pin(future::pending()),
             idle_expiry: None,
             proposers_draft: false,
-            after_landing: NoAfterLanding,
             gates: LandingGates::new(),
         }
     }
 }
 
-impl<P> SourceControlService<P> {
+impl SourceControlService {
     /// This source control with each landing that lost the compare-and-swap on `main` tried at
     /// most `attempts` times.
     #[must_use]
@@ -802,66 +727,9 @@ impl<P> SourceControlService<P> {
             ..self
         }
     }
-
-    /// This source control running `after_landing` after each landing.
-    #[must_use]
-    pub fn with_after_landing<N>(self, after_landing: N) -> SourceControlService<N> {
-        let Self {
-            objects,
-            incoming,
-            holds,
-            log,
-            derived,
-            commits,
-            landings,
-            drafts,
-            cache_refs,
-            queue,
-            releases,
-            directory,
-            authorisation,
-            definitions,
-            marks,
-            max_upload_size,
-            max_file_size,
-            attempts,
-            outside_limit,
-            pause,
-            idle_expiry,
-            proposers_draft,
-            gates,
-            after_landing: _,
-        } = self;
-        SourceControlService {
-            objects,
-            incoming,
-            holds,
-            log,
-            derived,
-            commits,
-            landings,
-            drafts,
-            cache_refs,
-            queue,
-            releases,
-            directory,
-            authorisation,
-            definitions,
-            marks,
-            max_upload_size,
-            max_file_size,
-            attempts,
-            outside_limit,
-            pause,
-            idle_expiry,
-            proposers_draft,
-            after_landing,
-            gates,
-        }
-    }
 }
 
-impl<P> SourceControlService<P> {
+impl SourceControlService {
     /// The paths among `changes`, which `reader` may read, that landing them on `main` as it is
     /// now would refuse as conflicting. A file both sides changed is merged to find it, and the
     /// merge is not stored.
@@ -1155,7 +1023,7 @@ impl<P> SourceControlService<P> {
     }
 }
 
-impl<P> SourceControlService<P> {
+impl SourceControlService {
     /// `draft` as a workspace, where `caller` may read every path it changes.
     async fn read_workspace(
         &self,
@@ -1260,7 +1128,7 @@ async fn line_totals(
 }
 
 #[async_trait::async_trait]
-impl<P: AfterLanding> SourceControl for SourceControlService<P> {
+impl SourceControl for SourceControlService {
     async fn request_uploads(
         &self,
         caller: &Caller,
@@ -1816,8 +1684,7 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         // The version that landed, which is not the one read above where the attempt landed before
         // and more was recorded since. A record committed after the draft was read moves its
         // version: the draft and its instance stay open for the next landing, and the landing is
-        // answered as it landed. Before `after_landing`, whose failure returns early: the instance
-        // is closed either way.
+        // answered as it landed.
         let version = recorded
             .work
             .draft
@@ -1834,15 +1701,13 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         {
             Ok(()) | Err(CloseError::Drafts(DraftStoreError::Moved { .. })) => {}
             Err(CloseError::Drafts(error)) => return Err(LandError::from(error).into()),
-            Err(CloseError::CacheRefs(error)) => return Err(LandError::from(error).into()),
+            // The changeset has landed, and a landing fails for nothing the checks keep (ADR
+            // 0118). The refs left behind hold their files until the repository is purged.
+            Err(CloseError::CacheRefs(error)) => {
+                tracing::error!(%repository, %error,
+                    "the cache refs of a landed workspace were not removed");
+            }
         }
-        self.after_landing
-            .after_landing(repository, landed.changeset, landing.timestamp)
-            .await
-            .map_err(|error| LandError::ChecksNotQueued {
-                landed: landed.changeset,
-                cause: error.to_string(),
-            })?;
         Ok(landed)
     }
 

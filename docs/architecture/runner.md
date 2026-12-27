@@ -125,7 +125,7 @@ Declared in the application's terms (`docs/architecture/structure.md`).
 
 ## Decided, not built
 
-- **Checks as a system of their own** (ADR 0114, ADR 0118): its tables in a schema `checks`, planning from `main`'s moves by position, conclusions given to the ledger as statements by a principal of its own, when a check that failed passes again, the confirming runs before a revert, and a check that disagrees with itself too often losing the power to revert.
+- **Checks as a system of their own** (ADR 0114, ADR 0118): its tables in a schema `checks`, when a check that failed passes again, the confirming runs before a revert, and a check that disagrees with itself too often losing the power to revert.
 
 ## Rationale
 

@@ -27,11 +27,11 @@ use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCheckPlanning,
-    PostgresCollectionMarks, PostgresCommits, PostgresContentHolds, PostgresDerivedData,
-    PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation,
-    PostgresJobQueue, PostgresJobSecrets, PostgresLedger, PostgresMembership, PostgresOwedChecks,
-    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
-    PostgresRepositoryDirectory, PostgresRunnerRegistry,
+    PostgresCheckPositions, PostgresCollectionMarks, PostgresCommits, PostgresContentHolds,
+    PostgresDerivedData, PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore,
+    PostgresInstallation, PostgresJobQueue, PostgresJobSecrets, PostgresLedger, PostgresMembership,
+    PostgresOwedChecks, PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance,
+    PostgresReleaseRefs, PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
 use app::domain::organisation::deletion::Retention;
@@ -54,8 +54,9 @@ use app::port::driven::store::incoming_uploads::IncomingUploads;
 use app::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driving::registry::registry_token::RegistryToken;
 use app::use_case::assembly::{self, Assembly};
+use app::use_case::checks::check_follower::CheckFollower;
+use app::use_case::checks::check_statements::CheckStatements;
 use app::use_case::checks::jobs::IdentityTokens;
-use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
 use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
@@ -909,19 +910,26 @@ fn package_tarballs(
     .map_err(Error::PackageTarballs)
 }
 
-/// Builds the relay that queues the checks of the owed-checks entries older than `owed`'s grace.
-fn owed_checks_relay(
+/// Builds the follower that plans the checks of what arrives on `main`, and says where `owed`
+/// names a setting nothing uses any more.
+fn check_follower(
     adapters: PostLandChecksAdapters,
     marks: Arc<dyn CollectionMarks>,
     attempts: LandingAttempts,
     owed: &OwedChecksOptions,
-) -> OwedChecksRelay<ServerEnvironment> {
-    assembly::owed_checks_relay(
+) -> CheckFollower<ServerEnvironment> {
+    if owed.owed_checks_grace_seconds.is_some() {
+        tracing::warn!(
+            "--owed-checks-grace-seconds (CODEHUB_OWED_CHECKS_GRACE_SECONDS) is not used: the \
+             checks follow main by position and wait for no landing to queue them; the next \
+             version refuses it"
+        );
+    }
+    assembly::check_follower(
         adapters,
         marks,
         attempts,
-        Arc::new(ServerEnvironment::new("owed-checks relay")),
-        Duration::from_secs(owed.owed_checks_grace_seconds),
+        Arc::new(ServerEnvironment::new("check follower")),
     )
 }
 
@@ -947,9 +955,18 @@ fn expiring(database: &Database, idle: Duration) -> Background {
     Box::pin(async move { expiry.run().await })
 }
 
-/// The owed-checks relay, as a background task.
-fn queuing_owed(relay: OwedChecksRelay<ServerEnvironment>) -> Background {
-    Box::pin(async move { relay.run().await })
+/// The check follower, and what states the conclusions of the checks it queued, as one background
+/// task.
+fn following(follower: CheckFollower<ServerEnvironment>, database: &Database) -> Background {
+    let statements = CheckStatements::new(
+        Arc::new(PostgresCheckPlanning::new(database)),
+        Arc::new(PostgresLedger::new(database)),
+        Arc::new(PostgresLedger::new(database)),
+        Arc::new(ServerEnvironment::new("check statements")),
+    );
+    Box::pin(async move {
+        tokio::join!(follower.run(), statements.run());
+    })
 }
 
 /// The stores a purge removes from, beside the rows.
@@ -1124,7 +1141,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         "object_store",
         object_store(&options.objects, &options.object_timeouts)?,
     ));
-    let owed_checks = owed_checks_relay(
+    let checks_follower = check_follower(
         PostLandChecksAdapters {
             objects: objects.clone(),
             holds: Arc::new(PostgresContentHolds::new(&database)),
@@ -1137,6 +1154,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             planning: Arc::new(PostgresCheckPlanning::new(&database)),
             definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
             owed: Arc::new(PostgresOwedChecks::new(&database)),
+            positions: Arc::new(PostgresCheckPositions::new(&database)),
         },
         Arc::new(PostgresCollectionMarks::new(&database)),
         LandingAttempts::new(options.landing.landing_attempts),
@@ -1156,7 +1174,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
              old images; give this role the registry settings of the api"
         );
     }
-    let mut background = vec![delivering(directory), queuing_owed(owed_checks)];
+    let mut background = vec![delivering(directory), following(checks_follower, &database)];
     background.extend(svid.map(mtls::reloading));
     background.extend(
         bundle::backups(
@@ -1441,6 +1459,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         holds: Arc::new(PostgresContentHolds::new(&database)),
         log: Arc::new(PostgresChangesetLog::new(&database)),
         owed: Arc::new(PostgresOwedChecks::new(&database)),
+        positions: Arc::new(PostgresCheckPositions::new(&database)),
         derived: Arc::new(PostgresDerivedData::new(&database)),
         commits: Arc::new(PostgresCommits::new(&database)),
         landings: Arc::new(PostgresLedger::new(&database)),
@@ -1470,13 +1489,14 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         idle_expiry,
         spiffe,
     };
-    let owed_relay = owed_checks.map(|owed| {
-        owed_checks_relay(
+    let follower = owed_checks.map(|owed| {
+        let follower = check_follower(
             assembly.post_land_checks_adapters(),
             Arc::clone(&assembly.marks),
             assembly.attempts,
             owed,
-        )
+        );
+        following(follower, &database)
     });
     // The URL npm's registries are served at is the one clients reach the server at, which a DPoP
     // proof names (ADR 0102).
@@ -1548,7 +1568,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
         (Routes::All, with_mtls) => {
             let mut background = vec![marked, delivering(relay)];
-            background.extend(owed_relay.map(queuing_owed));
+            background.extend(follower);
             background.extend(expiry);
             background.extend(uploads);
             background.extend(naming);
