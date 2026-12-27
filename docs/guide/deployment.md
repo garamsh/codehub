@@ -21,6 +21,7 @@ This file is the contract between codehub and whoever declares its deployment. I
 - The job agent
 - What the server needs
 - Identity provider and decision point
+  - The web role's client key
 - PostgreSQL
 - Health
 - Telemetry
@@ -65,7 +66,7 @@ The server binary runs as one role, named by its first argument (ADR 0052). The 
 | `migrate` | Applies the migrations the database has not had, and exits 0. |
 | `all` | Migrates, then serves every route and does the background work of `worker`, in one process. |
 | `bundle` | `export`, `import` or `backup` of one repository, then exits (below); it is run by an operator, not deployed. |
-| `login` | The login module (ADR 0108) on its own listening address and database connection: its OpenID Connect provider (discovery, the JWKS, the authorization, device authorization and token endpoints, and introspection) and its pages, where people sign in with a passkey or a recovery code, accept an invitation, register, rename and delete passkeys, approve a client at `/authorize` and a device at `/device`, and admins invite and suspend people at `/people`. It calls no code of the core and reads none of its tables. A person signs in only where an admin, or for the first one the operator, invited them. Do not run the role in production until issue #630 has landed (issue #470, lead decision of 2026-12-27). |
+| `login` | The login module (ADR 0108) on its own listening address and database connection: its OpenID Connect provider (discovery, the JWKS, the authorization, device authorization, token and revocation endpoints, and introspection) and its pages, where people sign in with a passkey or a recovery code, accept an invitation, register, rename and delete passkeys, approve a client at `/authorize` and a device at `/device`, and admins invite and suspend people at `/people`. It calls no code of the core and reads none of its tables. A person signs in only where an admin, or for the first one the operator, invited them. |
 | `login-invite-admin` | `login-invite-admin --name <name>`: invites an admin to the login module, prints the link that accepts the invitation, then exits (below); it is run by an operator, not deployed. |
 | `web` | The web screens (ADR 0127) on their own listening address, as a guest of `/v1` with no database: the built app's files, signing in by OpenID Connect at `--web-issuer` with the tokens sealed in one cookie, `/web/api/*` forwarded to `/v1/*` with the person's token, and a file's content up to 2 MiB as plain text. Its probes and `/metrics` are served on `--metrics-listen` alone, which it requires, since its listening address is public. |
 | `bucket` | `bucket claim`: marks the object store as this installation's, or with `--take-over` takes it over, then exits (below); it is run by an operator, not deployed. |
@@ -364,7 +365,7 @@ The roles that serve listen on `127.0.0.1:8080` unless `CODEHUB_LISTEN` says oth
 | `--web-client-signer` | `CODEHUB_WEB_CLIENT_SIGNER` | no | all, web | Where the key that signs the assertions is held: `file`, the key of `CODEHUB_WEB_CLIENT_KEY_FILE`, or `transit`, the Transit key `CODEHUB_WEB_CLIENT_TRANSIT_KEY` under the Transit settings above; required with `private-key-jwt`. |
 | `--web-client-key-file` | `CODEHUB_WEB_CLIENT_KEY_FILE` | no | all, web | The PEM PKCS#8 private key, RSA or P-256, that signs the assertions; required with `--web-client-signer file`, refused with `transit`. A key of its own: the issuer registers its public half for the role's client alone. |
 | `--web-client-key-id` | `CODEHUB_WEB_CLIENT_KEY_ID` | no | all, web | The `kid` of the key file, where a name other than its RFC 7638 thumbprint is registered at the issuer; refused with `--web-client-signer transit`, and where empty. |
-| `--web-client-transit-key` | `CODEHUB_WEB_CLIENT_TRANSIT_KEY` | no | all, web | The Transit key that signs the assertions, default `codehub-web-client`, for `--web-client-signer transit`; refused with `none` or `file`, and where empty. The role's Transit role must be let `update` its `sign` path. Where it names the key of another signer of the same process (`CODEHUB_AUTHZEN_TRANSIT_KEY`, `CODEHUB_REGISTRY_TRANSIT_KEY`, `CODEHUB_JOB_TOKEN_TRANSIT_KEY`) or the session's `CODEHUB_WEB_TRANSIT_KEY`, the server stops at start naming both. |
+| `--web-client-transit-key` | `CODEHUB_WEB_CLIENT_TRANSIT_KEY` | no | all, web | The Transit key that signs the assertions, default `codehub-web-client`, for `--web-client-signer transit`; refused with `none` or `file`, and where empty. The role's Transit role must be let `read` `transit/keys/<key>` and `update` `transit/sign/<key>`, under the mount `CODEHUB_TRANSIT_MOUNT` names. Where it names the key of another signer of the same process (`CODEHUB_AUTHZEN_TRANSIT_KEY`, `CODEHUB_REGISTRY_TRANSIT_KEY`, `CODEHUB_JOB_TOKEN_TRANSIT_KEY`) or the session's `CODEHUB_WEB_TRANSIT_KEY`, the server stops at start naming both. |
 | `--web-scope` | `CODEHUB_WEB_SCOPE` | no | all, web | The scope asked for at sign-in, default `openid offline_access`. |
 | `--web-resource` | `CODEHUB_WEB_RESOURCE` | no | all, web | The `resource` asked for at sign-in (RFC 8707); unset, none is sent. |
 | `--web-audience` | `CODEHUB_WEB_AUDIENCE` | no | all, web | codehub's audience; required. A sign-in is refused unless the access token is a JWT of the issuer whose `aud` is this alone and `/v1/principal` accepts it. |
@@ -512,6 +513,19 @@ These are tested or reference implementations, not requirements; any service mee
 | Keycloak | identity provider, introspection and token exchange | `compose.yaml`, `dev/keycloak/codehub-realm.json` |
 | Cerbos | reference decision point of the `plain` profile; leave `CODEHUB_AUTHZEN_EVALUATIONS` off, since 0.57.0 answers evaluations sharing a resource id with the first one's decision (ADR 0041) | `compose.yaml`, `dev/cerbos/policies/` |
 | garam | identity provider and reference decision point of the `grn` profile; the provider of the deployment under garamsh/aurora#749 (ADR 0065) | `compose.garam.yaml`, `e2e/tests/garam.rs` |
+
+### The web role's client key
+
+With `--web-client-auth private-key-jwt` the `web` role serves the public keys of its assertions at `GET /auth/jwks.json`, with the cache header of `/.well-known/jwks.json`, `Cache-Control: public, max-age=300`; a public client answers 404. The set is the role's alone: the AuthZEN client's keys stay at `/.well-known/jwks.json`. Each key's `kid` is its RFC 7638 thumbprint, or `CODEHUB_WEB_CLIENT_KEY_ID` where given.
+
+- **An issuer that reads keys by URL:** register `<CODEHUB_WEB_PUBLIC_URL>/auth/jwks.json` as the client's `jwks_uri`, with the client authentication method `private_key_jwt`.
+- **An issuer that does not:** register the public key itself, taken from that document or, for a key file, from `openssl pkey -in <key file> -pubout`, under the `kid` the document names. To fix a key file's `kid` before the role holds the key, give it as `CODEHUB_WEB_CLIENT_KEY_ID` (`web.clientKeyId`) and register that name.
+
+Rotating the key, with more than 10 minutes between two rotations: the set holds the newest two versions, so a second rotation sooner signs with one an issuer may not have read.
+
+- **`transit`:** rotate the Transit key. The new version is in the document within 5 minutes and signs 10 minutes after it was made, so an issuer reading `jwks_uri` needs nothing done. For a key registered by hand, turn Transit's automatic rotation of this key off (`auto_rotate_period` 0): each new version is added at the issuer, beside the old one, within those 10 minutes; remove the old one once the new one signs.
+- **`file`, registered by hand:** add the new public key at the issuer beside the old one, replace the Secret, restart the role, then remove the old one. Where `CODEHUB_WEB_CLIENT_KEY_ID` is given, give the new key a new one with the same restart: left as it is, the old key and the new one have the same `kid`.
+- **`file`, by `jwks_uri`:** the role publishes only the key it signs with, so the new key is published no earlier than it signs, and pods of both keys serve the URL during a rollout. Sign-in and refresh are refused while the issuer holds only the other key, sessions kept. To rotate without that, use `transit`.
 
 ## PostgreSQL
 

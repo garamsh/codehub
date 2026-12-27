@@ -2,6 +2,7 @@
 //! and their answers back. It holds no subject matter, binds no socket and reads no
 //! configuration.
 
+mod changesets;
 mod checks;
 mod dpop;
 mod extract;
@@ -52,7 +53,7 @@ use jwt_signer::Signer;
 use crate::problem::Problem;
 
 pub use crate::extract::Workload;
-pub use crate::jwks::JobKeys;
+pub use crate::jwks::{JobKeys, published_keys};
 pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{AcceptRate, Admission, InFlight, Limits, registration_body_bytes};
 
@@ -202,6 +203,10 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/diff" => get(workspace::diff);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/land" => post(source_control::land);
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/files" => get(workspace::list_files);
+    "/v1/orgs/{org}/repos/{repo}/changesets" => get(changesets::list);
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}" => get(changesets::get);
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/tree" => get(changesets::tree);
+    "/v1/orgs/{org}/repos/{repo}/changesets/{id}/diff" => get(changesets::diff);
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/blame/{*path}" => get(source_control::blame);
     "/v1/orgs/{org}/repos/{repo}/files/{*path}" => get(source_control::read_file);
     "/v1/orgs/{org}/repos/{repo}/history/{*path}" => get(source_control::history);

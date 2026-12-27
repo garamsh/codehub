@@ -1,11 +1,12 @@
-//! The token endpoint: a form naming its grant type, answered with tokens or an OAuth error.
+//! The token endpoint: a form naming its grant type, answered with tokens or an OAuth error; and
+//! the revocation endpoint (RFC 7009).
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use login::port::driving::provider::tokens::{TokenError, TokenRequest};
 use serde_json::json;
 
@@ -61,7 +62,24 @@ pub(crate) async fn exchange(State(routes): State<Arc<LoginRoutes>>, body: Bytes
     }
 }
 
-/// The answer to a token request that got no tokens.
+/// Revokes the grant of the form's token, where that is a refresh token of the client the form
+/// names. `token_type_hint` is not read: a refresh token alone is looked for (RFC 7009, section
+/// 2.1).
+pub(crate) async fn revoke(State(routes): State<Arc<LoginRoutes>>, body: Bytes) -> Response {
+    let Some(form) = Form::parse(&body) else {
+        return repeated();
+    };
+    match routes
+        .tokens
+        .revoke(form.get("client_id"), form.get("token"))
+        .await
+    {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(error) => refused(&error),
+    }
+}
+
+/// The answer to a token or revocation request that was refused or failed.
 fn refused(error: &TokenError) -> Response {
     match (error.code(), error) {
         (Some(code), TokenError::InvalidRequest(description)) => {

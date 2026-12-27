@@ -352,3 +352,73 @@ async fn introspection_is_refused_to_a_client_that_does_not_authenticate() {
     }
     assert!(is_active(provider, &answer.access_token, NOW).await);
 }
+
+#[tokio::test]
+async fn revoking_a_refresh_token_even_a_rotated_one_ends_every_token_of_its_grant() {
+    for revokes_the_rotated in [false, true] {
+        let harness = harness();
+        let provider = &harness.provider;
+        let first = tokens(provider, "ch", "openid offline_access").await;
+        let other = tokens(provider, "ch", "openid offline_access").await;
+        let first_token = first.refresh_token.as_ref().unwrap().as_str();
+        let second = provider
+            .exchange(refresh("ch", first_token, None), NOW + 1)
+            .await
+            .unwrap();
+        let second_token = second.refresh_token.as_ref().unwrap().as_str();
+        let revoked = if revokes_the_rotated {
+            first_token
+        } else {
+            second_token
+        };
+
+        assert_eq!(provider.revoke(Some("ch"), Some(revoked)).await, Ok(()));
+
+        for token in [&first.access_token, &second.access_token] {
+            assert!(!is_active(provider, token, NOW + 2).await);
+        }
+        assert_eq!(
+            provider
+                .exchange(refresh("ch", second_token, None), NOW + 2)
+                .await
+                .err(),
+            Some(TokenError::InvalidGrant)
+        );
+        // The control: another grant of the same person and client stands.
+        assert!(is_active(provider, &other.access_token, NOW + 2).await);
+        let other = other.refresh_token.as_ref().unwrap().as_str();
+        let refreshed = provider.exchange(refresh("ch", other, None), NOW + 2).await;
+        assert!(refreshed.is_ok(), "{refreshed:?}");
+    }
+}
+
+#[tokio::test]
+async fn revoking_another_clients_token_or_no_refresh_token_revokes_nothing_and_is_answered_alike()
+{
+    let harness = harness();
+    let provider = &harness.provider;
+    let issued = tokens(provider, "ch", "openid offline_access").await;
+    let token = issued.refresh_token.as_ref().unwrap().as_str();
+
+    for (client_id, token) in [
+        ("web", token),
+        ("ch", issued.access_token.as_str()),
+        ("ch", "never-issued"),
+    ] {
+        assert_eq!(provider.revoke(Some(client_id), Some(token)).await, Ok(()));
+    }
+
+    assert!(is_active(provider, &issued.access_token, NOW + 1).await);
+    let refreshed = provider.exchange(refresh("ch", token, None), NOW + 1).await;
+    assert!(refreshed.is_ok(), "{refreshed:?}");
+    assert_eq!(
+        provider.revoke(Some("no-such-client"), Some(token)).await,
+        Err(TokenError::InvalidClient)
+    );
+    for (client_id, token) in [(None, Some(token)), (Some("ch"), None)] {
+        assert!(matches!(
+            provider.revoke(client_id, token).await,
+            Err(TokenError::InvalidRequest(_))
+        ));
+    }
+}

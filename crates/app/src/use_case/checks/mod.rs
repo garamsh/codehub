@@ -20,6 +20,7 @@ pub(crate) mod visibility;
 use std::sync::Arc;
 
 use crate::domain::checks::job::{Job, JobId};
+use crate::domain::checks::summary::ChecksSummary;
 use crate::domain::organisation::name::DraftName;
 use crate::domain::organisation::principal::Caller;
 use crate::domain::organisation::repository::RepositoryId;
@@ -152,6 +153,23 @@ impl Checks for ChecksService {
             None
         };
         Ok(visible_jobs(&reader, self.definitions.file(), jobs, everything.as_ref()).await?)
+    }
+
+    async fn summaries(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        changesets: &[Address],
+        now: i64,
+    ) -> Result<Vec<ChecksSummary>, ChecksError> {
+        readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
+        self.checks.expire(now).await?;
+        let mut summaries = Vec::with_capacity(changesets.len());
+        for changeset in changesets {
+            let jobs = self.planning.of_changeset(repository, *changeset).await?;
+            summaries.push(ChecksSummary::of(&jobs));
+        }
+        Ok(summaries)
     }
 
     async fn reference(

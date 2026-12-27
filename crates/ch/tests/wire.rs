@@ -186,6 +186,8 @@ fn has_the_fields_of_every_schema() {
             chunked: false,
             content: address(),
             previous: vec![],
+            author: "a".into(),
+            timestamp: 1,
             message: "m".into(),
         },
         &schemas["Version"],

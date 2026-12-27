@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::domain::index::browsing::{ChangesetInfo, ChangesetPage, FolderEntry};
 use crate::domain::index::file_version::FileVersionError;
 use crate::domain::ledger::changeset::Change;
 use crate::domain::ledger::merge::FileConflict;
@@ -308,7 +309,7 @@ pub trait SourceControl: Send + Sync {
     ) -> Result<FileContent, SourceControlError>;
 
     /// The versions of `path` as of the changeset `at`, or as of `main` where `at` is `None`,
-    /// newest first, each with its changeset's landing message.
+    /// newest first, each with its changeset's author, timestamp and landing message.
     ///
     /// # Errors
     ///
@@ -336,6 +337,77 @@ pub trait SourceControl: Send + Sync {
         at: Address,
         path: &Path,
     ) -> Result<FileBlame, SourceControlError>;
+
+    /// The changeset `id`: its parents, and who made it, when and why where the caller may read a
+    /// path it changes against its first parent (ADR 0112), or where it changes none.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceControlError::Access`] where `caller` may not read the repository or a decision
+    /// could not be made, and [`SourceControlError::Changesets`] with
+    /// [`ChangesetLogError::NotFound`] for an unknown changeset.
+    async fn changeset(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+    ) -> Result<ChangesetInfo, SourceControlError>;
+
+    /// Up to `limit` changesets from `from`, or from `main` where it is `None`, following first
+    /// parents, newest first: those that change a path `under` covers which `caller` may read,
+    /// and, where `under` covers every path, those that change none.
+    /// A page ends after [`WALK_LIMIT`](crate::domain::index::browsing::WALK_LIMIT) changesets read, and says where the next starts; it is
+    /// empty while `main` is unset.
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::changeset`].
+    async fn changesets(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        from: Option<Address>,
+        under: &Prefix,
+        limit: usize,
+    ) -> Result<ChangesetPage, SourceControlError>;
+
+    /// The entries of the folder `folder` in the changeset `id` that `caller` is shown, in name
+    /// order, each with the changeset that last changed a path it may read there, looked for
+    /// among [`WALK_LIMIT`](crate::domain::index::browsing::WALK_LIMIT) changesets along first parents. A file is shown where the caller may
+    /// read it, a folder where it may read a file under it (ADR 0064). A
+    /// path that names no folder there, or one with nothing shown, has no entries.
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::changeset`], with [`DerivedDataError::NotFound`] for a changeset whose
+    /// tree is not derived.
+    async fn folder(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+        folder: &Prefix,
+    ) -> Result<Vec<FolderEntry>, SourceControlError>;
+
+    /// The difference of the changeset `id` from `base`, or from its first parent where `base` is
+    /// `None`, or from nothing for a first changeset: each file it differs in that `caller` may
+    /// read, or `path` alone where given, with the lines added and removed. Without `path`, beyond
+    /// [`MAX_DIFF_FILES`] such files no content is read, and each file is answered by its path and
+    /// status alone; beyond [`MAX_DIFF_BYTES`] of difference each file's difference is left out
+    /// and its counts kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`SourceControl::folder`], with [`SourceControlError::Workspace`] where a file's content
+    /// could not be read.
+    async fn changeset_diff(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        id: Address,
+        base: Option<Address>,
+        path: Option<&Path>,
+    ) -> Result<ChangesetDiff, SourceControlError>;
 
     /// The refs of `repository` the caller may read: `main`, `last-green`, the last-green of each
     /// folder it may read, the release refs and the proposal refs.
@@ -641,6 +713,47 @@ pub enum SourceControlError {
     Release(ReleaseError),
     /// A proposal ref was not changed.
     Proposal(ProposalError),
+    /// A changeset, a page of changesets, a folder or a changeset's difference was not read.
+    Changesets(ChangesetsError),
+}
+
+/// Why a changeset, a page of changesets, a folder or a changeset's difference could not be read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ChangesetsError {
+    /// The changeset log failed, or holds no such changeset.
+    Log(ChangesetLogError),
+    /// Derived data failed, or holds no tree for the changeset.
+    Derived(DerivedDataError),
+}
+
+impl fmt::Display for ChangesetsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Log(error) => write!(f, "{error}"),
+            Self::Derived(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ChangesetsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Log(error) => Some(error),
+            Self::Derived(error) => Some(error),
+        }
+    }
+}
+
+impl From<ChangesetLogError> for SourceControlError {
+    fn from(error: ChangesetLogError) -> Self {
+        Self::Changesets(ChangesetsError::Log(error))
+    }
+}
+
+impl From<DerivedDataError> for SourceControlError {
+    fn from(error: DerivedDataError) -> Self {
+        Self::Changesets(ChangesetsError::Derived(error))
+    }
 }
 
 /// Which part of a discard failed, beyond the draft itself.
@@ -690,6 +803,7 @@ impl fmt::Display for SourceControlError {
             Self::Discard(error) => write!(f, "discard failed: {error}"),
             Self::Release(error) => write!(f, "release failed: {error}"),
             Self::Proposal(error) => write!(f, "proposal failed: {error}"),
+            Self::Changesets(error) => write!(f, "reading changesets failed: {error}"),
         }
     }
 }
@@ -708,6 +822,7 @@ impl std::error::Error for SourceControlError {
             Self::Discard(error) => Some(error),
             Self::Release(error) => Some(error),
             Self::Proposal(error) => Some(error),
+            Self::Changesets(error) => Some(error),
         }
     }
 }
@@ -823,6 +938,10 @@ pub struct Version {
     /// The nodes of the same path in the parent changesets, in parent order; empty where no
     /// parent has the path.
     pub previous: Vec<Address>,
+    /// The changeset's author.
+    pub author: String,
+    /// The changeset's timestamp, in seconds since 1970-01-01T00:00:00Z.
+    pub timestamp: i64,
     /// The changeset's landing message.
     pub message: String,
 }
@@ -1105,6 +1224,78 @@ pub struct PathDiff {
     /// The change of file kind, where the path is on both sides and its kind differs, whatever
     /// the content does.
     pub kind_change: Option<KindChange>,
+}
+
+/// The most files a changeset's difference answers with their difference; beyond them only the
+/// counts are answered.
+pub const MAX_DIFF_FILES: usize = 300;
+
+/// The most bytes of unified difference a changeset's difference answers; beyond them only the
+/// counts are answered.
+pub const MAX_DIFF_BYTES: usize = 1 << 20;
+
+/// What a changeset changed against the changeset it is compared with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChangesetDiff {
+    /// The changeset compared with; `None` for nothing, before a first changeset.
+    pub base: Option<Address>,
+    /// Each file that differs, in path order.
+    pub files: Vec<FileDiff>,
+}
+
+/// How one file differs between two changesets.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileDiff {
+    /// The path.
+    pub path: Path,
+    /// What the later changeset does to the path against the earlier.
+    pub status: ChangeStatus,
+    /// How the content differs; `None` where it was left out for the size of the whole.
+    pub diff: Option<ContentDiff>,
+    /// The change of file kind, where the path is on both sides and its kind differs; `None` also
+    /// where no content was read, for the number of files.
+    pub kind_change: Option<KindChange>,
+    /// The lines added and removed; `None` where a side is not text, or where no content was read,
+    /// for the number of files.
+    pub lines: Option<LineCounts>,
+}
+
+/// How many lines a file's difference adds and removes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LineCounts {
+    /// The lines added.
+    pub added: u64,
+    /// The lines removed.
+    pub removed: u64,
+}
+
+impl LineCounts {
+    /// The counts of `diff`; `None` where a side is not text.
+    #[must_use]
+    pub fn of(diff: &ContentDiff) -> Option<Self> {
+        match diff {
+            ContentDiff::Lines(unified) => {
+                let mut counts = Self {
+                    added: 0,
+                    removed: 0,
+                };
+                // The first two lines name the sides.
+                for line in unified.lines().skip(2) {
+                    if line.starts_with('+') {
+                        counts.added += 1;
+                    } else if line.starts_with('-') {
+                        counts.removed += 1;
+                    }
+                }
+                Some(counts)
+            }
+            ContentDiff::KindOnly => Some(Self {
+                added: 0,
+                removed: 0,
+            }),
+            ContentDiff::Binary => None,
+        }
+    }
 }
 
 /// A file of a changeset's tree.

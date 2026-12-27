@@ -12,7 +12,9 @@
 --
 -- Expand-only: new tables in a new schema, which the previous version never reads. A change the
 -- previous version makes takes no number, and permissions that are older than this migration have
--- no line, nor has an organisation that is older, since who gave them and when is not known.
+-- no line, nor has an organisation that is older, since who gave them and when is not known. So
+-- an organisation the previous version made while this one ran beside it has no `new_organisation`,
+-- and the lines before its first change may be of an earlier one of the name.
 create schema organisation;
 
 -- The number of the last change of each organisation's permissions, which outlives it so that no

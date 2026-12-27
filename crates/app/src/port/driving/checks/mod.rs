@@ -15,6 +15,7 @@ use std::fmt;
 
 use crate::domain::checks::check::{CheckId, Pattern};
 use crate::domain::checks::job::{Job, JobId};
+use crate::domain::checks::summary::ChecksSummary;
 use crate::domain::organisation::name::DraftName;
 use crate::domain::organisation::principal::Caller;
 use crate::domain::organisation::repository::RepositoryId;
@@ -45,6 +46,21 @@ pub trait Checks: Send + Sync {
         changeset: Address,
         now: i64,
     ) -> Result<Vec<Job>, ChecksError>;
+
+    /// Where the checks of each of `changesets` in `repository` stand together, in order, as they
+    /// stand at `now` in seconds since 1970-01-01T00:00:00Z. The state is told to every reader of
+    /// the repository, whichever checks it may read (ADR 0112).
+    ///
+    /// # Errors
+    ///
+    /// [`ChecksError::Access`] where `repository` does not exist or `caller` holds no read on it.
+    async fn summaries(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        changesets: &[Address],
+        now: i64,
+    ) -> Result<Vec<ChecksSummary>, ChecksError>;
 
     /// The changeset the ref `name` points at; `None` where it is not set.
     ///
