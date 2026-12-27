@@ -69,6 +69,9 @@ pub struct ListedBody {
     lease_expires_at: Option<i64>,
     deadline: Option<i64>,
     revert: Option<RevertBody>,
+    queued_at: Option<i64>,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -176,6 +179,9 @@ impl From<Job> for ListedBody {
             lease_expires_at,
             deadline,
             revert: job.revert.map(Into::into),
+            queued_at: job.times.queued_at,
+            started_at: job.times.started_at,
+            ended_at: job.times.ended_at,
         }
     }
 }

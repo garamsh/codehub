@@ -6,7 +6,7 @@ use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
 use sqlx::{PgConnection, PgPool};
 
-use crate::checks::job_rows::{JobRow, job_columns, jobs};
+use crate::checks::job_rows::{JobRow, job_columns, jobs, now_seconds};
 use crate::conversion;
 use crate::database::Database;
 use crate::retry;
@@ -54,8 +54,11 @@ async fn insert(
         .query_as::<JobRow>(concat!(
             "insert into jobs (organisation, repository, changeset, check_name, command, \
          check_labels, blocking, timeout_seconds, folder, inputs, needs, outputs, caches, \
-         state, output) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+         state, output, ended_at) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+         case when $14 = 'failed' then ",
+            now_seconds!(),
+            " end) \
          on conflict (repository, changeset, folder, check_name) \
          do update set check_name = excluded.check_name returning ",
             job_columns!()
@@ -121,10 +124,14 @@ impl CheckPlanning for PostgresCheckPlanning {
         };
         let resolved = self
             .statements
-            .query(
-                "update jobs set state = $2, check_key = $3, output_tree = $4, updated_at = now() \
-             where id = $1 and state = 'waiting'",
-            )
+            .query(concat!(
+                "update jobs set state = $2, check_key = $3, output_tree = $4, updated_at = now(), \
+             queued_at = case when $2 = 'queued' then ",
+                now_seconds!(),
+                " end, ended_at = case when $2 <> 'queued' then ",
+                now_seconds!(),
+                " end where id = $1 and state = 'waiting'"
+            ))
             .bind(id)
             .bind(conversion::state_column(state))
             .bind(key)

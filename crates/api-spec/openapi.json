@@ -6101,6 +6101,109 @@
         ]
       }
     },
+    "/v1/orgs/{org}/repos/{repo}/proposals": {
+      "get": {
+        "summary": "List proposals by name, a page at a time, each with what it changes.",
+        "description": "Every proposal is listed to every reader of the repository, as `refs` lists them. What a proposal is said to change is of the files the caller may read alone: the rest are left out with nothing to tell they exist.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The `next` of the page before. Opaque: a client passes it on as given.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most proposals the page holds, from 1 to 20; 20 where absent.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, `cursor` or `limit` is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist, or the caller may not read it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/v1/orgs/{org}/repos/{repo}/refs/proposal/{name}": {
       "put": {
         "summary": "Create or move a proposal ref to a changeset made of the caller's draft on the draft's base (ADR 0105). The draft stays open and `main` does not move.",
@@ -9587,7 +9690,10 @@
           "output_tail",
           "lease_expires_at",
           "deadline",
-          "revert"
+          "revert",
+          "queued_at",
+          "started_at",
+          "ended_at"
         ],
         "properties": {
           "id": {
@@ -9655,6 +9761,27 @@
                 "$ref": "#/components/schemas/Revert"
               }
             ]
+          },
+          "queued_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "When the job was last queued for a runner, in seconds since the epoch; null where it never was: it waits, was skipped, was taken from the cache or was recorded as failed, or it was queued before the time was kept."
+          },
+          "started_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "When the runner that holds it, or that ran it, took it, in seconds since the epoch; null where none has, and again where it is queued again."
+          },
+          "ended_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "When the job ended, however it ended, in seconds since the epoch; null while it has not."
           }
         }
       },
@@ -11897,6 +12024,111 @@
             "items": {
               "$ref": "#/components/schemas/ChangesetFileDiff"
             }
+          }
+        }
+      },
+      "Proposal": {
+        "type": "object",
+        "required": [
+          "name",
+          "changeset",
+          "author",
+          "actor",
+          "timestamp",
+          "message",
+          "files",
+          "added",
+          "removed"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name after `proposal/`."
+          },
+          "changeset": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The author text, as blame and history show it."
+          },
+          "actor": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "subject"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "description": "The subject of the bot the author text names."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none. A value to show, not proof of who acted: it can come from the text of an imported commit."
+          },
+          "timestamp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Seconds since 1970-01-01T00:00:00Z."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many of the files the caller may read the proposal changes."
+          },
+          "added": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Lines added in those files, a file that is not text counting none; `null` beyond 300 of them."
+          },
+          "removed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Lines removed in those files, as `added`."
+          }
+        },
+        "description": "`author`, `actor`, `timestamp` and `message` are `null` where the caller may read none of the paths the changeset changes, of which there is at least one."
+      },
+      "ProposalPage": {
+        "type": "object",
+        "required": [
+          "proposals",
+          "next"
+        ],
+        "properties": {
+          "proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Proposal"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `cursor` of the next page; `null` where the list ends."
           }
         }
       }

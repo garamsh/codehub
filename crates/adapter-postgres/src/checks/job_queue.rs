@@ -15,7 +15,7 @@ use app::port::driven::checks::job_queue::{
 };
 use sqlx::{PgConnection, PgPool};
 
-use crate::checks::job_rows::{JobRow, job_columns, jobs};
+use crate::checks::job_rows::{JobRow, job_columns, jobs, now_seconds};
 use crate::checks::runs;
 use crate::conversion;
 use crate::database::Database;
@@ -93,7 +93,9 @@ async fn expire_at(
     let mut timed_out = statements
         .query_as::<JobRow>(concat!(
             "update jobs set state = 'timed_out', lease_expires_at = null, deadline = null, \
-         updated_at = now() \
+         updated_at = now(), ended_at = ",
+            now_seconds!(),
+            " \
          where id in ( \
              select id from jobs \
              where state = 'running' and least(lease_expires_at, deadline) <= $1 \
@@ -106,14 +108,15 @@ async fn expire_at(
         .await
         .map_err(backend)?;
     statements
-        .query(
+        .query(concat!(
             "update jobs set state = 'queued', runner = null, lease_expires_at = null, \
-         deadline = null, updated_at = now() \
-         where id in ( \
+         deadline = null, updated_at = now(), started_at = null, queued_at = ",
+            now_seconds!(),
+            " where id in ( \
              select id from jobs \
              where state = 'running' and least(lease_expires_at, deadline) <= $1 \
-             order by id for update)",
-        )
+             order by id for update)"
+        ))
         .bind(now)
         .execute(connection)
         .await
@@ -187,8 +190,9 @@ impl JobQueue for PostgresJobQueue {
              update jobs set state = 'running', runner = next.registration, \
                  lease_expires_at = $2 + $3, deadline = $2 + jobs.timeout_seconds, \
                  updated_at = now(), token_hash = $4, reported_by_job = false, \
-                 runner_instance = $6, attempt = jobs.attempt + 1 \
-             from next where jobs.id = next.job \
+                 runner_instance = $6, attempt = jobs.attempt + 1, started_at = ",
+                now_seconds!(),
+                " from next where jobs.id = next.job \
              returning ",
                 job_columns!()
             ))
@@ -282,8 +286,9 @@ impl JobQueue for PostgresJobQueue {
         self.statements
             .query_as::<JobRow>(concat!(
                 "update jobs set state = $3, exit_code = $4, output = $5, output_tree = $6, \
-             lease_expires_at = null, deadline = null, updated_at = now(), \
-             reported_by_job = $7::bytea is not null \
+             lease_expires_at = null, deadline = null, updated_at = now(), ended_at = ",
+                now_seconds!(),
+                ", reported_by_job = $7::bytea is not null \
              where id = $1 and state = 'running' and runner = any($2) \
              and ($7::bytea is null or token_hash = $7) \
              returning ",
@@ -314,7 +319,9 @@ impl JobQueue for PostgresJobQueue {
             .statements
             .query_as::<JobRow>(concat!(
                 "update jobs set state = 'cancelled', lease_expires_at = null, deadline = null, \
-             updated_at = now() \
+             updated_at = now(), ended_at = ",
+                now_seconds!(),
+                " \
              where id = $1 and organisation = $2 and state in ('waiting', 'queued', 'running') \
              returning ",
                 job_columns!()
@@ -549,12 +556,14 @@ impl JobQueue for PostgresJobQueue {
         let mut transaction = self.pool.begin().await.map_err(backend)?;
         let releases = self
             .statements
-            .query_scalar::<i32>(
+            .query_scalar::<i32>(concat!(
                 "update jobs set state = 'queued', runner = null, lease_expires_at = null, \
-                 deadline = null, updated_at = now(), releases = releases + 1 \
-                 where id = $1 and state = 'running' and runner = any($2) \
-                 returning releases",
-            )
+                 deadline = null, updated_at = now(), releases = releases + 1, \
+                 started_at = null, queued_at = ",
+                now_seconds!(),
+                " where id = $1 and state = 'running' and runner = any($2) \
+                 returning releases"
+            ))
             .bind(id)
             .bind(&runners)
             .fetch_optional(&mut *transaction)

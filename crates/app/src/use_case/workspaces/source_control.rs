@@ -47,15 +47,15 @@ use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use crate::port::driving::workspaces::source_control::{
     ChangesetDiff, DiscardError, FileBlame, FileContent, FileDiff, LandError, Landing, LineCounts,
-    ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathDiff, ProposalError, Refs,
-    ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk, Workspace,
-    WorkspaceError,
+    ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathDiff, ProposalError,
+    ProposalPage, ProposalSummary, Refs, ReleaseChange, ReleaseError, SourceControl,
+    SourceControlError, Version, Walk, Workspace, WorkspaceError,
 };
 use crate::use_case::checks::tree_checks::{definitions_by_folder, tree_files};
 use crate::use_case::checks::visibility::Reader;
 use crate::use_case::index::blame::file_blame;
 use crate::use_case::index::browsing::{
-    Readable, changed_files, changeset_info, changesets, folder as folder_entries,
+    ChangedFile, Readable, changed_files, changeset_info, changesets, folder as folder_entries,
 };
 use crate::use_case::index::history::history;
 use crate::use_case::index::list_files::files_under;
@@ -710,6 +710,72 @@ fn draft_id(caller: &Caller, draft: &DraftName) -> DraftId {
     }
 }
 
+/// The files the changeset `id` differs from `base` in, or from nothing, that the reader may read,
+/// in path order; `path` alone where given.
+async fn readable_changes(
+    derived: &dyn DerivedData,
+    readable: &Readable<'_>,
+    repository: RepositoryId,
+    base: Option<Address>,
+    id: Address,
+    path: Option<&Path>,
+) -> Result<Vec<ChangedFile>, SourceControlError> {
+    let before = match base {
+        Some(base) => Some(derived.root(repository, base).await?),
+        None => None,
+    };
+    let after = derived.root(repository, id).await?;
+    let mut files = changed_files(derived, repository, before, after).await?;
+    files.retain(|file| path.is_none_or(|path| file.path == *path));
+    let readable_paths = readable
+        .filter(files.iter().map(|file| file.path.clone()).collect())
+        .await?;
+    files.retain(|file| readable_paths.binary_search(&file.path).is_ok());
+    Ok(files)
+}
+
+/// What each of `files` is to a difference.
+fn changed_of(files: &[ChangedFile]) -> Vec<Changed<'_>> {
+    files
+        .iter()
+        .filter_map(|file| {
+            let change = file.after.map_or(Change::Deletion, Change::File);
+            Some(Changed {
+                path: &file.path,
+                status: ChangeStatus::of(file.before, change)?,
+                before: file.before,
+                change,
+            })
+        })
+        .collect()
+}
+
+/// The lines `changed` adds and removes, a file that is not text counting none; `None` beyond
+/// [`MAX_DIFF_FILES`] files, whose content is not read.
+async fn line_totals(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    changed: &[Changed<'_>],
+) -> Result<Option<LineCounts>, SourceControlError> {
+    if changed.len() > MAX_DIFF_FILES {
+        return Ok(None);
+    }
+    let mut total = LineCounts {
+        added: 0,
+        removed: 0,
+    };
+    // One file at a time, so no more than one file's content is held at once.
+    for one in changed {
+        for one in diffs(objects, repository, std::slice::from_ref(one)).await? {
+            if let Some(lines) = LineCounts::of(&one.diff) {
+                total.added += lines.added;
+                total.removed += lines.removed;
+            }
+        }
+    }
+    Ok(Some(total))
+}
+
 #[async_trait::async_trait]
 impl<P: AfterLanding> SourceControl for SourceControlService<P> {
     async fn request_uploads(
@@ -1361,29 +1427,8 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             Some(base) => Some(base),
             None => self.log.get(repository, id).await?.parents.first().copied(),
         };
-        let before = match base {
-            Some(base) => Some(self.derived.root(repository, base).await?),
-            None => None,
-        };
-        let after = self.derived.root(repository, id).await?;
-        let mut files = changed_files(&*self.derived, repository, before, after).await?;
-        files.retain(|file| path.is_none_or(|path| file.path == *path));
-        let readable_paths = readable
-            .filter(files.iter().map(|file| file.path.clone()).collect())
-            .await?;
-        files.retain(|file| readable_paths.binary_search(&file.path).is_ok());
-        let changed: Vec<Changed<'_>> = files
-            .iter()
-            .filter_map(|file| {
-                let change = file.after.map_or(Change::Deletion, Change::File);
-                Some(Changed {
-                    path: &file.path,
-                    status: ChangeStatus::of(file.before, change)?,
-                    before: file.before,
-                    change,
-                })
-            })
-            .collect();
+        let files = readable_changes(&*self.derived, &readable, repository, base, id, path).await?;
+        let changed = changed_of(&files);
         // More files than are answered whole: no content is read, so the answer costs what the
         // list of them does.
         if path.is_none() && changed.len() > MAX_DIFF_FILES {
@@ -1426,6 +1471,53 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             }
         }
         Ok(ChangesetDiff { base, files })
+    }
+
+    async fn proposals(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        after: Option<&ProposalName>,
+        limit: usize,
+    ) -> Result<ProposalPage, SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        let readable = Readable::of(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        )
+        .await?;
+        // Every reader of the repository is listed every proposal, so which of them a page holds
+        // says nothing of what it may not read.
+        let mut refs = self.log.proposal_refs(repository).await?.into_iter();
+        let listed: Vec<_> = refs
+            .by_ref()
+            .filter(|(name, _)| after.is_none_or(|after| name > after))
+            .take(limit)
+            .collect();
+        let next = match (refs.next(), listed.last()) {
+            (Some(_), Some((last, _))) => Some(last.clone()),
+            (Some(_), None) | (None, _) => None,
+        };
+        let mut proposals = Vec::with_capacity(listed.len());
+        for (name, id) in listed {
+            let info: ChangesetInfo =
+                changeset_info::<SourceControlError>(&*self.log, &readable, repository, id).await?;
+            let base = info.parents.first().copied();
+            let files =
+                readable_changes(&*self.derived, &readable, repository, base, id, None).await?;
+            let changed = changed_of(&files);
+            proposals.push(ProposalSummary {
+                name,
+                changeset: id,
+                about: info.about,
+                files: changed.len(),
+                lines: line_totals(&*self.objects, repository, &changed).await?,
+            });
+        }
+        Ok(ProposalPage { proposals, next })
     }
 
     async fn refs(

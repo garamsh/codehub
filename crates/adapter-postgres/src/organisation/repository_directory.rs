@@ -8,6 +8,7 @@ use app::port::driven::organisation::repository_directory::{
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
+use crate::checks::job_rows::now_seconds;
 use crate::conversion;
 use crate::database::Database;
 use crate::organisation::permission_history::{self, Subject};
@@ -233,11 +234,12 @@ impl PostgresRepositoryDirectory {
         repositories: &[i64],
     ) -> Result<(), DirectoryError> {
         self.statements
-            .query(
+            .query(concat!(
                 "update jobs set state = 'cancelled', lease_expires_at = null, deadline = null, \
-                 updated_at = now() \
-                 where repository = any($1) and state in ('waiting', 'queued', 'running')",
-            )
+                 updated_at = now(), ended_at = ",
+                now_seconds!(),
+                " where repository = any($1) and state in ('waiting', 'queued', 'running')"
+            ))
             .bind(repositories)
             .execute(&mut *transaction)
             .await

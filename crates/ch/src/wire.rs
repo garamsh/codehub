@@ -649,6 +649,15 @@ pub struct Check {
     pub deadline: Option<i64>,
     /// What came of a revert, where one was attempted.
     pub revert: Option<Revert>,
+    /// When the job was last queued, in seconds since the epoch.
+    #[serde(default)]
+    pub queued_at: Option<i64>,
+    /// When a runner took it, in seconds since the epoch.
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    /// When it ended, in seconds since the epoch.
+    #[serde(default)]
+    pub ended_at: Option<i64>,
 }
 
 /// The checks of a changeset.

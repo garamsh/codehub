@@ -20,7 +20,10 @@ use app::port::driving::checks::jobs::Jobs;
 use app::port::driving::checks::{Checks, PlanOutcome, PlannedCheck};
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::Members;
-use app::port::driving::workspaces::source_control::{LandError, SourceControlError};
+use app::port::driving::workspaces::source_control::{
+    LandError, Landing, LineCounts, MAX_DIFF_FILES, ProposalSummary, SourceControl,
+    SourceControlError,
+};
 use app::use_case::organisation::administration::Administration;
 use app::use_case::organisation::members::{MembersAdapters, MembersService};
 
@@ -758,4 +761,99 @@ pub async fn a_revert_that_would_widen_a_later_checks_scope_through_its_needs_co
             assert_eq!(repo.read(&file).await.as_deref(), Some(narrow.as_str()));
         }
     }
+}
+
+/// Points `proposal/<name>` of `repo` at a changeset of `ada`'s draft of `name` holding `files`.
+async fn proposed<H: RunnerDeployment>(
+    harness: &H,
+    repo: &crate::contract::Repo<'_, H>,
+    ada: &Caller,
+    name: &str,
+    files: &[(&str, &str)],
+) {
+    let work = draft(name);
+    repo.stage(ada, &work, files).await;
+    harness
+        .source_control()
+        .put_proposal_ref(
+            ada,
+            repo.id,
+            &name.parse().unwrap(),
+            &work,
+            None,
+            Landing {
+                message: "try".to_owned(),
+                timestamp: 7,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// A reader of folder `a` is listed every proposal, in name order and a page at a time, and each
+/// is counted, told and paged by the files under `a` alone: a proposal that changes `b` as well,
+/// even past the most files whose lines are counted, answers as its twin that does not.
+pub async fn a_partial_readers_proposals_count_only_what_it_may_read<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let hidden: Vec<String> = (0..MAX_DIFF_FILES).map(|n| format!("b/{n}")).collect();
+    let mut wide: Vec<(&str, &str)> = hidden.iter().map(|path| (&**path, "h\n")).collect();
+    wide.push(("a/x", "1\n2\n"));
+    proposed(&harness, &repo, &ada, "both", &wide).await;
+    proposed(&harness, &repo, &ada, "mine", &[("a/x", "1\n2\n")]).await;
+    proposed(&harness, &repo, &ada, "other", &[("b/y", "h\n")]).await;
+    let rae = member(&harness, &ada, "rae", &[("a", Access::Read)]).await;
+    let page = async |caller: &Caller, after: Option<&ProposalSummary>, limit| {
+        harness
+            .source_control()
+            .proposals(caller, repo.id, after.map(|after| &after.name), limit)
+            .await
+            .unwrap()
+    };
+
+    let first = page(&rae, None, 2).await;
+    let [both, mine] = &first.proposals[..] else {
+        panic!("{first:?}");
+    };
+    assert_eq!(both.name.to_string(), "both");
+    assert_eq!(mine.name.to_string(), "mine");
+    assert_eq!(first.next.as_ref(), Some(&mine.name));
+    let counted = Some(LineCounts {
+        added: 2,
+        removed: 0,
+    });
+    assert_eq!((both.files, both.lines), (1, counted));
+    assert_eq!(
+        (&both.about, both.files, both.lines),
+        (&mine.about, mine.files, mine.lines)
+    );
+    assert!(both.about.is_some(), "{both:?}");
+
+    let last = page(&rae, Some(mine), 2).await;
+    let [other] = &last.proposals[..] else {
+        panic!("{last:?}");
+    };
+    assert_eq!(other.name.to_string(), "other");
+    assert_eq!(last.next, None);
+    let nothing = Some(LineCounts {
+        added: 0,
+        removed: 0,
+    });
+    assert_eq!(
+        (&other.about, other.files, other.lines),
+        (&None, 0, nothing)
+    );
+
+    // The control: who may read everything counts every file, too many to count their lines.
+    let whole = page(&ada, None, 20).await;
+    let counts: Vec<_> = whole
+        .proposals
+        .iter()
+        .map(|proposal| (proposal.files, proposal.lines.map(|lines| lines.added)))
+        .collect();
+    assert_eq!(
+        counts,
+        [(MAX_DIFF_FILES + 1, None), (1, Some(2)), (1, Some(1))]
+    );
 }

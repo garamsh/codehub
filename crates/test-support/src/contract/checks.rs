@@ -524,12 +524,17 @@ pub async fn a_job_whose_lease_lapses_is_queued_again<H: RunnerDeployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
-    land_checks(&repo, &ada, "checks", &[check("unit")]).await;
+    let landed = land_checks(&repo, &ada, "checks", &[check("unit")]).await;
     let one = runner(&harness, &ada, &organisation("acme"), "one", &[]).await;
     let two = runner(&harness, &ada, &organisation("acme"), "two", &[]).await;
 
     let job = harness.jobs().claim(&one, 0).await.unwrap().unwrap().job.id;
     assert!(harness.jobs().claim(&two, 29).await.unwrap().is_none());
+    let queued_again = harness.queue().expire(30).await.unwrap();
+    assert_eq!(queued_again.len(), 0, "{queued_again:?}");
+    let back = jobs(&harness, &ada, &repo, landed, 30).await[0].times;
+    assert!(back.queued_at.is_some(), "{back:?}");
+    assert_eq!((back.started_at, back.ended_at), (None, None));
     let again = harness.jobs().claim(&two, 30).await.unwrap().unwrap();
     assert_eq!(again.job.id, job);
     // The first runner no longer holds it.
@@ -575,6 +580,7 @@ pub async fn a_job_past_its_deadline_times_out<H: RunnerDeployment>() {
     );
     let held = jobs(&harness, &ada, &repo, landed, 100).await;
     assert_eq!(held[0].state, JobState::TimedOut);
+    assert!(held[0].times.ended_at.is_some(), "{:?}", held[0].times);
     assert!(
         harness
             .jobs()
@@ -597,6 +603,7 @@ pub async fn a_cancelled_job_tells_its_runner_to_stop<H: RunnerDeployment>() {
 
     let cancelled = harness.checks().cancel(&ada, repo.id, job).await.unwrap();
     assert_eq!(cancelled.state, JobState::Cancelled);
+    assert!(cancelled.times.ended_at.is_some(), "{:?}", cancelled.times);
     assert_eq!(
         harness.jobs().heartbeat(&bot, job, 1).await.unwrap(),
         Heartbeat::Stop(StopReason::Cancelled)
