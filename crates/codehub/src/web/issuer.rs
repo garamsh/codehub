@@ -136,6 +136,11 @@ impl IssuerClient {
         }
     }
 
+    /// What signs the client's assertions, none for a public client.
+    pub(super) fn signer(&self) -> Option<&dyn Signer> {
+        self.registration.signer.as_deref()
+    }
+
     fn metadata(&self) -> Option<Arc<Metadata>> {
         self.metadata
             .read()
