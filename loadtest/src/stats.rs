@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+pub use crate::api::{Status, succeeded};
 use crate::cpu::PostgresCpu;
 
 /// The kind of operation a latency belongs to.
@@ -44,14 +45,6 @@ impl Kind {
             Self::Log => "log",
         }
     }
-}
-
-/// The status an operation ended with; 0 where no answer came at all.
-pub type Status = u16;
-
-/// Whether `status` is a success.
-pub const fn succeeded(status: Status) -> bool {
-    matches!(status, 200..=299)
 }
 
 /// Whether a non-success `status` of `kind` is one the harness expects: a landing that lost the

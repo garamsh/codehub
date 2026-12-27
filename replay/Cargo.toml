@@ -1,0 +1,20 @@
+[package]
+name = "replay"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ch = { path = "../crates/ch" }
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+git-object = { path = "../crates/git-object" }
+loadtest = { path = "../loadtest" }
+reqwest = { workspace = true, features = ["json"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+time = { workspace = true, features = ["formatting", "parsing"] }
+tokio = { workspace = true, features = ["macros", "process", "rt", "time"] }
+
+[lints]
+workspace = true
