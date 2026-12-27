@@ -263,7 +263,10 @@ ci-compile:
 # paths (--no-renames), so a move cannot hide where it came from.
 CHANGED_BASE ?= origin/main
 CHANGED_FILES := $(shell { git diff --no-renames --name-only $(CHANGED_BASE); git ls-files --others --exclude-standard; } | sort -u)
-CHANGED_PACKAGES := $(shell printf '%s\n' $(CHANGED_FILES) | sed -n -e 's|^crates/\([^/]*\)/.*|\1|p' -e 's|^\(loadtest\)/.*|\1|p' -e 's|^\(replay\)/.*|\1|p' | sort -u)
+# The packages a changed file belongs to, and those whose tests read it from outside: the chart and
+# the deployment guide are held by tests of codehub, and the guide by codehub-runner's too.
+CHANGED_PACKAGES := $(shell printf '%s\n' $(CHANGED_FILES) | sed -n -e 's|^crates/\([^/]*\)/.*|\1|p' -e 's|^\(loadtest\)/.*|\1|p' -e 's|^\(replay\)/.*|\1|p' \
+	-e 's|^deploy/helm/.*|codehub|p' -e 's|^docs/guide/deployment\.md$$|codehub\ncodehub-runner|p' | sort -u)
 CHANGED_WIDE := $(filter Cargo.toml Cargo.lock clippy.toml rust-toolchain.toml Makefile .config/% dev/test.env,$(CHANGED_FILES))
 EMPTY :=
 SPACE := $(EMPTY) $(EMPTY)
@@ -290,40 +293,77 @@ endif
 # the images and garam-e2e are left to the run on main. A path joins a PART_ rule only where what it
 # can break is caught by those or can wait for that run.
 #
+# A WHOLE_ rule is one of five reasons. A path of the app, the server, the database or ch that is in
+# none of them is named by a PART_ rule; a new path no rule names gets the whole set.
+#
 # Sign-in, permissions and secrets.
 WHOLE_SIGN_IN := crates/login% crates/adapter-authzen/% crates/adapter-garam/% \
 	crates/adapter-introspection/% crates/adapter-jwt/% crates/adapter-oidc/% crates/adapter-openbao/% \
 	crates/adapter-distribution-token/% crates/authzen-client/% crates/jwt-signer/% \
-	crates/oauth-client/% crates/spiffe-tls/% crates/codehub/src/web/% \
-	crates/app/src/use_case/organisation/% crates/app/src/domain/organisation/%
+	crates/oauth-client/% crates/spiffe-tls/% \
+	$(addprefix crates/codehub/src/,web/% lib.rs login_role.rs settings.rs registry.rs mtls.rs postgres.rs) \
+	$(addprefix crates/ch/src/,api.rs cli.rs command.rs login.rs state.rs token.rs) \
+	$(addprefix crates/app/src/use_case/,organisation/% registry/packages.rs registry/registry_token.rs \
+		assembly.rs index/browsing.rs checks/mod.rs checks/jobs.rs checks/run_jobs.rs checks/runners.rs \
+		checks/runs.rs checks/secrets.rs checks/visibility.rs) \
+	$(addprefix crates/app/src/domain/,organisation/% registry/image.rs checks/job_token.rs \
+		checks/runner.rs checks/secret.rs) \
+	$(foreach side,driven driving,$(addprefix crates/app/src/port/$(side)/,organisation/% checks/% registry/%)) \
+	$(addprefix crates/adapter-postgres/src/,organisation/% checks/job_queue.rs checks/job_secrets.rs \
+		checks/runner_registry.rs checks/runs.rs)
 # What deletes or moves data.
-WHOLE_DATA := crates/ledger/% crates/git-object/% crates/chunking/% crates/app/src/use_case/ledger/% \
-	crates/app/src/use_case/store/% crates/app/src/use_case/workspaces/% crates/codehub/src/bundle.rs \
-	crates/adapter-oci-layout/% crates/adapter-s3/% crates/adapter-filesystem/% crates/adapter-zot/%
-# Hard to change once released: the schema, the public API and the stored formats.
-WHOLE_RELEASED := crates/adapter-postgres/migrations/% crates/api-spec/% crates/adapter-http/% \
-	crates/app/src/domain/% crates/adapter-toml/% crates/adapter-git/%
+WHOLE_DATA := crates/ledger/% crates/git-object/% crates/chunking/% crates/adapter-oci-layout/% \
+	crates/adapter-s3/% crates/adapter-filesystem/% crates/adapter-zot/% crates/codehub/src/bundle.rs \
+	$(addprefix crates/app/src/use_case/,ledger/% store/% workspaces/% discarding_objects.rs \
+		checks/cache_refs.rs checks/first_parent.rs checks/last_green.rs checks/owed_checks_relay.rs \
+		checks/post_land_checks.rs) \
+	crates/app/src/domain/checks/revert.rs \
+	$(foreach side,driven driving,$(addprefix crates/app/src/port/$(side)/,store/% ledger/% workspaces/%)) \
+	$(addprefix crates/adapter-postgres/src/,ledger/% store/% workspaces/% registry/% retry.rs \
+		checks/cache_refs.rs checks/check_planning.rs checks/owed_checks.rs)
+# Hard to change once released: the schema, the public API, the stored formats and what is read from
+# a repository's or a user's files.
+WHOLE_RELEASED := crates/adapter-postgres/migrations/% crates/api-spec/% crates/adapter-http/src/% \
+	crates/adapter-toml/% crates/adapter-git/% crates/ch/src/view.rs \
+	$(addprefix crates/app/src/domain/,store/% ledger/% index/file_version.rs index/blame.rs \
+		checks/check.rs checks/job.rs checks/run.rs registry/package.rs workspaces/draft.rs) \
+	crates/app/src/use_case/checks/tree_checks.rs \
+	$(addprefix crates/adapter-postgres/src/,conversion.rs database.rs)
 # Isolation of jobs.
-WHOLE_ISOLATION := crates/driver-% crates/job-agent/% crates/runner/% crates/codehub-runner/% \
-	crates/layout-rule/% crates/object-cache/%
-# What every check rests on.
+WHOLE_ISOLATION := crates/driver-% crates/job-agent/% crates/runner/% crates/codehub-runner/src/% \
+	crates/layout-rule/% crates/object-cache/% crates/app/src/domain/checks/pool.rs
+# What every check rests on: the build, the workflows, the services, what the end-to-end runs drive
+# the programs with, and what the images and the web app are built from, none of which the changed
+# set builds or runs as the whole set does.
 WHOLE_BASE := %Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml .config/% Makefile .github/% \
-	compose%.yaml dev/% crates/test-support/%
-# Prose a test reads.
-WHOLE_READ_BY_TESTS := docs/guide/deployment.md
+	compose%.yaml dev/% .cargo/% .gitignore e2e/src/% e2e/examples/% crates/adapter-postgres/build.rs \
+	deploy/%.Dockerfile .dockerignore \
+	web/package.json web/package-lock.json web/.node-version
 
-# Tools nothing serves from, and the read-only uses of the index that check no permission, whose
-# data can be computed again (browsing.rs checks which paths a caller may read, so it is not here).
-PART_TESTS := crates/actions-to-checks/% crates/adapter-github-actions/% crates/otlp-export/% replay/% \
-	crates/app/src/use_case/index/ancestry.rs crates/app/src/use_case/index/blame.rs \
-	crates/app/src/use_case/index/history.rs crates/app/src/use_case/index/list_files.rs \
-	crates/app/src/use_case/index/read_file.rs crates/adapter-postgres/src/index/%
-# The web app's screens; signing in is the web role's, in Rust.
-PART_WEB := web/src/% web/index.html
+# Tests, the tools nothing serves from and the files of the app, the server, the database and ch that
+# none of the five reasons covers. e2e/tests runs on main alone, so whoever changes one runs it
+# (docs/convention/ci.md).
+PART_TESTS := crates/app/tests/% crates/adapter-postgres/tests/% crates/codehub/tests/% \
+	crates/adapter-http/tests/% crates/ch/tests/% crates/codehub-runner/tests/% e2e/tests/% \
+	crates/test-support/% crates/adapter-memory/% loadtest/% replay/% .codehub/% \
+	crates/actions-to-checks/% crates/adapter-github-actions/% crates/otlp-export/% \
+	$(addprefix crates/app/src/,lib.rs observability.rs port/mod.rs port/driven/mod.rs \
+		port/driving/mod.rs port/driven/index/% domain/mod.rs domain/checks/mod.rs \
+		domain/checks/summary.rs domain/index/mod.rs domain/index/browsing.rs domain/registry/mod.rs \
+		domain/workspaces/mod.rs domain/workspaces/diff.rs use_case/mod.rs use_case/environment.rs \
+		use_case/checks/plan.rs use_case/registry/mod.rs use_case/index/%) \
+	$(addprefix crates/adapter-postgres/src/,lib.rs primary.rs statements.rs index/% checks/mod.rs \
+		checks/backlog.rs checks/job_rows.rs) \
+	$(addprefix crates/codehub/src/,main.rs database_timing.rs npm.rs overload.rs readiness.rs \
+		telemetry.rs tests.rs) \
+	$(addprefix crates/ch/src/,cache.rs content.rs failure.rs lib.rs main.rs wire.rs command/%)
+# The web app's screens and browser tests; signing in is the web role's, in Rust. The browser tests
+# run on main alone.
+PART_WEB := web/%
 PART_CHART := deploy/helm/%
 PART_PROSE := docs/% %.md
 
-WHOLE_RULES := SIGN_IN DATA RELEASED ISOLATION BASE READ_BY_TESTS
+WHOLE_RULES := SIGN_IN DATA RELEASED ISOLATION BASE
 PART_RULES := TESTS WEB CHART PROSE
 rule-of = $(firstword $(foreach r,$(WHOLE_RULES),$(if $(filter $(WHOLE_$(r)),$(1)),WHOLE_$(r))) \
 	$(foreach r,$(PART_RULES),$(if $(filter $(PART_$(r)),$(1)),PART_$(r))) NO_RULE)

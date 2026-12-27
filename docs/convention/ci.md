@@ -45,6 +45,7 @@ This section states which checks a change passes before it lands, and which run 
 - **Some changes pass every check they reach, the slow ones included, before they merge**: a change to a security boundary (authentication, authorization, cryptography, secrets, isolation), one that deletes or moves data, one that is hard to take back once shipped, and one applied directly to a running environment.
 - **Paths or labels select automatically** what a change reaches and whether it is one of those changes. A path nothing classifies gets the whole set.
 - **In this project the slow checks are** `build` on its own, `e2e`, `e2e-web`, `test-pg-modes`, `loadtest-smoke`, `without-garam`, the images, `garam-e2e`, and the tests of the packages a change does not reach. `make checks-selected` holds the paths that decide, and the label `full-checks` asks for the whole set.
+- **In this project the tests of `e2e/tests` and `web/e2e` run on `main` alone:** whoever changes one runs what they changed on their own machine and says so in the pull request.
 - **In this project the PM watches the runs on `main`,** and the side that holds the area a failure broke fixes it, or reverts the change, before new work on that area.
 
 ## Reuse
