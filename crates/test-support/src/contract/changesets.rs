@@ -1112,8 +1112,8 @@ pub async fn the_log_reads_a_first_parent_chain_a_part_at_a_time<H: Deployment>(
     );
 }
 
-/// A file is read as of an older changeset: one edited since, one deleted since and a chunked one.
-/// Without a changeset it is read at `main`. Another repository's changeset and one there is not
+/// A file is read as of an older changeset: one edited since, one deleted since, a chunked one and
+/// a symbolic link since pointed elsewhere. Without a changeset it is read at `main`. Another repository's changeset and one there is not
 /// are answered as not found, and a path the reader may not read is refused at any changeset.
 pub async fn a_file_is_read_as_of_the_changeset_named<H: Deployment>() {
     let harness = H::start().await;
@@ -1144,12 +1144,23 @@ pub async fn a_file_is_read_as_of_the_changeset_named<H: Deployment>() {
         kind: FileKind::Regular,
         content: list,
     });
+    let target = repo.upload("edited").await;
+    let link = |content| {
+        Change::File(File {
+            chunked: false,
+            kind: FileKind::Symlink,
+            content,
+        })
+    };
     let chunked = commit(
         &repo,
         &[old],
         "https://id.test ada",
         "chunked",
-        BTreeMap::from([(path("open/large"), large)]),
+        BTreeMap::from([
+            (path("open/large"), large),
+            (path("open/link"), link(target)),
+        ]),
     )
     .await;
     harness
@@ -1158,6 +1169,7 @@ pub async fn a_file_is_read_as_of_the_changeset_named<H: Deployment>() {
         .await
         .unwrap();
     let edited = repo.upload("2\n").await;
+    let retargeted = repo.upload("large").await;
     let new = commit(
         &repo,
         &[chunked],
@@ -1167,6 +1179,7 @@ pub async fn a_file_is_read_as_of_the_changeset_named<H: Deployment>() {
             (path("open/edited"), regular(edited)),
             (path("open/gone"), Change::Deletion),
             (path("open/large"), Change::Deletion),
+            (path("open/link"), link(retargeted)),
         ]),
     )
     .await;
@@ -1202,6 +1215,12 @@ pub async fn a_file_is_read_as_of_the_changeset_named<H: Deployment>() {
     let large = read(&ada, Some(chunked), "open/large").await.unwrap();
     assert!(large.chunked);
     assert_eq!(large.chunks.len(), 2);
+
+    // A symbolic link is answered as one, its content the target it had then.
+    let linked = read(&ada, Some(chunked), "open/link").await.unwrap();
+    assert_eq!(linked.kind, FileKind::Symlink);
+    let url = linked.download.url;
+    assert!(url.ends_with(&of(target)), "{url}");
 
     let other = harness.repository(&ada, "other").await;
     let elsewhere = land(&other, &ada, "elsewhere", &[("open/edited", "o\n")]).await;

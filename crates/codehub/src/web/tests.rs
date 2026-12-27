@@ -293,6 +293,7 @@ async fn api(
             file["chunked"] = json!(true);
             axum::Json(file).into_response()
         }
+        "/v1/orgs/o/repos/r/cached" => ([("cache-control", "max-age=60")], "{}").into_response(),
         _ => (
             StatusCode::OK,
             [
@@ -938,6 +939,11 @@ async fn forwards_the_token_and_the_named_headers_and_hands_back_only_the_named_
     for absent in ["set-cookie", "www-authenticate", "x-other"] {
         assert!(answer.headers().get(absent).is_none(), "{absent}");
     }
+    assert_eq!(header(&answer, "cache-control"), "no-store");
+    let cached = harness
+        .get("/web/api/orgs/o/repos/r/cached", Some(&cookie))
+        .await;
+    assert_eq!(header(&cached, "cache-control"), "max-age=60");
     let forwarded = &locked(&harness.api.received)[received];
     assert_eq!(forwarded.method, Method::PATCH);
     assert_eq!(forwarded.body.as_ref(), b"{\"name\":\"r\"}");
