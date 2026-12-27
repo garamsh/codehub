@@ -177,9 +177,10 @@ routes! {
         delete(repositories::delete_repository);
     "/v1/orgs/{org}/repos/{repo}/undelete" => post(repositories::undelete_repository);
     "/v1/orgs/{org}/members" =>
-        put(members::add_member), delete(members::remove_member);
+        get(members::list_members), put(members::add_member), delete(members::remove_member);
     "/v1/orgs/{org}/repos/{repo}/grants" =>
-        put(members::add_grant), delete(members::remove_grant);
+        get(members::list_grants), put(members::add_grant), delete(members::remove_grant);
+    "/v1/orgs/{org}/teams" => get(members::list_teams);
     "/v1/orgs/{org}/teams/{team}" =>
         put(members::create_team), delete(members::delete_team);
     "/v1/orgs/{org}/teams/{team}/members" =>

@@ -51,7 +51,7 @@ pub struct PageQuery {
 
 impl PageQuery {
     /// The page asked for, of entries named by `N`.
-    fn request<N: FromStr>(&self) -> Result<PageRequest<N>, Problem> {
+    pub(crate) fn request<N: FromStr>(&self) -> Result<PageRequest<N>, Problem> {
         let limit = match self.limit {
             Some(limit) => {
                 Limit::new(limit).map_err(|error| Problem::bad_request(error.to_string()))?
@@ -73,7 +73,7 @@ fn cursor_name<N: FromStr>(cursor: &str) -> Result<N, Problem> {
 }
 
 /// The cursor of the page after the entry named `name`.
-fn cursor(name: &impl ToString) -> String {
+pub(crate) fn cursor(name: &impl ToString) -> String {
     URL_SAFE_NO_PAD.encode(name.to_string())
 }
 

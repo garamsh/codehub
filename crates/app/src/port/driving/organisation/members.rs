@@ -3,19 +3,110 @@
 
 use std::fmt;
 
+use crate::domain::organisation::listing::{Page, PageRequest};
 use crate::domain::organisation::name::{OrganisationName, RepositoryName, TeamName};
-use crate::domain::organisation::principal::{Caller, PrincipalId};
+use crate::domain::organisation::principal::{Caller, Identity, PrincipalId};
 use crate::domain::store::path::Prefix;
-use crate::port::driven::organisation::membership::{Access, MembershipError, Role};
+use crate::port::driven::organisation::membership::{Access, Holder, MembershipError, Role};
 use crate::port::driven::organisation::principal_directory::PrincipalDirectoryError;
 use crate::port::driven::organisation::repository_directory::DirectoryError;
 use crate::port::driving::organisation::AccessError;
+
+/// A member as a listing shows it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ListedMember {
+    /// Its id.
+    pub principal: PrincipalId,
+    /// Its role in the organisation.
+    pub role: Role,
+    /// The identities it is verified as.
+    pub identities: Vec<Identity>,
+}
+
+/// A team as a listing shows it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ListedTeam {
+    /// Its name.
+    pub name: TeamName,
+    /// How many members are in it.
+    pub members: u64,
+}
+
+/// A holder of grants in a repository, as a listing shows it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ListedHolder {
+    /// Who holds the grants.
+    pub holder: ListedHolderKind,
+    /// Each grant's prefix and what it allows, in the order of prefix and then access.
+    pub grants: Vec<(Prefix, Access)>,
+}
+
+/// A member or a team.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ListedHolderKind {
+    /// A member.
+    Principal {
+        /// Its id.
+        principal: PrincipalId,
+        /// The identities it is verified as.
+        identities: Vec<Identity>,
+    },
+    /// A team.
+    Team(ListedTeam),
+}
 
 /// What the outside asks of an organisation's members, its teams and the publicity of its
 /// repositories. Each operation needs an admin of the organisation, and each is refused with
 /// [`MembersError::ExternallyAdministered`] where members are administered outside codehub.
 #[async_trait::async_trait]
 pub trait Members: Send + Sync {
+    /// The members of `organisation` with their roles and identities, a page at a time in the
+    /// order of their ids, so that a role changed between two pages moves nobody.
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Directory`] with [`DirectoryError::OrganisationNotFound`] where it is
+    /// deleted.
+    async fn members(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        page: PageRequest<PrincipalId>,
+    ) -> Result<Page<ListedMember, PrincipalId>, MembersError>;
+
+    /// The teams of `organisation` with how many members each holds, a page at a time in name
+    /// order.
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Directory`] with [`DirectoryError::OrganisationNotFound`] where it is
+    /// deleted.
+    async fn teams(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        page: PageRequest<TeamName>,
+    ) -> Result<Page<ListedTeam, TeamName>, MembersError>;
+
+    /// Who holds a grant in `repository`, each with all its grants there, a page at a time:
+    /// members by their ids, then teams by name. An admin holds every action by its role and is
+    /// listed only for grants it also holds.
+    ///
+    /// # Errors
+    ///
+    /// [`MembersError::Access`] where `caller` is not an admin of `organisation`, and
+    /// [`MembersError::Directory`] with [`DirectoryError::RepositoryNotFound`] where the
+    /// organisation holds no such repository.
+    async fn grants(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        page: PageRequest<Holder>,
+    ) -> Result<Page<ListedHolder, Holder>, MembersError>;
+
     /// Makes `principal` a member of `organisation` in `role`, replacing the role it held.
     ///
     /// # Errors
