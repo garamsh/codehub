@@ -54,7 +54,7 @@ Alternatives not taken:
 
 - **`admin` is no row of a grant.** It says the principal was an administrator of the organisation at that moment. Where the same person also holds grants, the role alone is written, since it is what is asked first.
 - **A `used` with neither `copy` nor `questions` means that nobody's permission was used**, and is right only for a revert whose `who` is codehub. In any other move, and in every statement, it is refused when written. A revert a person asked for has that person's permissions.
-- **`copy` 0 is the state before the numbers of ADR 0117 began.** An organisation made since has its creation as number 1 and its first administrator as number 2, so 0 is never read there, nor in any organisation where a permission or a role has changed since.
+- **`copy` 0 is the state before the numbers of ADR 0117 began.** An organisation made since has its creation as number 1 and its first administrator as number 2, so 0 is never read there, nor in any organisation where a permission or a role has changed since. The exception is an organisation a server of an earlier version made while one of this version ran beside it: its numbers begin with the first change this version makes there.
 
 **Test vectors.** With 32 bytes of `0x22`:
 
