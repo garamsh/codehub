@@ -7,7 +7,7 @@ pub mod common;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use adapter_postgres::{Database, PostgresLedger};
 use app::domain::store::address::Address;
@@ -498,10 +498,27 @@ async fn the_grounds_say_what_the_principal_holds() {
     landings::the_grounds_say_what_the_principal_holds::<Harness>().await;
 }
 
-/// A grant is taken away within a second while 32 landings that use it run at once, and none lands
-/// by it once it is gone.
+/// How many advisory locks of `key` in `mode` are waited for.
+#[cfg(test)]
+async fn waiting(connection: &mut PgConnection, key: LockKey, mode: &str) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from pg_locks l join pg_database d on d.oid = l.database \
+         where d.datname = current_database() and l.locktype = 'advisory' and not l.granted \
+         and l.classid::bigint = $1 and l.objid::bigint = $2 and l.mode = $3",
+    )
+    // `pg_locks` shows a key's integers unsigned.
+    .bind(i64::from(u32::from_ne_bytes(key.kind.to_ne_bytes())))
+    .bind(i64::from(u32::from_ne_bytes(key.number.to_ne_bytes())))
+    .bind(mode)
+    .fetch_one(connection)
+    .await
+    .unwrap()
+}
+
+/// A grant taken away while 32 landings that use it run without a pause is not pushed back by the
+/// ones that come after it: they stand behind it, and none lands by the grant once it is gone.
 #[tokio::test]
-async fn a_grant_is_taken_away_within_a_second_while_32_landings_run() {
+async fn a_grant_taken_away_while_32_landings_run_goes_ahead_of_later_ones() {
     const RUNNING: u8 = 32;
     let setup = Arc::new(Setup::new().await);
     let database = Database::connect(&setup.harness.url(), u32::from(RUNNING))
@@ -540,17 +557,53 @@ async fn a_grant_is_taken_away_within_a_second_while_32_landings_run() {
     .unwrap();
     assert_eq!(landings.len(), usize::from(RUNNING));
 
-    let asked = Instant::now();
-    setup
-        .harness
-        .membership()
-        .remove_grant(&acme(), setup.bob, &setup.grant("src"), &setup.by())
+    // One more shared holder, as a landing under way is, holds the removal in its wait until the
+    // landings that came after it have been seen to stand behind it.
+    let permissions = LockKey::permissions("acme");
+    let mut holder = connection(&setup).await;
+    let mut held = holder.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock_shared($1, $2)")
+        .bind(permissions.kind)
+        .bind(permissions.number)
+        .execute(&mut *held)
         .await
         .unwrap();
-    let took = asked.elapsed();
-    let landed = setup.moves().await.len();
+    let removal = tokio::spawn({
+        let setup = setup.clone();
+        async move {
+            setup
+                .harness
+                .membership()
+                .remove_grant(&acme(), setup.bob, &setup.grant("src"), &setup.by())
+                .await
+        }
+    });
+    let mut watcher = connection(&setup).await;
+    timeout(BOUND, async {
+        while waiting(&mut watcher, permissions, "ExclusiveLock").await < 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let asked = setup.moves().await.len();
+    // Only a landing that held its lock when the removal asked for it may still land, and each of
+    // the 32 has one call under way at most.
+    let most = asked + usize::from(RUNNING);
+    timeout(BOUND, async {
+        while waiting(&mut watcher, permissions, "ShareLock").await < i64::from(RUNNING) {
+            let landed = setup.moves().await.len();
+            assert!(landed <= most, "{landed} after {asked}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    held.commit().await.unwrap();
+    timeout(BOUND, removal).await.unwrap().unwrap().unwrap();
+    let landed = setup.moves().await.len();
+    assert!(landed <= most, "{landed} after {asked}");
     timeout(BOUND, landings.join_all()).await.unwrap();
     assert_eq!(setup.moves().await.len(), landed);
 }
