@@ -29,8 +29,9 @@ enum Command {
     /// Lands the commits from --from to --to along first parents, then with --follow every new
     /// one.
     Run {
+        // Boxed: `Run` would else be far larger than the other command.
         #[command(flatten)]
-        server: Server,
+        server: Box<Server>,
         /// The local clone of the GitHub side.
         #[arg(long)]
         clone: PathBuf,
