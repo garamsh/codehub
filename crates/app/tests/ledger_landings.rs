@@ -42,6 +42,11 @@ async fn a_landing_whose_grounds_changed_records_nothing() {
 }
 
 #[tokio::test]
+async fn a_landing_whose_main_moved_on_and_back_records_nothing() {
+    landings::a_landing_whose_main_moved_on_and_back_records_nothing::<Harness>().await;
+}
+
+#[tokio::test]
 async fn a_landing_past_its_time_records_nothing() {
     landings::a_landing_past_its_time_records_nothing::<Harness>().await;
 }

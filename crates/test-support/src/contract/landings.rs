@@ -607,10 +607,13 @@ impl Rested {
                     .remove_grant(&acme(), bob, &setup.grant("src"), &by)
                     .await
                     .unwrap();
-                membership
-                    .add_team_member(&acme(), &crew, bob, &by)
-                    .await
-                    .unwrap();
+                // Another in the team, who stays where bob is taken out of it.
+                for member in [setup.ada, bob] {
+                    membership
+                        .add_team_member(&acme(), &crew, member, &by)
+                        .await
+                        .unwrap();
+                }
                 membership
                     .add_team_grant(&acme(), &crew, setup.grant("src"), &by)
                     .await
@@ -746,6 +749,31 @@ pub async fn a_landing_whose_grounds_changed_records_nothing<H: Deployment>() {
             );
         }
     }
+}
+
+/// `main` moved on and put back where the landing expects it, by a server that records nothing, has
+/// moved: the ledger's last move is not the one the landing was judged on.
+///
+/// # Panics
+///
+/// Panics where the ledger does not do as it says.
+pub async fn a_landing_whose_main_moved_on_and_back_records_nothing<H: Deployment>() {
+    let setup = Setup::<H>::new().await;
+    setup.land(1, 1).await;
+    let bob = id(setup.bob);
+    let attempt = Setup::<H>::attempt(bob, 2);
+    let landing = setup.landing(bob, setup.grounds(attempt).await, 2);
+    setup.land(3, 3).await;
+    setup.move_unrecorded(Some(3), 1).await;
+
+    let main = setup.main().await;
+    assert_eq!(main, Some(Address::from_digest([1; 32])));
+    assert!(matches!(
+        setup.record(attempt, &landing).await,
+        Ok(Outcome::Moved(Some(_)))
+    ));
+    assert_eq!(setup.main().await, main);
+    assert_eq!(setup.moves().await.len(), 2);
 }
 
 /// A landing whose hold in the store has ended does not move `main`, and neither does one whose
