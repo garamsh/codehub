@@ -76,12 +76,19 @@ pub(super) struct Tokens {
     pub(super) id_token: Option<String>,
 }
 
+/// The token endpoint's error answer (RFC 6749 §5.2).
+#[derive(Deserialize)]
+struct ErrorAnswer {
+    error: String,
+}
+
 /// Why the token endpoint gave no tokens.
 #[derive(Debug)]
 pub(super) enum GrantError {
     /// It refused the grant: the code or refresh token is not one it takes.
     Refused,
-    /// It could not be reached, or answered neither tokens nor a refusal.
+    /// It could not be reached, refused the client rather than the grant, or answered neither
+    /// tokens nor a refusal.
     Unavailable(String),
 }
 
@@ -284,6 +291,14 @@ impl IssuerClient {
                 .map_err(|error| GrantError::Unavailable(error.without_url().to_string()));
         }
         if matches!(status.as_u16(), 400 | 401) {
+            // A client the issuer does not take, by a key not registered or a wrong clock, says
+            // nothing about the person's grant.
+            let answer = response.json::<ErrorAnswer>().await;
+            if answer.is_ok_and(|answer| answer.error == "invalid_client") {
+                return Err(GrantError::Unavailable(format!(
+                    "the token endpoint answered {status} invalid_client"
+                )));
+            }
             return Err(GrantError::Refused);
         }
         Err(GrantError::Unavailable(format!(

@@ -52,6 +52,8 @@ struct Issuer {
     refresh_calls: AtomicUsize,
     /// How long it takes to answer a refresh.
     refresh_delay: Mutex<Duration>,
+    /// The status it refuses the client with, by `invalid_client`, none where it takes it.
+    refuses_client: Mutex<Option<StatusCode>>,
     minted: AtomicUsize,
     /// Every token and code it gave out.
     secrets: Mutex<Vec<String>>,
@@ -86,6 +88,7 @@ impl Issuer {
             token_calls: AtomicUsize::new(0),
             refresh_calls: AtomicUsize::new(0),
             refresh_delay: Mutex::new(Duration::ZERO),
+            refuses_client: Mutex::new(None),
             minted: AtomicUsize::new(0),
             secrets: Mutex::default(),
             forms: Mutex::default(),
@@ -174,6 +177,9 @@ async fn token(
 ) -> Response {
     issuer.token_calls.fetch_add(1, Ordering::SeqCst);
     locked(&issuer.forms).push(form.clone());
+    if let Some(status) = *locked(&issuer.refuses_client) {
+        return (status, axum::Json(json!({ "error": "invalid_client" }))).into_response();
+    }
     if form.get("client_id").map(String::as_str) != Some(CLIENT) {
         return invalid_grant();
     }
@@ -979,6 +985,43 @@ async fn refreshes_only_near_expiry_and_makes_two_tabs_refreshing_at_once_one_re
         harness.get("/web/api/orgs", Some(&first)).await.status(),
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn a_refresh_the_issuer_refuses_the_client_of_keeps_the_cookie_and_warns() {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer({
+            let captured = captured.clone();
+            move || captured.clone()
+        })
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let harness = Harness::start().await;
+    let cookie = harness.sign_in().await;
+    harness.ahead.store(250, Ordering::SeqCst);
+    for status in [StatusCode::BAD_REQUEST, StatusCode::UNAUTHORIZED] {
+        *locked(&harness.issuer.refuses_client) = Some(status);
+        let answer = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+        assert_eq!(answer.status(), StatusCode::BAD_GATEWAY, "{status}");
+        assert_eq!(set_cookie(&answer, "__Host-codehub"), None, "{status}");
+    }
+    let logs = String::from_utf8(locked(&captured.0).clone()).unwrap();
+    assert!(logs.contains("WARN"), "{logs}");
+    assert!(logs.contains("invalid_client"), "{logs}");
+    // Once the issuer takes the client again, the same cookie refreshes.
+    *locked(&harness.issuer.refuses_client) = None;
+    let answer = harness.post("/auth/refresh", &cookie, ORIGIN).await;
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    // The control: a grant the issuer refuses signs the person out.
+    let other = harness.sign_in().await;
+    locked(&harness.issuer.refresh_tokens).clear();
+    harness.ahead.store(500, Ordering::SeqCst);
+    let refused = harness.post("/auth/refresh", &other, ORIGIN).await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(clears(&refused, "__Host-codehub"));
 }
 
 #[tokio::test]
