@@ -1,6 +1,5 @@
 import { ago } from "./ago";
 import type { Api } from "./api";
-import { authorName } from "./author";
 import { AuthorName } from "./author-name";
 import {
 	type By,
@@ -23,9 +22,8 @@ const RELEASE = "release/";
 export function people(changes: By[]): By[] {
 	const seen = new Map<string, By>();
 	for (const change of changes) {
-		const name = authorName(change);
-		const key = change.actor?.subject ?? name?.full;
-		if (key !== undefined && !seen.has(key)) {
+		const key = change.actor?.subject ?? change.author;
+		if (key !== null && !seen.has(key)) {
 			seen.set(key, change);
 		}
 	}

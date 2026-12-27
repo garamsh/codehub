@@ -1,6 +1,13 @@
 import { describe, expect, test } from "vitest";
 
-import { blameHref, fileHref, parseRoute, screenTitle } from "./route";
+import {
+	blameHref,
+	changeHref,
+	fileHref,
+	historyHref,
+	parseRoute,
+	screenTitle,
+} from "./route";
 
 describe("parseRoute", () => {
 	test("reads the screens' addresses", () => {
@@ -37,6 +44,23 @@ describe("parseRoute", () => {
 		expect(parseRoute(href, "")).toMatchObject({ path: "a?b/#c.md" });
 	});
 
+	test("reads a history's path and a change's file back from their addresses", () => {
+		expect(parseRoute(historyHref("acme", "app", ""), "")).toMatchObject({
+			kind: "history",
+			path: "",
+		});
+		expect(
+			parseRoute(historyHref("acme", "app", "a b/c.rs"), ""),
+		).toMatchObject({ kind: "history", path: "a b/c.rs" });
+		const href = changeHref("acme", "app", "sha256:ab", "a&b.rs");
+		const [path, query] = href.split("?");
+		expect(parseRoute(path ?? "", `?${query}`)).toMatchObject({
+			kind: "change",
+			id: "sha256:ab",
+			file: "a&b.rs",
+		});
+	});
+
 	test("names no screen for the app's own paths or a segment that is not a name", () => {
 		for (const path of [
 			"/assets",
@@ -45,6 +69,8 @@ describe("parseRoute", () => {
 			"/v1/orgs",
 			"/acme/app/nothing",
 			"/acme/app/files",
+			"/acme/app/changes",
+			"/acme/app/changes/a/b",
 			"/acme/app/files/a%2F..",
 			"/acme/app/files/%2e%2e",
 			"/%E0%A4%A",
@@ -61,6 +87,9 @@ describe("screenTitle", () => {
 			["/garam/codehub", ""],
 			["/garam/codehub", "?at=0123456789"],
 			["/garam/codehub/files/src", ""],
+			["/garam/codehub/history", ""],
+			["/garam/codehub/history/src", ""],
+			["/garam/codehub/changes/sha256%3A0123456789", ""],
 			["/garam/codehub/nothing", ""],
 		].map(([path, query]) =>
 			screenTitle(parseRoute(path ?? "", query ?? ""), "garam"),
@@ -70,6 +99,9 @@ describe("screenTitle", () => {
 			"garam/codehub · codehub",
 			"garam/codehub @ 0123456 · codehub",
 			"src · garam/codehub · codehub",
+			"기록 · garam/codehub · codehub",
+			"기록 · src · garam/codehub · codehub",
+			"변경 0123456 · garam/codehub · codehub",
 			"없는 주소 · codehub",
 		]);
 	});

@@ -4,7 +4,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 
-import { answerApi, CODE_PATH } from "./fixtures";
+import { answerApi, CODE_PATH, LANDED } from "./fixtures";
 import { env, signInAtDex } from "./sign-in";
 
 const ORG = encodeURIComponent("가람");
@@ -111,6 +111,15 @@ test("lists a folder of 5000 names, reached and used with the keyboard", async (
 	await page.keyboard.press("ArrowDown");
 	await page.keyboard.press("Enter");
 	await expect(page).toHaveURL(/\/codehub\/files\/Makefile$/);
+});
+
+test("keeps each repository of the list in one short row", async ({ page }) => {
+	await answerApi(page);
+	await open(page, `/${ORG}`);
+	const row = page.getByRole("main").getByRole("listitem").first();
+	await expect(row.locator(".message")).not.toBeEmpty();
+	await page.waitForLoadState("networkidle");
+	expect((await row.boundingBox())?.height).toBeLessThan(100);
 });
 
 test("moves between screens by their addresses, back and by reload", async ({
@@ -332,4 +341,90 @@ test("keeps the selected lines in the address and comes back to them", async ({
 	await page.goBack();
 	await expect(code.locator("li.selected")).toHaveCount(3);
 	await expect.poll(() => code.evaluate((box) => box.scrollTop)).toBe(40);
+});
+
+test("lists the changes a page at a time and leads to one", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/history`);
+	const changes = page.getByRole("main").getByRole("listitem");
+	await expect(changes).toHaveCount(5);
+	await expect(page).toHaveTitle("기록 · 가람/codehub · codehub");
+	// The viewer's own change bears their name; another's, the subject or the bot's name.
+	const own = await page.evaluate(
+		async () => (await (await fetch("/auth/session")).json()).name,
+	);
+	await expect(changes.nth(4)).toContainText(own);
+	await expect(changes.nth(0)).toContainText("Jin");
+	await page.getByRole("link", { name: "다음" }).press("Enter");
+	await expect(page).toHaveURL(/\/history\?cursor=older$/);
+	await expect(changes).toHaveCount(1);
+	await page.reload();
+	await expect(changes).toHaveCount(1);
+	await page.goBack();
+	await expect(changes).toHaveCount(5);
+	await page.goForward();
+	await page.getByRole("link", { name: "첫 변경" }).press("Enter");
+	await expect(page).toHaveURL(/\/codehub\/changes\/[^/]+$/);
+	await expect(page).toHaveTitle(/^변경 .+ · 가람\/codehub · codehub$/);
+});
+
+test("shows a change's difference as text, file by file", async ({ page }) => {
+	await answerApi(page);
+	const change = `/${ORG}/codehub/changes/${encodeURIComponent(LANDED)}`;
+	let reads = 0;
+	page.on("request", (request) => {
+		if (/\/diff(\?|$)/.test(request.url())) {
+			reads += 1;
+		}
+	});
+	// Opened by its link.
+	await open(page, change);
+	const code = page.getByRole("region", { name: "내용" });
+	await expect(code).toContainText("<script>window.ran = 1</script>");
+	await expect(page.getByRole("complementary")).toContainText("<img src=x");
+	await expect(page.getByRole("main").locator("script")).toHaveCount(0);
+	await expect(page.getByRole("main").locator("img[src=x]")).toHaveCount(0);
+	expect(await page.evaluate(() => "ran" in window)).toBe(false);
+	await expect(code.locator("li.add")).toHaveCount(2);
+	await expect(code.locator("li.del")).toContainText("const OLD");
+	await expect(code).toContainText("97번째 줄부터");
+	const read = reads;
+	await page.getByRole("link", { name: "deployment.md" }).press("Enter");
+	await expect(page).toHaveURL(/\?file=/);
+	await expect(code).toContainText("new version");
+	await page.goBack();
+	await expect(code).toContainText("const OLD");
+	await page.goForward();
+	await expect(code).toContainText("new version");
+	// Only the difference left out of the change's answer is asked for, and only once.
+	expect(reads).toBe(read + 1);
+	await page.reload();
+	await expect(code).toContainText("new version");
+	await page.getByRole("link", { name: "logo.png" }).click();
+	await expect(code).toContainText("글이 아닌 파일입니다.");
+});
+
+test("passes the accessibility check on changes and overflows at no width", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/history`);
+	const change = `/${ORG}/codehub/changes/${encodeURIComponent(LANDED)}`;
+	for (const width of [1920, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const path of [`/${ORG}/codehub/history`, change]) {
+			await page.goto(path);
+			await page.waitForLoadState("networkidle");
+			const found = await new AxeBuilder({ page }).analyze();
+			expect(found.violations, `${path} at ${width}`).toEqual([]);
+			expect(
+				await page.evaluate(
+					() => document.documentElement.scrollWidth - innerWidth,
+				),
+				`${path} at ${width}`,
+			).toBeLessThanOrEqual(0);
+		}
+	}
 });

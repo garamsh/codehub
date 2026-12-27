@@ -11,7 +11,13 @@ import { DownloadMenu } from "./download-menu";
 import { Face } from "./face";
 import { highlight } from "./highlight";
 import { Icon } from "./icons";
-import { blameHref, fileHref, repoHref } from "./route";
+import {
+	blameHref,
+	changeHref,
+	fileHref,
+	historyHref,
+	repoHref,
+} from "./route";
 import {
 	parseSelection,
 	type Selection,
@@ -93,7 +99,7 @@ export function FileView({
 		<div className="file">
 			<Crumbs {...file} copy={copy} />
 			{last.kind === "ready" && last.value && (
-				<LastChange change={last.value} now={now} />
+				<LastChange {...file} change={last.value} now={now} />
 			)}
 			{shown && (
 				<section className="box viewer" aria-label={name}>
@@ -219,8 +225,10 @@ function BlamedLines({
 		blame(api, org, repo, id, path).then(
 			async (found) => {
 				if (found) {
-					show({ lines: found, changesets: new Map() });
+					show({ org, repo, lines: found, changesets: new Map() });
 					const whole = {
+						org,
+						repo,
 						lines: found,
 						changesets: await blameChangesets(api, org, repo, id, path, found),
 					};
@@ -300,16 +308,29 @@ function CopyButton({
 	);
 }
 
-/** The change that last touched the file. */
-function LastChange({ change, now }: { change: Changeset; now: number }) {
+/** The change that last touched the file, and the way to all that did. */
+function LastChange({
+	change,
+	now,
+	org,
+	repo,
+	path,
+	at,
+}: Shown & { change: Changeset; now: number }) {
 	const status = statusOf(change.checks);
 	return (
 		<div className="box last-change">
 			<Face by={change} />
 			<AuthorName by={change} />
-			<span className="message">{change.message?.split("\n")[0]}</span>
+			<a className="message" href={changeHref(org, repo, change.id)}>
+				{change.message?.split("\n")[0]}
+			</a>
 			{status && <Dot tone={status.tone} hidden={status.label} />}
 			<small>{change.timestamp != null && ago(change.timestamp, now)}</small>
+			<a className="history-link" href={historyHref(org, repo, path, at)}>
+				<Icon name="history" size={15} />
+				파일 기록
+			</a>
 		</div>
 	);
 }
