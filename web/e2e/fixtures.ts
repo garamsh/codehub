@@ -273,6 +273,24 @@ export async function answerApi(page: Page, answers: Answers = {}) {
 	});
 }
 
+/** The checks of a change that was reverted, in the shape of the drawing `checks`. */
+const FAILED_RUN = (
+	[
+		["빌드", "passed", "built", null],
+		["시험", "failed", "test result: FAILED <img src=x>", "landed"],
+		["느린 시험", "timed_out", "", null],
+		["문서 링크", "cancelled", "", null],
+		["배포", "skipped", "", null],
+	] as const
+).map(([name, state, output_tail, outcome]) => ({
+	name,
+	state,
+	output_tail,
+	started_at: state === "skipped" ? null : 0,
+	ended_at: state === "skipped" ? null : 48,
+	revert: outcome && { outcome, changeset: address(300) },
+}));
+
 /** The open proposals of the drawing `changes`. */
 const PROPOSALS = [
 	{
@@ -374,9 +392,22 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 		};
 	}
 	if (what === "changesets" && view === "checks") {
+		if (id === address(200)) {
+			return { planned: false, checks: [] };
+		}
+		if (id === address(201)) {
+			return { checks: FAILED_RUN };
+		}
 		return {
 			checks: [
-				{ name: "빌드와 시험", state: "passed", started_at: 0, ended_at: 360 },
+				{
+					name: "빌드와 시험",
+					state: "passed",
+					output_tail: "",
+					started_at: 0,
+					ended_at: 360,
+					revert: null,
+				},
 			],
 		};
 	}

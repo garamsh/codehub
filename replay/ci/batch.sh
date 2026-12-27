@@ -83,8 +83,10 @@ env -i HOME="$HOME" PATH="$PATH" CI=true LANG=C.UTF-8 \
 pids+=("$!")
 
 # Past commits lack some targets the checks call: there each check runs those its commit has. A
-# check sees no file outside its inputs, so the script it calls joins each one's.
-sed -e "s|^command = \"\(.*\)\"$|command = \"\1 CHECK_MAKE='sh .codehub/present.sh'\"|" \
+# check sees no file outside its inputs, so the script it calls joins each one's. No check blocks
+# here: a commit that fails one keeps its landing, so the commits after it are still compared.
+sed -e '/^name = /a blocking = false' \
+  -e "s|^command = \"\(.*\)\"$|command = \"\1 CHECK_MAKE='sh .codehub/present.sh'\"|" \
   -e 's|^inputs = \[|inputs = ["//.codehub/present.sh", |' \
   .codehub/checks.toml >"$REPLAY_WORK/checks.toml"
 

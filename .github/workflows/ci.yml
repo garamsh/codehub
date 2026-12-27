@@ -86,6 +86,7 @@ jobs:
       listed: ${{ steps.count.outputs.listed }}
       count_1: ${{ steps.count.outputs.count_1 }}
       count_2: ${{ steps.count.outputs.count_2 }}
+      count_3: ${{ steps.count.outputs.count_3 }}
     steps:
       - *record-image
       - *checkout
@@ -173,7 +174,7 @@ jobs:
         env:
           NEEDED: ${{ needs.select.outputs.needed }}
           RAN: ${{ join(needs.*.outputs.ran, ' ') }}
-          COUNTS: ${{ needs.test.outputs.count_1 }} ${{ needs.test.outputs.count_2 }}
+          COUNTS: ${{ needs.test.outputs.count_1 }} ${{ needs.test.outputs.count_2 }} ${{ needs.test.outputs.count_3 }}
           LISTED: ${{ needs.test.outputs.listed }}
         run: |
           test -n "$NEEDED"
