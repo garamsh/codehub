@@ -60,6 +60,13 @@ pub struct Grant {
 /// grants, and which of its repositories are public. A member holds its own grants and those of
 /// every team it is in. Each change is numbered, and kept with who made it and when, where the store
 /// keeps a history of permissions (ADR 0117).
+///
+/// Where changes of an organisation's permissions wait for one another, what a change rests on is
+/// read again once it no longer waits, and the change is refused where it no longer holds: with
+/// [`MembershipError::OrganisationNotFound`] where the organisation was deleted, with
+/// [`MembershipError::NotAnAdministrator`] where the party that makes it as an administrator is one
+/// no longer, and with [`MembershipError::RepositoryNotFound`] where the repository it is about is
+/// gone. This goes for every method that takes a [`ChangedBy`].
 #[async_trait::async_trait]
 pub trait Membership: Send + Sync {
     /// Makes `principal` a member of `organisation` in `role`, replacing the role it held.
@@ -243,6 +250,12 @@ pub enum MembershipError {
     NotAMember(PrincipalId),
     /// The organisation has no team of that name.
     NoSuchTeam(TeamName),
+    /// There is no such organisation, or it is deleted.
+    OrganisationNotFound(OrganisationName),
+    /// The organisation has no such repository, or it is deleted.
+    RepositoryNotFound(RepositoryId),
+    /// Who made the change as an administrator of the organisation is none.
+    NotAnAdministrator,
     /// The store failed; carries a description.
     Backend(String),
 }
@@ -252,6 +265,13 @@ impl fmt::Display for MembershipError {
         match self {
             Self::NotAMember(principal) => write!(f, "{principal} is not a member"),
             Self::NoSuchTeam(team) => write!(f, "there is no team {team}"),
+            Self::OrganisationNotFound(organisation) => {
+                write!(f, "no organisation {organisation}")
+            }
+            Self::RepositoryNotFound(repository) => write!(f, "no repository {repository}"),
+            Self::NotAnAdministrator => {
+                f.write_str("the caller no longer administers the organisation")
+            }
             Self::Backend(description) => write!(f, "membership failed: {description}"),
         }
     }

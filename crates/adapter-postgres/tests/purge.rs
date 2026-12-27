@@ -13,6 +13,7 @@ use app::port::driven::organisation::directory_purge::{
 use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use common::Harness;
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
+use test_support::contract::someone;
 
 const LATER: i64 = i64::MAX / 2;
 const LEASE: i64 = 300;
@@ -24,7 +25,7 @@ async fn hidden_import(harness: &Harness) -> (OrganisationName, RepositoryName, 
     let name: RepositoryName = "api".parse().unwrap();
     harness
         .directory
-        .create_organisation(&organisation)
+        .create_organisation(&organisation, &someone())
         .await
         .unwrap();
     let id = harness
@@ -231,7 +232,10 @@ async fn rows_of(connection: &mut PgConnection, repository: RepositoryId) -> Vec
 async fn two_full_repositories(harness: &Harness) -> (PgConnection, [RepositoryId; 2]) {
     let organisation: OrganisationName = "acme".parse().unwrap();
     let directory = &harness.directory;
-    directory.create_organisation(&organisation).await.unwrap();
+    directory
+        .create_organisation(&organisation, &someone())
+        .await
+        .unwrap();
     let mut connection = PgConnection::connect(&harness.url()).await.unwrap();
     connection
         .execute(
@@ -528,7 +532,10 @@ async fn an_earlier_claim_on_an_organisation_does_not_reach_a_later_one_of_its_n
     };
     let delete = "update organisations set deleted_at = 0";
     let directory = &harness.directory;
-    directory.create_organisation(&organisation).await.unwrap();
+    directory
+        .create_organisation(&organisation, &someone())
+        .await
+        .unwrap();
     connection.execute(delete).await.unwrap();
     let earlier = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();
     let later = purge.claim(due, NOW + LEASE, LEASE).await.unwrap().unwrap();
@@ -538,7 +545,10 @@ async fn an_earlier_claim_on_an_organisation_does_not_reach_a_later_one_of_its_n
         .await
         .unwrap();
 
-    directory.create_organisation(&organisation).await.unwrap();
+    directory
+        .create_organisation(&organisation, &someone())
+        .await
+        .unwrap();
     assert_lost(&purge, &later).await;
     connection.execute(delete).await.unwrap();
     let again = purge.claim(due, NOW, LEASE).await.unwrap().unwrap();

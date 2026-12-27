@@ -182,6 +182,28 @@ impl PostgresRepositoryDirectory {
         }
     }
 
+    /// Begins a deletion or its undoing in `organisation` by `by`, refused where `by` may no longer
+    /// make it. Whether the organisation is there, each statement that marks it or what it holds
+    /// asks itself.
+    async fn begin(
+        &self,
+        organisation: &OrganisationName,
+        by: &ChangedBy,
+    ) -> Result<Transaction<'static, Postgres>, DirectoryError> {
+        let mut transaction = permission_history::begin(&self.pool, self.statements, organisation)
+            .await
+            .map_err(backend)?;
+        let grounds =
+            permission_history::grounds(self.statements, &mut transaction, organisation, by)
+                .await
+                .map_err(backend)?;
+        if grounds.allowed {
+            Ok(transaction)
+        } else {
+            Err(DirectoryError::NotAnAdministrator)
+        }
+    }
+
     /// Records a change of `organisation`'s permissions (ADR 0117).
     async fn record(
         &self,
@@ -236,33 +258,38 @@ impl PostgresRepositoryDirectory {
 
 #[async_trait::async_trait]
 impl RepositoryDirectory for PostgresRepositoryDirectory {
-    async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError> {
+    async fn create_organisation(
+        &self,
+        name: &OrganisationName,
+        by: &ChangedBy,
+    ) -> Result<(), DirectoryError> {
+        let mut transaction = permission_history::begin(&self.pool, self.statements, name)
+            .await
+            .map_err(backend)?;
         let created = self
             .statements
             .query("insert into organisations (name) values ($1) on conflict (name) do nothing")
             .bind(name.as_str())
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await
             .map_err(backend)?
             .rows_affected();
         if created == 0 {
-            let deleted_at = self
-                .statements
-                .query_scalar::<Option<i64>>("select deleted_at from organisations where name = $1")
-                .bind(name.as_str())
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(backend)?
-                .flatten();
-            return Err(match deleted_at {
-                Some(deleted_at) => DirectoryError::OrganisationDeleted {
-                    organisation: name.clone(),
-                    deleted_at,
+            return Err(
+                match self.share_organisation(&mut transaction, name).await? {
+                    Organisation::Deleted(deleted_at) => DirectoryError::OrganisationDeleted {
+                        organisation: name.clone(),
+                        deleted_at,
+                    },
+                    Organisation::Absent | Organisation::Live => {
+                        DirectoryError::OrganisationExists(name.clone())
+                    }
                 },
-                None => DirectoryError::OrganisationExists(name.clone()),
-            });
+            );
         }
-        Ok(())
+        self.record(&mut transaction, name, by, Subject::NewOrganisation, true)
+            .await?;
+        transaction.commit().await.map_err(backend)
     }
 
     async fn create_described_repository(
@@ -604,10 +631,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         repository: &RepositoryName,
         deletion: &Deletion,
     ) -> Result<RepositoryId, DirectoryError> {
-        let (actor_issuer, actor_subject) = conversion::actor_columns(deletion.actor.as_ref());
-        let mut transaction = permission_history::begin(&self.pool, self.statements, organisation)
-            .await
-            .map_err(backend)?;
+        let (actor_issuer, actor_subject) = conversion::actor_columns(deletion.by.actor.as_ref());
+        let mut transaction = self.begin(organisation, &deletion.by).await?;
         let deleted = self
             .statements
             .query_scalar::<i64>(
@@ -625,7 +650,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             .bind(organisation.as_str())
             .bind(repository.as_str())
             .bind(deletion.at)
-            .bind(conversion::principal_column(deletion.by))
+            .bind(conversion::principal_column(deletion.by.principal))
             .bind(actor_issuer)
             .bind(actor_subject)
             .fetch_optional(&mut *transaction)
@@ -640,7 +665,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         self.record(
             &mut transaction,
             organisation,
-            &deletion.into(),
+            &deletion.by,
             Subject::Repository(id),
             false,
         )
@@ -658,9 +683,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
     ) -> Result<RepositoryId, DirectoryError> {
         let not_found =
             || DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone());
-        let mut transaction = permission_history::begin(&self.pool, self.statements, organisation)
-            .await
-            .map_err(backend)?;
+        let mut transaction = self.begin(organisation, by).await?;
         let Organisation::Live = self
             .share_organisation(&mut transaction, organisation)
             .await?
@@ -705,10 +728,8 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         name: &OrganisationName,
         deletion: &Deletion,
     ) -> Result<Vec<RepositoryId>, DirectoryError> {
-        let (actor_issuer, actor_subject) = conversion::actor_columns(deletion.actor.as_ref());
-        let mut transaction = permission_history::begin(&self.pool, self.statements, name)
-            .await
-            .map_err(backend)?;
+        let (actor_issuer, actor_subject) = conversion::actor_columns(deletion.by.actor.as_ref());
+        let mut transaction = self.begin(name, &deletion.by).await?;
         let marked = self
             .statements
             .query(
@@ -718,7 +739,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             )
             .bind(name.as_str())
             .bind(deletion.at)
-            .bind(conversion::principal_column(deletion.by))
+            .bind(conversion::principal_column(deletion.by.principal))
             .bind(actor_issuer)
             .bind(actor_subject)
             .execute(&mut *transaction)
@@ -744,7 +765,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
             )
             .bind(name.as_str())
             .bind(deletion.at)
-            .bind(conversion::principal_column(deletion.by))
+            .bind(conversion::principal_column(deletion.by.principal))
             .bind(actor_issuer)
             .bind(actor_subject)
             .fetch_all(&mut *transaction)
@@ -754,7 +775,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         self.record(
             &mut transaction,
             name,
-            &deletion.into(),
+            &deletion.by,
             Subject::Organisation,
             false,
         )
@@ -769,9 +790,7 @@ impl RepositoryDirectory for PostgresRepositoryDirectory {
         name: &OrganisationName,
         by: &ChangedBy,
     ) -> Result<Vec<RepositoryId>, DirectoryError> {
-        let mut transaction = permission_history::begin(&self.pool, self.statements, name)
-            .await
-            .map_err(backend)?;
+        let mut transaction = self.begin(name, by).await?;
         let cleared = self
             .statements
             .query(

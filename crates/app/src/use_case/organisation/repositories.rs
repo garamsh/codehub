@@ -8,7 +8,7 @@ use crate::domain::organisation::deletion::{Deletion, Retention};
 use crate::domain::organisation::description::Description;
 use crate::domain::organisation::listing::{Page, PageRequest};
 use crate::domain::organisation::name::{OrganisationName, RepositoryName};
-use crate::domain::organisation::principal::Caller;
+use crate::domain::organisation::principal::{Caller, ChangedBy};
 use crate::domain::organisation::repository::RepositoryId;
 use crate::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, Decision, Resource,
@@ -109,7 +109,11 @@ impl RepositoriesService {
         if !may_create {
             return Err(missing.into());
         }
-        match self.directory.create_organisation(organisation).await {
+        match self
+            .directory
+            .create_organisation(organisation, &self.changed_by(caller))
+            .await
+        {
             Ok(()) => {
                 self.changes
                     .organisation_changed(&OrganisationChange::Created(organisation.clone()))
@@ -133,7 +137,17 @@ impl RepositoriesService {
             | DirectoryError::OrganisationNotFound(_)
             | DirectoryError::RepositoryExists(..)
             | DirectoryError::RepositoryNotFound(..)
+            | DirectoryError::NotAnAdministrator
             | DirectoryError::Backend(_) => error.into(),
+        }
+    }
+
+    /// `caller` as who changes the directory: as an administrator where members are kept here.
+    fn changed_by(&self, caller: &Caller) -> ChangedBy {
+        let by = ChangedBy::from(caller);
+        match self.administration {
+            Administration::BuiltIn => by,
+            Administration::External => by.allowed_elsewhere(),
         }
     }
 
@@ -164,6 +178,24 @@ impl RepositoriesService {
         } else {
             Err(DirectoryError::RepositoryNotFound(organisation.clone(), repository.clone()).into())
         }
+    }
+
+    /// The repository `changed` deleted or restored. Where `caller` stopped being an administrator
+    /// while the change waited, it is answered as if it had asked after that.
+    async fn unless_administrator_no_longer(
+        &self,
+        changed: Result<RepositoryId, DirectoryError>,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        repository: &RepositoryName,
+        id: RepositoryId,
+    ) -> Result<RepositoryId, RepositoriesError> {
+        if changed == Err(DirectoryError::NotAnAdministrator) {
+            self.require_delete_repository(caller, organisation, repository, id)
+                .await?;
+            return Err(AccessError::Denied(Action::DeleteRepository).into());
+        }
+        Ok(changed?)
     }
 
     async fn require_delete_organisation(
@@ -348,6 +380,15 @@ impl RepositoriesService {
     }
 }
 
+/// `error` of an organisation's deletion or its undoing, as the caller is answered.
+fn organisation_refused(error: DirectoryError) -> RepositoriesError {
+    if error == DirectoryError::NotAnAdministrator {
+        AccessError::Denied(Action::DeleteOrganisation).into()
+    } else {
+        error.into()
+    }
+}
+
 #[async_trait::async_trait]
 impl Repositories for RepositoriesService {
     async fn create_organisation(
@@ -363,7 +404,7 @@ impl Repositories for RepositoriesService {
         )
         .await?;
         self.directory
-            .create_organisation(name)
+            .create_organisation(name, &self.changed_by(caller))
             .await
             .map_err(|error| self.refused(error))?;
         self.changes
@@ -371,7 +412,12 @@ impl Repositories for RepositoriesService {
             .await;
         if self.administration == Administration::BuiltIn {
             self.membership
-                .grant_role(name, caller.principal().id(), Role::Admin, &caller.into())
+                .grant_role(
+                    name,
+                    caller.principal().id(),
+                    Role::Admin,
+                    &ChangedBy::from(caller).allowed_elsewhere(),
+                )
                 .await?;
         }
         Ok(())
@@ -514,12 +560,14 @@ impl Repositories for RepositoriesService {
             .await?;
         let deletion = Deletion {
             at: now,
-            by: caller.principal().id(),
-            actor: caller.actor().cloned(),
+            by: self.changed_by(caller),
         };
-        let id = self
+        let changed = self
             .directory
             .delete_repository(organisation, repository, &deletion)
+            .await;
+        let id = self
+            .unless_administrator_no_longer(changed, caller, organisation, repository, id)
             .await?;
         self.delivery.deliver(id).await;
         Ok(self.retention.purge_at(now))
@@ -537,9 +585,12 @@ impl Repositories for RepositoriesService {
             .await?;
         self.require_delete_repository(caller, organisation, repository, id)
             .await?;
-        let id = self
+        let changed = self
             .directory
-            .undelete_repository(organisation, repository, &caller.into())
+            .undelete_repository(organisation, repository, &self.changed_by(caller))
+            .await;
+        let id = self
+            .unless_administrator_no_longer(changed, caller, organisation, repository, id)
             .await?;
         self.delivery.deliver(id).await;
         Ok(id)
@@ -554,10 +605,13 @@ impl Repositories for RepositoriesService {
         self.require_delete_organisation(caller, name).await?;
         let deletion = Deletion {
             at: now,
-            by: caller.principal().id(),
-            actor: caller.actor().cloned(),
+            by: self.changed_by(caller),
         };
-        let deleted = self.directory.delete_organisation(name, &deletion).await?;
+        let deleted = self
+            .directory
+            .delete_organisation(name, &deletion)
+            .await
+            .map_err(organisation_refused)?;
         // The repositories' deletions are reported before the organisation's (ADR 0067).
         self.deliver_each(deleted).await;
         self.changes
@@ -574,8 +628,9 @@ impl Repositories for RepositoriesService {
         self.require_delete_organisation(caller, name).await?;
         let restored = self
             .directory
-            .undelete_organisation(name, &caller.into())
-            .await?;
+            .undelete_organisation(name, &self.changed_by(caller))
+            .await
+            .map_err(organisation_refused)?;
         self.changes
             .organisation_changed(&OrganisationChange::Created(name.clone()))
             .await;

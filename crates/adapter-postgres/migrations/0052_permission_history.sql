@@ -6,13 +6,13 @@
 -- and the principal it names, and says alone what changed. It holds ids, and the names that are
 -- the only id an organisation and a team have, and no person's name or address. What fell with
 -- something larger has no line of its own: a member taken out loses its grants and its places in
--- teams, a team its members and its grants, and a deleted organisation every permission in it. A
--- line that follows an organisation's deletion, with no restoring of it between, is of a new
--- organisation of the same name.
+-- teams, a team its members and its grants, and a deleted organisation every permission in it. An
+-- organisation made has a line, `new_organisation`, so the lines after it are of that organisation
+-- and not of an earlier one of the same name.
 --
 -- Expand-only: new tables in a new schema, which the previous version never reads. A change the
 -- previous version makes takes no number, and permissions that are older than this migration have
--- no line, since who gave them and when is not known.
+-- no line, nor has an organisation that is older, since who gave them and when is not known.
 create schema organisation;
 
 -- The number of the last change of each organisation's permissions, which outlives it so that no
@@ -30,10 +30,10 @@ create table organisation.permission_changes (
     changed_by uuid not null,
     actor_issuer text,
     actor_subject text,
-    -- `organisation` and `repository` are deletions and what restores them; `public` is a
-    -- repository that every principal may read.
+    -- `new_organisation` is an organisation made; `organisation` and `repository` are deletions and
+    -- what restores them; `public` is a repository that every principal may read.
     subject text not null check (subject in (
-        'organisation', 'repository', 'public', 'member', 'team', 'team_member', 'grant',
+        'new_organisation', 'organisation', 'repository', 'public', 'member', 'team', 'team_member', 'grant',
         'team_grant'
     )),
     -- Whether the change gave it or took it away.
@@ -47,6 +47,7 @@ create table organisation.permission_changes (
     access text,
     primary key (organisation, number),
     check ((actor_issuer is null) = (actor_subject is null)),
+    check (subject <> 'new_organisation' or given),
     check ((principal is not null) = (subject in ('member', 'team_member', 'grant'))),
     check ((team is not null) = (subject in ('team', 'team_member', 'team_grant'))),
     check ((role is not null) = (subject = 'member' and given)),

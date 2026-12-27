@@ -277,13 +277,30 @@ pub struct ChangedBy {
     /// The party that made it for that principal, a bot for a bot's token; `None` where the
     /// principal made it itself (ADR 0101).
     pub actor: Option<Actor>,
+    /// Whether the change was allowed because the principal is an administrator of the
+    /// organisation by codehub's own members. It is false where an outside allowed it, and for the
+    /// first administrator, who the organisation's creator is made.
+    pub as_administrator: bool,
 }
 
+impl ChangedBy {
+    /// The same party, allowed by something other than codehub's own members.
+    #[must_use]
+    pub fn allowed_elsewhere(self) -> Self {
+        Self {
+            as_administrator: false,
+            ..self
+        }
+    }
+}
+
+/// `caller` as an administrator of the organisation it changes.
 impl From<&Caller> for ChangedBy {
     fn from(caller: &Caller) -> Self {
         Self {
             principal: caller.principal().id(),
             actor: caller.actor().cloned(),
+            as_administrator: true,
         }
     }
 }

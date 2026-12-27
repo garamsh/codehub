@@ -30,10 +30,6 @@ fn backend(error: impl ToString) -> MembershipError {
     MembershipError::Backend(error.to_string())
 }
 
-fn repository_column(grant: &Grant) -> Result<i64, MembershipError> {
-    conversion::repository_column(grant.repository).map_err(MembershipError::Backend)
-}
-
 /// Whether `error` is the violation of the foreign key `constraint`.
 fn violates(error: &sqlx::Error, constraint: &str) -> bool {
     error.as_database_error().is_some_and(|error| {
@@ -73,6 +69,31 @@ impl Change<'_> {
             Ok(())
         } else {
             Err(MembershipError::NotAMember(principal))
+        }
+    }
+
+    /// Fails with [`MembershipError::RepositoryNotFound`] where the organisation has no repository
+    /// `repository` that is not deleted, and returns its column otherwise.
+    async fn require_repository(
+        &mut self,
+        repository: RepositoryId,
+    ) -> Result<i64, MembershipError> {
+        let column = conversion::repository_column(repository).map_err(MembershipError::Backend)?;
+        let live = self
+            .statements
+            .query_scalar::<bool>(
+                "select exists (select 1 from repositories \
+                 where id = $1 and organisation = $2 and deleted_at is null and not hidden)",
+            )
+            .bind(column)
+            .bind(self.organisation.as_str())
+            .fetch_one(self.connection())
+            .await
+            .map_err(backend)?;
+        if live {
+            Ok(column)
+        } else {
+            Err(MembershipError::RepositoryNotFound(repository))
         }
     }
 
@@ -120,15 +141,28 @@ impl Change<'_> {
 }
 
 impl PostgresMembership {
+    /// Begins a change of `organisation`'s permissions by `by`, refused where the organisation is
+    /// not there or `by` may no longer make it.
     async fn change<'a>(
         &self,
         organisation: &'a OrganisationName,
         by: &'a ChangedBy,
     ) -> Result<Change<'a>, MembershipError> {
-        Ok(Change {
-            transaction: permission_history::begin(&self.pool, self.statements, organisation)
+        let mut transaction = permission_history::begin(&self.pool, self.statements, organisation)
+            .await
+            .map_err(backend)?;
+        let grounds =
+            permission_history::grounds(self.statements, &mut transaction, organisation, by)
                 .await
-                .map_err(backend)?,
+                .map_err(backend)?;
+        if !grounds.live {
+            return Err(MembershipError::OrganisationNotFound(organisation.clone()));
+        }
+        if !grounds.allowed {
+            return Err(MembershipError::NotAnAdministrator);
+        }
+        Ok(Change {
+            transaction,
             statements: self.statements,
             organisation,
             by,
@@ -197,6 +231,7 @@ impl Membership for PostgresMembership {
         by: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut change = self.change(organisation, by).await?;
+        let repository = change.require_repository(grant.repository).await?;
         change.require_member(principal).await?;
         let rows = self
             .statements
@@ -206,7 +241,7 @@ impl Membership for PostgresMembership {
             )
             .bind(organisation.as_str())
             .bind(conversion::principal_column(principal))
-            .bind(repository_column(&grant)?)
+            .bind(repository)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
             .execute(change.connection())
@@ -232,6 +267,7 @@ impl Membership for PostgresMembership {
         by: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut change = self.change(organisation, by).await?;
+        let repository = change.require_repository(grant.repository).await?;
         change.require_member(principal).await?;
         let rows = self
             .statements
@@ -241,7 +277,7 @@ impl Membership for PostgresMembership {
             )
             .bind(organisation.as_str())
             .bind(conversion::principal_column(principal))
-            .bind(repository_column(grant)?)
+            .bind(repository)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
             .execute(change.connection())
@@ -368,6 +404,7 @@ impl Membership for PostgresMembership {
         by: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut change = self.change(organisation, by).await?;
+        let repository = change.require_repository(grant.repository).await?;
         let rows = self
             .statements
             .query(
@@ -376,7 +413,7 @@ impl Membership for PostgresMembership {
             )
             .bind(organisation.as_str())
             .bind(team.as_str())
-            .bind(repository_column(&grant)?)
+            .bind(repository)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
             .execute(change.connection())
@@ -402,6 +439,7 @@ impl Membership for PostgresMembership {
         by: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut change = self.change(organisation, by).await?;
+        let repository = change.require_repository(grant.repository).await?;
         change.require_team(team).await?;
         let rows = self
             .statements
@@ -411,7 +449,7 @@ impl Membership for PostgresMembership {
             )
             .bind(organisation.as_str())
             .bind(team.as_str())
-            .bind(repository_column(grant)?)
+            .bind(repository)
             .bind(conversion::prefix_column(&grant.prefix))
             .bind(conversion::access_column(grant.access))
             .execute(change.connection())
@@ -431,8 +469,7 @@ impl Membership for PostgresMembership {
         by: &ChangedBy,
     ) -> Result<(), MembershipError> {
         let mut change = self.change(organisation, by).await?;
-        let repository =
-            conversion::repository_column(repository).map_err(MembershipError::Backend)?;
+        let repository = change.require_repository(repository).await?;
         let statement = if public {
             "insert into public_repositories (repository) values ($1) on conflict do nothing"
         } else {

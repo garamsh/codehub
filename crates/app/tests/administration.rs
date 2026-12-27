@@ -138,8 +138,12 @@ struct Racing {
 #[cfg(test)]
 #[async_trait::async_trait]
 impl RepositoryDirectory for Racing {
-    async fn create_organisation(&self, name: &OrganisationName) -> Result<(), DirectoryError> {
-        self.inner.create_organisation(name).await?;
+    async fn create_organisation(
+        &self,
+        name: &OrganisationName,
+        by: &ChangedBy,
+    ) -> Result<(), DirectoryError> {
+        self.inner.create_organisation(name, by).await?;
         Err(DirectoryError::OrganisationExists(name.clone()))
     }
 

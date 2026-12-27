@@ -12,7 +12,6 @@ use adapter_memory::{
 };
 use app::domain::organisation::deletion::{Deletion, Retention};
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
-use app::domain::organisation::principal::PrincipalId;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::registry::package::TarballDigest;
 use app::domain::store::address::Address;
@@ -30,6 +29,7 @@ use app::port::driven::store::object_store::ObjectStore;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::organisation::ownership::{Claimed, Ownership};
 use app::use_case::organisation::purge::{Purged, Purger, late_wait};
+use test_support::contract::someone;
 
 /// A time after every claim these tests make has lapsed or been recorded.
 const LATER: i64 = i64::MAX / 2;
@@ -45,7 +45,10 @@ fn names() -> (OrganisationName, RepositoryName) {
 async fn hidden_import() -> (MemoryRepositoryDirectory, RepositoryId) {
     let directory = MemoryRepositoryDirectory::default();
     let (organisation, repository) = names();
-    directory.create_organisation(&organisation).await.unwrap();
+    directory
+        .create_organisation(&organisation, &someone())
+        .await
+        .unwrap();
     let id = directory
         .create_hidden_repository(&organisation, &repository)
         .await
@@ -96,15 +99,17 @@ async fn claiming_an_abandoned_import_ends_it() {
 async fn a_claimed_deletion_cannot_be_undeleted() {
     let directory = MemoryRepositoryDirectory::default();
     let (organisation, name) = names();
-    directory.create_organisation(&organisation).await.unwrap();
+    directory
+        .create_organisation(&organisation, &someone())
+        .await
+        .unwrap();
     directory
         .create_repository(&organisation, &name)
         .await
         .unwrap();
     let deletion = Deletion {
         at: 0,
-        by: PrincipalId::new_v7(1, [1; 10]),
-        actor: None,
+        by: someone(),
     };
     directory
         .delete_repository(&organisation, &name, &deletion)
@@ -120,7 +125,7 @@ async fn a_claimed_deletion_cannot_be_undeleted() {
 
     assert!(
         directory
-            .undelete_repository(&organisation, &name, &(&deletion).into())
+            .undelete_repository(&organisation, &name, &deletion.by)
             .await
             .is_err()
     );
@@ -333,13 +338,15 @@ impl Deployment {
     async fn new() -> Self {
         let directory = MemoryRepositoryDirectory::default();
         let (organisation, name) = names();
-        directory.create_organisation(&organisation).await.unwrap();
+        directory
+            .create_organisation(&organisation, &someone())
+            .await
+            .unwrap();
         let created = directory.create_repository(&organisation, &name);
         let repository = created.await.unwrap();
         let deletion = Deletion {
             at: 0,
-            by: PrincipalId::new_v7(1, [1; 10]),
-            actor: None,
+            by: someone(),
         };
         directory
             .delete_repository(&organisation, &name, &deletion)

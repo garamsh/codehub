@@ -118,7 +118,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RepositoryDirectory for Directory {
-        async fn create_organisation(&self, _: &OrganisationName) -> Result<(), DirectoryError> {
+        async fn create_organisation(
+            &self,
+            _: &OrganisationName,
+            _: &ChangedBy,
+        ) -> Result<(), DirectoryError> {
             Ok(())
         }
 

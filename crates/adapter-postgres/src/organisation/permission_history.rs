@@ -14,6 +14,8 @@ use crate::statements::Statements;
 /// What one change gave or took away.
 #[derive(Clone, Copy)]
 pub(super) enum Subject<'a> {
+    /// The organisation, created.
+    NewOrganisation,
     /// The organisation, deleted or restored.
     Organisation,
     /// A repository, deleted or restored, by its column.
@@ -35,6 +37,7 @@ pub(super) enum Subject<'a> {
 impl Subject<'_> {
     const fn kind(self) -> &'static str {
         match self {
+            Self::NewOrganisation => "new_organisation",
             Self::Organisation => "organisation",
             Self::Repository(_) => "repository",
             Self::Public(_) => "public",
@@ -72,6 +75,41 @@ pub(super) async fn begin(
     Ok(transaction)
 }
 
+/// What a change rests on, read in a statement of its own after [`begin`], so that it sees what was
+/// committed while the change waited.
+pub(super) struct Grounds {
+    /// Whether the organisation is there and not deleted.
+    pub(super) live: bool,
+    /// Whether the change is still allowed: made by an administrator of the organisation, or
+    /// allowed by something other than codehub's own members.
+    pub(super) allowed: bool,
+}
+
+/// What a change of `organisation` by `by` rests on now, in the transaction [`begin`] began.
+pub(super) async fn grounds(
+    statements: Statements,
+    transaction: &mut PgConnection,
+    organisation: &OrganisationName,
+    by: &ChangedBy,
+) -> Result<Grounds, sqlx::Error> {
+    let (live, administrator) = statements
+        .query_as::<(bool, bool)>(
+            "select exists ( \
+                 select 1 from organisations where name = $1 and deleted_at is null), \
+             exists (select 1 from members \
+                 where organisation = $1 and principal = $2::uuid and role = $3)",
+        )
+        .bind(organisation.as_str())
+        .bind(conversion::principal_column(by.principal))
+        .bind(conversion::role_column(Role::Admin))
+        .fetch_one(transaction)
+        .await?;
+    Ok(Grounds {
+        live,
+        allowed: administrator || !by.as_administrator,
+    })
+}
+
 /// Records that `by` gave `subject` where `given`, and took it away otherwise, under the next
 /// number of `organisation`, in the transaction that did it.
 pub(super) async fn record(
@@ -83,7 +121,7 @@ pub(super) async fn record(
     given: bool,
 ) -> Result<(), sqlx::Error> {
     let (principal, team, role, grant, repository) = match subject {
-        Subject::Organisation => (None, None, None, None, None),
+        Subject::NewOrganisation | Subject::Organisation => (None, None, None, None, None),
         Subject::Repository(id) | Subject::Public(id) => (None, None, None, None, Some(id)),
         Subject::Member(principal, role) => (Some(principal), None, role, None, None),
         Subject::Team(team) => (None, Some(team), None, None, None),

@@ -15,7 +15,7 @@ use app::port::driven::organisation::membership::{Access, Grant, Membership, Rol
 use app::port::driven::organisation::repository_directory::RepositoryDirectory;
 use common::Harness;
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
-use test_support::contract::Deployment;
+use test_support::contract::{Deployment, someone};
 
 /// The organisation of every test here.
 #[cfg(test)]
@@ -41,7 +41,7 @@ async fn principal(harness: &Harness, subject: &str) -> Caller {
 async fn setup(harness: &Harness) -> RepositoryId {
     harness
         .directory
-        .create_organisation(&acme())
+        .create_organisation(&acme(), &someone())
         .await
         .unwrap();
     let repository = harness
@@ -49,7 +49,7 @@ async fn setup(harness: &Harness) -> RepositoryId {
         .create_repository(&acme(), &app())
         .await
         .unwrap();
-    let by = ChangedBy::from(&principal(harness, "ada").await);
+    let by = ChangedBy::from(&principal(harness, "ada").await).allowed_elsewhere();
     harness
         .membership
         .grant_role(

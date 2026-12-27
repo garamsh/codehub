@@ -22,6 +22,7 @@ use app::port::driven::store::object_store::ObjectStore;
 use app::use_case::organisation::export_bundle::Export;
 use app::use_case::organisation::import_bundle::{Import, ImportError};
 use chunking::ChunkList;
+use test_support::contract::someone;
 
 /// The ports of one deployment.
 #[cfg(test)]
@@ -51,7 +52,7 @@ impl Deployment {
         let deployment = Self::default();
         deployment
             .directory
-            .create_organisation(&organisation())
+            .create_organisation(&organisation(), &someone())
             .await
             .unwrap();
         let id = deployment
