@@ -32,7 +32,7 @@ use crate::login_role::{
 use crate::overload::{ObjectTimeoutOptions, OverloadOptions, TimingOptions};
 use crate::postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
 use crate::telemetry::{BacklogOptions, TelemetryOptions};
-use crate::web::{WebOptions, WebRoleOptions};
+use crate::web::{WebClientAuth, WebOptions, WebRoleOptions};
 use crate::{Error, ImageRemovalOptions, NpmOptions, RegistryOptions};
 
 /// The default of `--runner-claim-hold`, in seconds.
@@ -1568,6 +1568,8 @@ pub(crate) struct Serving<'a> {
     pub(crate) runner_mtls: Option<&'a RunnerMtlsOptions>,
     /// The login module's settings, none for a role that runs no login module.
     pub(crate) login: Option<&'a LoginOptions>,
+    /// The web role's settings, none for a role that runs no web role.
+    pub(crate) web: Option<&'a WebOptions>,
 }
 
 impl<'a> Serving<'a> {
@@ -1726,11 +1728,22 @@ impl<'a> Serving<'a> {
         Ok(())
     }
 
-    /// Refuses one Transit key signing for two of the AuthZEN client, the registry's tokens and
-    /// the job identity tokens: they share the Transit mount, so one name is one key, and a leak
-    /// of it would mint the tokens of both (ADR 0068, ADR 0122). A key counts where its signer is
-    /// `transit` and the role signs with it.
+    /// Refuses one Transit key signing for two of the AuthZEN client, the registry's tokens, the
+    /// job identity tokens and the web role's client: they share the Transit mount, so one name
+    /// is one key, and a leak of it would mint the tokens of both (ADR 0068, ADR 0122). A key
+    /// counts where its signer is `transit` and the role signs with it.
     fn refuse_a_shared_transit_key(&self) -> Result<(), Error> {
+        // The refusal naming the settings of two signers that name one key.
+        macro_rules! shared {
+            ($one:literal, $other:literal) => {
+                concat!(
+                    $one,
+                    " and ",
+                    $other,
+                    " name the same Transit key; each signer has a key of its own"
+                )
+            };
+        }
         let authzen = (self.client.authzen_signer == SignerKind::Transit)
             .then_some(self.client.authzen_transit_key.as_deref())
             .flatten();
@@ -1741,20 +1754,71 @@ impl<'a> Serving<'a> {
         let job = (self.job_tokens.job_token_issuer.is_some()
             && self.job_tokens.job_token_signer == SignerKind::Transit)
             .then_some(self.job_tokens.job_token_transit_key.as_str());
-        let same = |one: Option<&str>, other: Option<&str>| one.is_some() && one == other;
-        let shared = if same(authzen, registry) {
-            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_REGISTRY_TRANSIT_KEY name the same Transit \
-             key; each signer has a key of its own"
-        } else if same(authzen, job) {
-            "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
-             key; each signer has a key of its own"
-        } else if same(registry, job) {
-            "CODEHUB_REGISTRY_TRANSIT_KEY and CODEHUB_JOB_TOKEN_TRANSIT_KEY name the same Transit \
-             key; each signer has a key of its own"
-        } else {
-            return Ok(());
-        };
-        Err(Error::IncompatibleSettings(shared))
+        let web = self
+            .web
+            .filter(|web| {
+                web.is_set()
+                    && web.web_client_auth == WebClientAuth::PrivateKeyJwt
+                    && web.web_client_signer == Some(SignerKind::Transit)
+            })
+            .map(WebOptions::client_transit_key);
+        let pairs = [
+            (
+                authzen,
+                registry,
+                shared!(
+                    "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                    "CODEHUB_REGISTRY_TRANSIT_KEY"
+                ),
+            ),
+            (
+                authzen,
+                job,
+                shared!(
+                    "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                    "CODEHUB_JOB_TOKEN_TRANSIT_KEY"
+                ),
+            ),
+            (
+                registry,
+                job,
+                shared!(
+                    "CODEHUB_REGISTRY_TRANSIT_KEY",
+                    "CODEHUB_JOB_TOKEN_TRANSIT_KEY"
+                ),
+            ),
+            (
+                authzen,
+                web,
+                shared!(
+                    "CODEHUB_AUTHZEN_TRANSIT_KEY",
+                    "CODEHUB_WEB_CLIENT_TRANSIT_KEY"
+                ),
+            ),
+            (
+                registry,
+                web,
+                shared!(
+                    "CODEHUB_REGISTRY_TRANSIT_KEY",
+                    "CODEHUB_WEB_CLIENT_TRANSIT_KEY"
+                ),
+            ),
+            (
+                job,
+                web,
+                shared!(
+                    "CODEHUB_JOB_TOKEN_TRANSIT_KEY",
+                    "CODEHUB_WEB_CLIENT_TRANSIT_KEY"
+                ),
+            ),
+        ];
+        match pairs
+            .into_iter()
+            .find(|(one, other, _)| one.is_some() && one == other)
+        {
+            Some((_, _, refusal)) => Err(Error::IncompatibleSettings(refusal)),
+            None => Ok(()),
+        }
     }
 
     /// What seals job secrets: a key file or a Transit key with the Transit settings every key
@@ -2048,6 +2112,7 @@ impl AllOptions {
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
             login: Some(self.login.as_ref()),
+            web: Some(self.web.as_ref()),
         }
     }
 }
@@ -2066,6 +2131,7 @@ impl ApiOptions {
             runner: None,
             runner_mtls: None,
             login: None,
+            web: None,
         }
     }
 }
@@ -2084,6 +2150,7 @@ impl RunnerApiOptions {
             runner: Some(&self.runner),
             runner_mtls: Some(&self.runner_mtls),
             login: None,
+            web: None,
         }
     }
 }
@@ -2238,6 +2305,11 @@ mod tests {
                 web_root: PathBuf::from("/usr/share/codehub/web"),
                 web_issuer: None,
                 web_client_id: None,
+                web_client_auth: crate::web::WebClientAuth::None,
+                web_client_signer: None,
+                web_client_key_file: None,
+                web_client_key_id: None,
+                web_client_transit_key: None,
                 web_scope: "openid offline_access".to_owned(),
                 web_resource: None,
                 web_audience: None,
@@ -2646,7 +2718,7 @@ mod tests {
     #[test]
     fn each_role_takes_the_options_it_uses_and_no_others() {
         let all = options_of("all");
-        assert_eq!(all.len(), 144, "{all:?}");
+        assert_eq!(all.len(), 149, "{all:?}");
         let without = |role: &str, left_out: &[&str]| {
             let taken = options_of(role);
             let expected: Vec<String> = all
@@ -2756,6 +2828,11 @@ mod tests {
             "web-root",
             "web-issuer",
             "web-client-id",
+            "web-client-auth",
+            "web-client-signer",
+            "web-client-key-file",
+            "web-client-key-id",
+            "web-client-transit-key",
             "web-scope",
             "web-resource",
             "web-audience",
@@ -3687,6 +3764,33 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn refuses_the_web_clients_transit_key_where_another_signer_of_the_role_names_it() {
+        let named = |key: &str, public_url: Option<&str>| {
+            let (key, public_url) = (key.to_owned(), public_url.map(str::to_owned));
+            refusal(move |config| {
+                transit(config);
+                config.web.web_public_url = public_url;
+                config.web.web_client_auth = crate::web::WebClientAuth::PrivateKeyJwt;
+                config.web.web_client_signer = Some(SignerKind::Transit);
+                config.web.web_client_transit_key = Some(key);
+            })
+        };
+        let on = Some("https://codehub.example");
+        // The control: a key of its own starts.
+        assert_eq!(named("codehub-web-client", on), None);
+        assert_eq!(
+            named("codehub-authzen", on),
+            Some(
+                "CODEHUB_AUTHZEN_TRANSIT_KEY and CODEHUB_WEB_CLIENT_TRANSIT_KEY name the same \
+                 Transit key; each signer has a key of its own"
+                    .to_owned()
+            )
+        );
+        // Where `all` runs no web role, its client signs nothing, so its key is not compared.
+        assert_eq!(named("codehub-authzen", None), None);
     }
 
     #[test]

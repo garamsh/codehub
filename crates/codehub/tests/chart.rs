@@ -2024,3 +2024,91 @@ fn seals_the_web_session_in_transit_under_the_service_account_with_no_key_mounte
         mounts(web)
     );
 }
+
+#[test]
+fn gives_the_web_role_its_client_authentication_only_where_it_is_set() {
+    let public = render(&["-f", WEB]);
+    let web = pod(&public, "Deployment", "codehub-web");
+    for name in [
+        "CODEHUB_WEB_CLIENT_AUTH",
+        "CODEHUB_WEB_CLIENT_SIGNER",
+        "CODEHUB_WEB_CLIENT_KEY_FILE",
+        "CODEHUB_WEB_CLIENT_KEY_ID",
+        "CODEHUB_WEB_CLIENT_TRANSIT_KEY",
+    ] {
+        assert_eq!(env(web, name), None, "{name}");
+    }
+
+    let objects = render(&[
+        "-f",
+        WEB,
+        "--set",
+        "web.clientAuth=private-key-jwt",
+        "--set",
+        "web.clientSigner=file",
+        "--set",
+        "web.clientKeySecret.name=web-client",
+        "--set",
+        "web.clientKeyId=web-1",
+    ]);
+    let web = pod(&objects, "Deployment", "codehub-web");
+    assert_eq!(
+        variable(web, "CODEHUB_WEB_CLIENT_AUTH"),
+        Some("private-key-jwt")
+    );
+    assert_eq!(variable(web, "CODEHUB_WEB_CLIENT_SIGNER"), Some("file"));
+    assert_eq!(
+        variable(web, "CODEHUB_WEB_CLIENT_KEY_FILE"),
+        Some("/etc/codehub/web-client/key.pem")
+    );
+    assert_eq!(variable(web, "CODEHUB_WEB_CLIENT_KEY_ID"), Some("web-1"));
+    assert!(
+        mounts(web).contains(&(
+            "web-client-key".to_owned(),
+            true,
+            "/etc/codehub/web-client".to_owned()
+        )),
+        "{:?}",
+        mounts(web)
+    );
+    assert_eq!(web["automountServiceAccountToken"], false);
+
+    // Signing in Transit logs in there, while the sealer stays a key file.
+    let objects = render(&[
+        "-f",
+        WEB,
+        "--set",
+        "web.clientAuth=private-key-jwt",
+        "--set",
+        "web.clientSigner=transit",
+        "--set",
+        "web.clientTransitKey=web-signing",
+        "--set",
+        "web.transitRole=codehub-web",
+        "--set",
+        "transit.addr=https://openbao.example.com",
+    ]);
+    let web = pod(&objects, "Deployment", "codehub-web");
+    assert_eq!(
+        variable(web, "CODEHUB_WEB_CLIENT_TRANSIT_KEY"),
+        Some("web-signing")
+    );
+    assert_eq!(variable(web, "CODEHUB_TRANSIT_ROLE"), Some("codehub-web"));
+    assert_eq!(
+        variable(web, "CODEHUB_WEB_KEY_FILE"),
+        Some("/etc/codehub/web/key")
+    );
+    assert_eq!(web["automountServiceAccountToken"], true);
+    assert_eq!(web["serviceAccountName"], "codehub-api");
+
+    let refused = helm(&["-f", WEB, "--set", "web.clientKeySecret.name=web-client"]).unwrap_err();
+    assert!(
+        refused.contains("web.clientKeySecret goes with web.clientSigner=file"),
+        "{refused}"
+    );
+    let refused = helm(&["-f", WEB, "--set", "web.clientSigner=file"]).unwrap_err();
+    assert!(
+        refused.contains("web.clientKeySecret names no Secret"),
+        "{refused}"
+    );
+}

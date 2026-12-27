@@ -22,8 +22,24 @@ without it, and the render is where that is seen before deploying. httproute.yam
 {{- if not (has $values.sealer (list "file" "transit")) }}
 {{- fail (printf "web.sealer is file or transit, not %v" $values.sealer) }}
 {{- end }}
-{{- $transit := eq $values.sealer "transit" }}
-{{- if and $transit $values.keySecret.name }}
+{{- $sealerTransit := eq $values.sealer "transit" }}
+{{- $clientFile := eq $values.clientSigner "file" }}
+{{- $clientTransit := eq $values.clientSigner "transit" }}
+{{- $transit := or $sealerTransit $clientTransit }}
+{{- if and $values.clientKeySecret.name (not $clientFile) }}
+{{- fail "web.clientKeySecret goes with web.clientSigner=file" }}
+{{- end }}
+{{- /* A value left empty is left out of the checksum, so that the pods of a release that sets none of them are not replaced. */ -}}
+{{- $checked := deepCopy $values }}
+{{- range $name := list "clientAuth" "clientSigner" "clientKeyId" "clientTransitKey" }}
+{{- if not (get $checked $name) }}
+{{- $_ := unset $checked $name }}
+{{- end }}
+{{- end }}
+{{- if not $values.clientKeySecret.name }}
+{{- $_ := unset $checked "clientKeySecret" }}
+{{- end }}
+{{- if and $sealerTransit $values.keySecret.name }}
 {{- fail "web.keySecret goes with web.sealer=file, not transit" }}
 {{- end }}
 ---
@@ -42,7 +58,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/web: {{ toJson $values | sha256sum }}
+        checksum/web: {{ toJson $checked | sha256sum }}
         {{- if .Values.metrics.annotations }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ $metrics | quote }}
@@ -115,26 +131,48 @@ spec:
             {{- end }}
             - name: CODEHUB_WEB_SESSION_LIFETIME_SECONDS
               value: {{ $values.sessionLifetimeSeconds | quote }}
+            {{- with $values.clientAuth }}
+            - name: CODEHUB_WEB_CLIENT_AUTH
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $values.clientSigner }}
+            - name: CODEHUB_WEB_CLIENT_SIGNER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if $clientFile }}
+            - name: CODEHUB_WEB_CLIENT_KEY_FILE
+              value: /etc/codehub/web-client/key.pem
+            {{- end }}
+            {{- with $values.clientKeyId }}
+            - name: CODEHUB_WEB_CLIENT_KEY_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $values.clientTransitKey }}
+            - name: CODEHUB_WEB_CLIENT_TRANSIT_KEY
+              value: {{ . | quote }}
+            {{- end }}
             - name: CODEHUB_WEB_SEALER
               value: {{ $values.sealer }}
-            {{- if $transit }}
+            {{- if $sealerTransit }}
             - name: CODEHUB_WEB_TRANSIT_KEY
               value: {{ required "web.transitKey is required where web.sealer is transit" $values.transitKey | quote }}
+            {{- else }}
+            - name: CODEHUB_WEB_KEY_FILE
+              value: /etc/codehub/web/key
+            {{- end }}
+            {{- if $transit }}
             - name: CODEHUB_TRANSIT_ADDR
-              value: {{ required "transit.addr is required where web.sealer is transit" .Values.transit.addr | quote }}
+              value: {{ required "transit.addr is required where web.sealer or web.clientSigner is transit" .Values.transit.addr | quote }}
             - name: CODEHUB_TRANSIT_MOUNT
               value: {{ .Values.transit.mount | quote }}
             - name: CODEHUB_TRANSIT_AUTH_PATH
               value: {{ .Values.transit.authPath | quote }}
             - name: CODEHUB_TRANSIT_ROLE
-              value: {{ required "web.transitRole is required where web.sealer is transit" $values.transitRole | quote }}
+              value: {{ required "web.transitRole is required where web.sealer or web.clientSigner is transit" $values.transitRole | quote }}
             {{- if .Values.transit.caSecret.name }}
             - name: CODEHUB_TRANSIT_CA_FILE
               value: /etc/codehub/transit-ca/ca.crt
             {{- end }}
-            {{- else }}
-            - name: CODEHUB_WEB_KEY_FILE
-              value: /etc/codehub/web/key
             {{- end }}
             {{- with $values.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -142,15 +180,19 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if $transit }}
-            {{- if .Values.transit.caSecret.name }}
+            {{- if and $transit .Values.transit.caSecret.name }}
             - name: transit-ca
               mountPath: /etc/codehub/transit-ca
               readOnly: true
             {{- end }}
-            {{- else }}
+            {{- if not $sealerTransit }}
             - name: web-key
               mountPath: /etc/codehub/web
+              readOnly: true
+            {{- end }}
+            {{- if $clientFile }}
+            - name: web-client-key
+              mountPath: /etc/codehub/web-client
               readOnly: true
             {{- end }}
           resources:
@@ -172,8 +214,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
-        {{- if $transit }}
-        {{- if .Values.transit.caSecret.name }}
+        {{- if and $transit .Values.transit.caSecret.name }}
         - name: transit-ca
           secret:
             secretName: {{ .Values.transit.caSecret.name }}
@@ -181,13 +222,21 @@ spec:
               - key: {{ required "transit.caSecret names no key" .Values.transit.caSecret.key }}
                 path: ca.crt
         {{- end }}
-        {{- else }}
+        {{- if not $sealerTransit }}
         - name: web-key
           secret:
             secretName: {{ required "web.keySecret names no Secret where web.sealer is file" $values.keySecret.name }}
             items:
               - key: {{ required "web.keySecret names no key" $values.keySecret.key }}
                 path: key
+        {{- end }}
+        {{- if $clientFile }}
+        - name: web-client-key
+          secret:
+            secretName: {{ required "web.clientKeySecret names no Secret where web.clientSigner is file" $values.clientKeySecret.name }}
+            items:
+              - key: {{ required "web.clientKeySecret names no key" $values.clientKeySecret.key }}
+                path: key.pem
         {{- end }}
 ---
 apiVersion: v1

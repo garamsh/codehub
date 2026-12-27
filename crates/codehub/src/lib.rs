@@ -438,7 +438,7 @@ fn token_client(
 }
 
 /// Builds the signer `mode` selects (ADR 0068).
-fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
+pub(crate) fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
     match mode {
         SignerMode::File { pem, kid } => FileSigner::new(&pem, kid.as_deref())
             .map(|signer| Arc::new(signer) as Arc<dyn Signer>)
