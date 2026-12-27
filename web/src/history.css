@@ -1,0 +1,76 @@
+/* The history of a repository or a path, in the shape of the list of
+   changes-1920-dark of the branch design/web-ui. */
+
+.history {
+	width: min(1280px, 100% - 32px);
+	margin: 28px auto 36px;
+}
+
+.history h1 {
+	font-size: 16px;
+	line-height: 32px;
+	font-weight: 600;
+	margin-bottom: 14px;
+	overflow-wrap: anywhere;
+}
+
+.changes li {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	min-height: 68px;
+	padding: 0 18px;
+}
+
+.changes li + li {
+	border-top: 1px solid var(--border);
+}
+
+.changes .about {
+	flex: 1;
+	min-width: 0;
+}
+
+.changes .about > a {
+	display: block;
+	font-size: 15px;
+	line-height: 22px;
+	font-weight: 550;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The message's link covers its row. */
+.changes .about > a::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+
+.changes .by {
+	display: flex;
+	gap: 6px;
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--muted-foreground);
+}
+
+.changes .by .author {
+	z-index: 1;
+	font-weight: 400;
+}
+
+.changes .status {
+	width: 70px;
+	font-size: 14px;
+	color: var(--muted-foreground);
+	white-space: nowrap;
+}
+
+.history .more {
+	display: flex;
+	width: fit-content;
+	margin: 16px auto 0;
+}
