@@ -11,6 +11,8 @@ export type Route =
 			repo: string;
 			path: string;
 			at: string | null;
+			/** Whether a file shows who changed each line. */
+			blame: boolean;
 	  }
 	| { kind: "missing" };
 
@@ -30,7 +32,8 @@ export function parseRoute(path: string, query: string): Route {
 		}
 		segments.push(segment);
 	}
-	const at = new URLSearchParams(query).get("at");
+	const parameters = new URLSearchParams(query);
+	const at = parameters.get("at");
 	const [org, repo, screen, ...rest] = segments;
 	if (org === undefined) {
 		return { kind: "start" };
@@ -45,9 +48,18 @@ export function parseRoute(path: string, query: string): Route {
 		return { kind: "repo", org, repo, at };
 	}
 	if (screen === "files" && rest.length > 0) {
-		return { kind: "files", org, repo, path: rest.join("/"), at };
+		const blame = parameters.get("view") === "blame";
+		return { kind: "files", org, repo, path: rest.join("/"), at, blame };
 	}
 	return { kind: "missing" };
+}
+
+/** What tells one screen from another: the address without the view, which the screen of the
+ * same file changes in place. */
+export function screenKey(path: string, query: string): string {
+	const parameters = new URLSearchParams(query);
+	parameters.delete("view");
+	return `${path}?${parameters}`;
 }
 
 /** What the browser names the page of `route`, `org` the organisation `/` shows. */
@@ -59,7 +71,8 @@ export function screenTitle(route: Route, org: string | null): string {
 		return org ? `${org} · codehub` : "codehub";
 	}
 	const at = route.at ? ` @ ${route.at.slice(0, 7)}` : "";
-	const path = route.kind === "files" ? `${route.path} · ` : "";
+	const view = route.kind === "files" && route.blame ? "수정 이력 · " : "";
+	const path = route.kind === "files" ? `${view}${route.path} · ` : "";
 	return `${path}${route.org}/${route.repo}${at} · codehub`;
 }
 
@@ -103,6 +116,17 @@ export function fileHref(
 	at?: string | null,
 ): string {
 	return `${repoHref(org, repo)}/files/${encodePath(path)}${atQuery(at)}`;
+}
+
+/** The address of a file's screen with who changed each line. */
+export function blameHref(
+	org: string,
+	repo: string,
+	path: string,
+	at?: string | null,
+): string {
+	const version = at ? `&at=${encodeURIComponent(at)}` : "";
+	return `${fileHref(org, repo, path)}?view=blame${version}`;
 }
 
 /** `?at=` of `at`, or nothing. */

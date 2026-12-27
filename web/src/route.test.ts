@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { fileHref, parseRoute, screenTitle } from "./route";
+import { blameHref, fileHref, parseRoute, screenTitle } from "./route";
 
 describe("parseRoute", () => {
 	test("reads the screens' addresses", () => {
@@ -20,10 +20,19 @@ describe("parseRoute", () => {
 			repo: "app",
 			path: "src/a b.rs",
 			at: "sha256:ab",
+			blame: false,
 		});
 	});
 
 	test("reads back what it writes", () => {
+		const [path, query] = blameHref("acme", "app", "a.rs", "sha256:ab").split(
+			"?",
+		);
+		expect(parseRoute(path ?? "", `?${query}`)).toMatchObject({
+			path: "a.rs",
+			at: "sha256:ab",
+			blame: true,
+		});
 		const href = fileHref("acme", "app", "a?b/#c.md");
 		expect(parseRoute(href, "")).toMatchObject({ path: "a?b/#c.md" });
 	});

@@ -1,0 +1,398 @@
+/* A file with its tree, after code-1920-dark and blame-1920-dark of the branch
+   design/web-ui. */
+
+@font-face {
+	font-family: "JetBrains Mono";
+	src: url("./design/mono/JetBrainsMono-Regular.woff2") format("woff2");
+	font-display: swap;
+}
+
+/* The code's colours, the drawing's where dark. */
+.file {
+	--code-number-line: oklch(0.55 0.006 260);
+	--code-comment: oklch(0.5 0.01 260);
+	--code-string: oklch(0.45 0.12 150);
+	--code-keyword: oklch(0.47 0.18 300);
+	--code-type: oklch(0.48 0.11 230);
+	--code-number: oklch(0.5 0.12 60);
+}
+
+@media (prefers-color-scheme: dark) {
+	.file {
+		--code-number-line: oklch(0.6 0.006 260);
+		--code-comment: oklch(0.64 0.01 260);
+		--code-string: oklch(0.79 0.12 150);
+		--code-keyword: oklch(0.76 0.13 300);
+		--code-type: oklch(0.79 0.1 230);
+		--code-number: oklch(0.8 0.11 70);
+	}
+}
+
+/* The screen fills the window below the top bar and the tabs; the code scrolls inside. */
+.file-screen {
+	display: flex;
+	height: calc(100vh - 106px);
+	min-height: 480px;
+}
+
+.tree {
+	width: 300px;
+	flex: none;
+	overflow: auto;
+	padding: 12px 8px;
+	border-right: 1px solid var(--border);
+}
+
+.tree-find {
+	margin-bottom: 10px;
+}
+
+.tree .tree-find .field {
+	height: 34px;
+}
+
+.tree li > :is(a, button) {
+	width: 100%;
+	height: 32px;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 0 10px 0 8px;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--sidebar-foreground);
+	font: inherit;
+	white-space: nowrap;
+	cursor: pointer;
+	content-visibility: auto;
+	contain-intrinsic-size: auto 32px;
+}
+
+.tree li > :is(a, button):hover,
+.tree li > [aria-current="page"] {
+	background: var(--accent);
+	color: var(--foreground);
+}
+
+.tree li > :is(a, button):focus-visible {
+	outline-offset: -2px;
+}
+
+.tree li > :is(a, button) span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.tree .gap {
+	width: 13px;
+	flex: none;
+}
+
+/* A step of 18px a level; the policy allows no style attribute. */
+.tree li > .level-1 {
+	padding-left: 26px;
+}
+
+.tree li > .level-2 {
+	padding-left: 44px;
+}
+
+.tree li > .level-3 {
+	padding-left: 62px;
+}
+
+.tree li > .level-4 {
+	padding-left: 80px;
+}
+
+.tree li > .level-5 {
+	padding-left: 98px;
+}
+
+.tree li > .level-6 {
+	padding-left: 116px;
+}
+
+.tree li > .level-7 {
+	padding-left: 134px;
+}
+
+.tree li > .level-8 {
+	padding-left: 152px;
+}
+
+.tree li > .level-9 {
+	padding-left: 170px;
+}
+
+.tree li > .level-10 {
+	padding-left: 188px;
+}
+
+.tree li > .level-11 {
+	padding-left: 206px;
+}
+
+.tree li > .level-12 {
+	padding-left: 224px;
+}
+
+.file {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	padding: 0 20px 20px;
+}
+
+.crumbs {
+	min-height: 56px;
+	flex: none;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	column-gap: 5px;
+	font-size: 15px;
+	color: var(--muted-foreground);
+}
+
+.crumbs h1 {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--foreground);
+	overflow-wrap: anywhere;
+}
+
+.crumbs .square {
+	margin-left: 3px;
+}
+
+.crumbs nav a:hover {
+	text-decoration: underline;
+}
+
+.file .last-change {
+	flex: none;
+	margin-bottom: 14px;
+}
+
+.file .last-change small {
+	margin-right: 0;
+}
+
+.square {
+	width: 32px;
+	height: 32px;
+	flex: none;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted-foreground);
+	cursor: pointer;
+}
+
+.square:hover {
+	background: var(--accent);
+	color: var(--foreground);
+}
+
+.viewer {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.viewer > .bar {
+	height: 48px;
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 10px;
+	border-bottom: 1px solid var(--border);
+}
+
+.segments {
+	display: inline-flex;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid var(--border);
+	border-radius: 7px;
+}
+
+.segments a {
+	height: 26px;
+	display: flex;
+	align-items: center;
+	padding: 0 11px;
+	border-radius: 5px;
+	color: var(--muted-foreground);
+	white-space: nowrap;
+}
+
+.segments a[aria-current="page"] {
+	background: var(--accent);
+	color: var(--foreground);
+}
+
+.viewer .count {
+	margin-left: 6px;
+	font-size: 13px;
+	color: var(--muted-foreground);
+}
+
+.viewer .actions {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+}
+
+.viewer .scroll {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
+
+.viewer .scroll:focus-visible {
+	outline-offset: -2px;
+}
+
+.lines {
+	width: max-content;
+	min-width: 100%;
+	margin: 0;
+	padding: 8px 0 0;
+	font:
+		13.5px / 24px "JetBrains Mono",
+		"DejaVu Sans Mono",
+		monospace;
+	font-variant-ligatures: none;
+	text-rendering: geometricPrecision;
+}
+
+.lines.blamed {
+	padding-top: 0;
+}
+
+.lines li {
+	height: 24px;
+	display: flex;
+	white-space: pre;
+}
+
+.lines code {
+	font: inherit;
+	padding-right: 20px;
+	tab-size: 4;
+}
+
+.lines .no {
+	width: 64px;
+	flex: none;
+	padding-right: 22px;
+	text-align: right;
+	color: var(--code-number-line);
+	user-select: none;
+}
+
+.lines.blamed .no {
+	width: 52px;
+	padding-right: 18px;
+}
+
+.lines li.selected {
+	background: var(--accent);
+}
+
+.lines li.selected .no {
+	color: var(--foreground);
+}
+
+.lines a.no:hover {
+	color: var(--foreground);
+}
+
+.lines .comment {
+	color: var(--code-comment);
+}
+
+.lines .string {
+	color: var(--code-string);
+}
+
+.lines .keyword {
+	color: var(--code-keyword);
+}
+
+.lines .type {
+	color: var(--code-type);
+}
+
+.lines .number {
+	color: var(--code-number);
+}
+
+/* Who changed a line stays in sight while the code scrolls sideways. */
+.who {
+	position: sticky;
+	left: 0;
+	width: 310px;
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	overflow: hidden;
+	padding: 0 14px;
+	border-right: 1px solid var(--border);
+	background: var(--card);
+	font: 13px / 24px var(--font-sans);
+	white-space: nowrap;
+	color: var(--muted-foreground);
+	user-select: none;
+}
+
+.who.start {
+	box-shadow: 0 -1px 0 var(--border);
+}
+
+.who .face {
+	line-height: 1;
+	width: 18px;
+	height: 18px;
+	font-size: 11px;
+}
+
+.who .message {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+@media (max-width: 900px) {
+	/* The breadcrumb leads to the folders and the top bar finds files. */
+	.tree {
+		display: none;
+	}
+
+	.file-screen {
+		height: auto;
+	}
+
+	.file {
+		padding: 0 12px 16px;
+	}
+
+	.who {
+		width: 36px;
+		padding: 0 8px;
+	}
+
+	.who :is(.message, .when) {
+		display: none;
+	}
+}

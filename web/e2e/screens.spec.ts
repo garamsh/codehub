@@ -4,7 +4,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 
-import { answerApi } from "./fixtures";
+import { answerApi, CODE_PATH } from "./fixtures";
 import { env, signInAtDex } from "./sign-in";
 
 const ORG = encodeURIComponent("가람");
@@ -97,7 +97,7 @@ test("lists a folder of 5000 names, reached and used with the keyboard", async (
 	page,
 }) => {
 	await answerApi(page);
-	await open(page, `/${ORG}/codehub/files/big`);
+	await open(page, `/${ORG}/codehub/files/docs/big`);
 	await expect(page.getByRole("link", { name: "file-4999.rs" })).toHaveCount(
 		1,
 		{ timeout: 5000 },
@@ -191,4 +191,145 @@ test("goes to sign in once the session is gone", async ({ page, context }) => {
 	await expect(page).toHaveURL(
 		new RegExp(`^${env("CODEHUB_TEST_OIDC_ISSUER")}/`),
 	);
+});
+
+const FILE = `/${ORG}/codehub/files/${CODE_PATH}`;
+
+test("shows a file's text as text, runs none of it and switches to who changed it", async ({
+	page,
+}) => {
+	await answerApi(page, {
+		code: true,
+		files: {
+			[CODE_PATH]: {
+				body: '<script>window.ran = 1</script>\n<img src="x" onerror="window.ran = 1">\n',
+			},
+		},
+	});
+	await open(page, FILE);
+	const code = page.getByRole("region", { name: "내용" });
+	await expect(code).toContainText("<script>window.ran = 1</script>");
+	await expect(code.locator("script, img")).toHaveCount(0);
+	expect(await page.evaluate(() => "ran" in window)).toBe(false);
+	await page.getByRole("link", { name: "수정 이력" }).press("Enter");
+	await expect(page).toHaveURL(/\?view=blame$/);
+	await expect(code.locator(".who.start").first()).toContainText(
+		"파일 놓는 규칙을 한곳에 모으기",
+	);
+});
+
+test("says why a large or a binary file is not shown", async ({ page }) => {
+	await answerApi(page, {
+		code: true,
+		files: {
+			"crates/layout-rule/src/disk.rs": { body: "too large", status: 413 },
+			"crates/layout-rule/src/lib.rs": { body: Buffer.from([1, 0, 2]) },
+		},
+	});
+	const src = `/${ORG}/codehub/files/crates/layout-rule/src`;
+	await open(page, `${src}/disk.rs`);
+	await expect(page.getByText("파일이 커서 보여 주지 않습니다.")).toBeVisible();
+	await expect(page.getByRole("button", { name: "내려받기" })).toBeVisible();
+	await expect(page.getByRole("link", { name: "수정 이력" })).toHaveCount(0);
+	await page.goto(`${src}/lib.rs`);
+	await expect(page.getByText("글이 아닌 파일입니다.")).toBeVisible();
+	await expect(page.getByRole("link", { name: "내려받기" })).toHaveAttribute(
+		"download",
+		"lib.rs",
+	);
+});
+
+test("opens a file of 10000 lines and scrolls to its end", async ({ page }) => {
+	await answerApi(page, {
+		code: true,
+		files: {
+			[CODE_PATH]: {
+				body: Array.from(
+					{ length: 10_000 },
+					(_, at) =>
+						`pub const LINE_${at}: usize = ${at}; // ${"x".repeat(60)}`,
+				).join("\n"),
+			},
+		},
+	});
+	await open(page, FILE);
+	await expect(page.getByText("10000줄")).toBeVisible({ timeout: 5000 });
+	await page.getByRole("region", { name: "내용" }).focus();
+	await page.keyboard.press("End");
+	await expect(page.getByText("LINE_9999")).toBeInViewport();
+});
+
+test("passes the accessibility check on a file and overflows at no width", async ({
+	page,
+}) => {
+	await answerApi(page, { code: true });
+	await open(page, FILE);
+	for (const width of [1920, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const path of [FILE, `${FILE}?view=blame`]) {
+			await page.goto(path);
+			await page.waitForLoadState("networkidle");
+			await expect(page.getByRole("region", { name: "내용" })).toBeVisible();
+			const found = await new AxeBuilder({ page }).analyze();
+			expect(found.violations, `${path} at ${width}`).toEqual([]);
+			expect(
+				await page.evaluate(
+					() => document.documentElement.scrollWidth - innerWidth,
+				),
+				`${path} at ${width}`,
+			).toBeLessThanOrEqual(0);
+		}
+	}
+});
+
+test("keeps the selected lines in the address and comes back to them", async ({
+	page,
+}) => {
+	const text = Array.from({ length: 400 }, (_, at) => `// ${at + 1}`).join(
+		"\n",
+	);
+	await answerApi(page, {
+		code: true,
+		files: { [CODE_PATH]: { body: text } },
+	});
+	let reads = 0;
+	page.on("request", (request) => {
+		if (request.url().includes("/web/content/")) {
+			reads += 1;
+		}
+	});
+	await open(page, FILE);
+	const code = page.getByRole("region", { name: "내용" });
+	const entries = await page.evaluate(() => history.length);
+	const line = (at: number) =>
+		code.getByRole("link", { name: `${at}`, exact: true });
+	await line(200).click();
+	await line(202).click({ modifiers: ["Shift"] });
+	await expect(page).toHaveURL(/#L200-L202$/);
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	expect(await page.evaluate(() => history.length)).toBe(entries);
+
+	// The other view keeps the lines and asks for the text no more.
+	const read = reads;
+	await page.getByRole("link", { name: "수정 이력" }).click();
+	await expect(page).toHaveURL(/\?view=blame#L200-L202$/);
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	expect(reads).toBe(read);
+
+	await page.reload();
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	await expect(code.locator("li.selected").first()).toBeInViewport();
+
+	// Back to the file: where it was scrolled to, not where the lines are.
+	await code.evaluate((box) => {
+		box.scrollTop = 40;
+	});
+	await page
+		.getByRole("navigation", { name: "경로" })
+		.getByRole("link", { name: "src" })
+		.click();
+	await expect(code).toHaveCount(0);
+	await page.goBack();
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	await expect.poll(() => code.evaluate((box) => box.scrollTop)).toBe(40);
 });

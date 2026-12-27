@@ -41,37 +41,60 @@ export function followed(
 	return parseRoute(to.pathname, to.search).kind === "missing" ? null : to;
 }
 
-/** The scroll position a history entry of the app holds, the top where it holds none. */
-function scrollOf(state: unknown): number {
-	const scroll =
-		typeof state === "object" && state !== null && "scroll" in state
-			? state.scroll
-			: 0;
-	return typeof scroll === "number" ? scroll : 0;
+/** How far the page and each part of it that scrolls by itself (`data-scroll`) are scrolled. */
+export interface Position {
+	page: number;
+	panes: number[];
+}
+
+const TOP: Position = { page: 0, panes: [] };
+
+/** The position a history entry of the app holds, the top where it holds none. */
+function positionOf(state: unknown): Position {
+	if (typeof state !== "object" || state === null) {
+		return TOP;
+	}
+	const page = "page" in state ? state.page : 0;
+	const panes = "panes" in state ? state.panes : [];
+	return {
+		page: typeof page === "number" ? page : 0,
+		panes: Array.isArray(panes)
+			? panes.filter((pane) => typeof pane === "number")
+			: [],
+	};
+}
+
+/** Where the window `win` is scrolled to. */
+function position(win: Window): Position {
+	const panes = win.document.querySelectorAll("[data-scroll]");
+	return {
+		page: win.scrollY,
+		panes: Array.from(panes, (pane) => pane.scrollTop),
+	};
 }
 
 /** The moves within the app in the window `win`. `go` opens a screen as a link to it does;
  * `moves` names the one listener told of each move, with where to scroll once it is drawn. */
 export function navigation(win: Window) {
-	let listener: (scroll: number) => void = () => {};
+	let listener: (to: Position) => void = () => {};
 	const shown = () => win.location.pathname + win.location.search;
 	let last = shown();
-	const show = (scroll: number) => {
+	const show = (to: Position) => {
 		last = shown();
-		listener(scroll);
+		listener(to);
 	};
 	const go = (url: string) => {
 		const to = new URL(url, win.location.href);
 		if (to.href !== win.location.href) {
 			// The entry being left keeps where it was scrolled to, for Back.
-			win.history.replaceState({ scroll: win.scrollY }, "");
+			win.history.replaceState(position(win), "");
 			win.history.pushState(null, "", to);
 		}
-		show(0);
+		show(TOP);
 	};
 	return {
 		go,
-		moves(next: (scroll: number) => void): () => void {
+		moves(next: (to: Position) => void): () => void {
 			listener = next;
 			// The browser would scroll before the screen gone back to is drawn.
 			win.history.scrollRestoration = "manual";
@@ -99,7 +122,7 @@ export function navigation(win: Window) {
 			const back = (event: PopStateEvent) => {
 				// A move within the page, to a heading, leaves the screen as it is.
 				if (shown() !== last) {
-					show(scrollOf(event.state));
+					show(positionOf(event.state));
 				}
 			};
 			win.document.addEventListener("click", click);
