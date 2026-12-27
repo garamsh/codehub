@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aws_lc_rs::encoding::AsDer as _;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Form, Path, State};
@@ -1410,6 +1413,11 @@ async fn openbao(decrypting: Arc<Mutex<Decrypting>>) -> Arc<jwt_signer::Transit>
             .with_state(decrypting),
     )
     .await;
+    transit_of(url)
+}
+
+/// The Transit client over the stand-in OpenBao at `url`.
+fn transit_of(url: String) -> Arc<jwt_signer::Transit> {
     let token_file = std::env::temp_dir().join(format!(
         "codehub-web-openbao-{}-{}",
         std::process::id(),
@@ -1456,4 +1464,137 @@ async fn a_cookie_transit_refuses_is_no_session_and_one_it_cannot_reach_keeps_it
     let answer = harness.get("/auth/session", Some(&unreached)).await;
     assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!clears(&answer, "__Host-codehub"));
+}
+
+/// The assertion of the sign-in verifies with the key of `document` its header names; answers
+/// that `kid`.
+fn verifies_the_assertion(harness: &Harness, document: &Value) -> String {
+    let forms = locked(&harness.issuer.forms).clone();
+    let assertion = &forms.last().unwrap()["client_assertion"];
+    let header = jsonwebtoken::decode_header(assertion).unwrap();
+    let kid = header.kid.unwrap();
+    let jwk = document["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|key| key["kid"] == kid.as_str())
+        .unwrap_or_else(|| panic!("{document} has no key {kid}"));
+    let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwk.clone()).unwrap();
+    let key = jsonwebtoken::DecodingKey::from_jwk(&jwk).unwrap();
+    let mut validation = jsonwebtoken::Validation::new(header.alg);
+    validation.set_audience(&[harness.issuer.url()]);
+    jsonwebtoken::decode::<Value>(assertion, &key, &validation).unwrap();
+    kid
+}
+
+/// The client's published keys, checked for their cache header and for holding nothing private.
+async fn published_client_keys(harness: &Harness) -> Value {
+    let answer = harness.get("/auth/jwks.json", None).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(header(&answer, "cache-control"), "public, max-age=300");
+    let document: Value = answer.json().await.unwrap();
+    for key in document["keys"].as_array().unwrap() {
+        for member in ["d", "p", "q", "dp", "dq", "qi", "k"] {
+            assert!(key.get(member).is_none(), "{key} holds {member}");
+        }
+    }
+    document
+}
+
+/// A stand-in OpenBao holding the client's Transit key in the versions of `pairs`, oldest first,
+/// each with when it was made, and signing with the version asked for.
+async fn openbao_signing(pairs: Vec<(EcdsaKeyPair, &'static str)>) -> Arc<dyn jwt_signer::Signer> {
+    type Versions = Arc<Vec<(EcdsaKeyPair, &'static str)>>;
+    async fn login() -> axum::Json<Value> {
+        axum::Json(json!({ "auth": { "client_token": "t", "lease_duration": 3600 } }))
+    }
+    async fn read(State(versions): State<Versions>) -> axum::Json<Value> {
+        let keys: serde_json::Map<String, Value> = versions
+            .iter()
+            .zip(1..)
+            .map(|((pair, made), number): (_, u64)| {
+                let der = pair.public_key().as_der().unwrap();
+                let pem = format!(
+                    "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+                    STANDARD.encode(der.as_ref())
+                );
+                let version = json!({ "creation_time": made, "public_key": pem });
+                (number.to_string(), version)
+            })
+            .collect();
+        axum::Json(json!({ "data": { "keys": keys } }))
+    }
+    async fn sign(
+        State(versions): State<Versions>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        let number = usize::try_from(body["key_version"].as_u64().unwrap()).unwrap();
+        let input = STANDARD.decode(body["input"].as_str().unwrap()).unwrap();
+        let signature = versions[number - 1]
+            .0
+            .sign(&SystemRandom::new(), &input)
+            .unwrap();
+        let signature = format!("vault:v{number}:{}", URL_SAFE_NO_PAD.encode(signature));
+        axum::Json(json!({ "data": { "signature": signature } }))
+    }
+    let url = serve(
+        Router::new()
+            .route("/v1/auth/kubernetes/login", post(login))
+            .route("/v1/transit/keys/codehub-web-client", get(read))
+            .route("/v1/transit/sign/codehub-web-client", post(sign))
+            .with_state(Arc::new(pairs)),
+    )
+    .await;
+    Arc::new(jwt_signer::TransitSigner::new(
+        transit_of(url),
+        "codehub-web-client",
+    ))
+}
+
+fn es_pair() -> EcdsaKeyPair {
+    EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap()
+}
+
+#[tokio::test]
+async fn publishes_the_key_that_verifies_the_clients_assertions_of_a_file_or_transit_signer() {
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(es_pair().to_pkcs8v1().unwrap().as_ref())
+    );
+    let file: Arc<dyn jwt_signer::Signer> =
+        Arc::new(jwt_signer::FileSigner::new(pem.as_bytes(), None).unwrap());
+    let transit = openbao_signing(vec![(es_pair(), "2020-01-01T00:00:00Z")]).await;
+    for signer in [file, transit] {
+        let harness = Harness::signing(signer).await;
+        harness.sign_in().await;
+        let document = published_client_keys(&harness).await;
+        verifies_the_assertion(&harness, &document);
+    }
+}
+
+#[tokio::test]
+async fn publishes_a_rotated_transit_key_before_signing_with_it() {
+    // The second version is younger than any delay before a version signs.
+    let signer = openbao_signing(vec![
+        (es_pair(), "2020-01-01T00:00:00Z"),
+        (es_pair(), "2999-01-01T00:00:00Z"),
+    ])
+    .await;
+    let harness = Harness::signing(signer).await;
+    harness.sign_in().await;
+    let document = published_client_keys(&harness).await;
+    let keys = document["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2, "{document}");
+    // Newest first: the assertion is signed with the older one.
+    assert_eq!(
+        verifies_the_assertion(&harness, &document),
+        keys[1]["kid"].as_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_public_client_publishes_no_keys() {
+    let harness = Harness::start().await;
+    let answer = harness.get("/auth/jwks.json", None).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }

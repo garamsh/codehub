@@ -2,8 +2,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
+use sqlx::{Connection, PgPool};
 
 use crate::statements::Statements;
 use crate::store::cache::StoreCache;
@@ -18,6 +18,10 @@ const REPLICA_COOL_DOWN: Duration = Duration::from_secs(5);
 
 /// The longest the replica pool waits for a connection before the read falls back to the primary.
 const REPLICA_ACQUIRE: Duration = Duration::from_secs(2);
+
+/// How long an idle connection is trusted to be alive without being asked. Every connection is
+/// asked as it is returned, so one taken again within this was alive a moment ago.
+const TRUSTED_IDLE: Duration = Duration::from_secs(1);
 
 /// The oldest server the migrations run on, as `server_version_num` gives it: PostgreSQL 18
 /// (ADR 0022). Migration 0028 calls `uuidv7()`, which 17 lacks.
@@ -255,14 +259,19 @@ impl Database {
                     Ok(())
                 })
             })
-            .before_acquire(move |_, metadata| {
+            .test_before_acquire(false)
+            .before_acquire(move |connection, metadata| {
                 let held = held.clone();
                 Box::pin(async move {
-                    let Some(shared) = held.upgrade() else {
-                        return Ok(true);
-                    };
-                    let made = Instant::now().checked_sub(metadata.age);
-                    Ok(made.is_none_or(|made| made >= shared.switched()))
+                    // Asked first and however short the idle time: a connection to a server that
+                    // is no longer the primary may well be alive.
+                    if let Some(shared) = held.upgrade() {
+                        let made = Instant::now().checked_sub(metadata.age);
+                        if made.is_some_and(|made| made < shared.switched()) {
+                            return Ok(false);
+                        }
+                    }
+                    ask_if_idle(connection, metadata.idle_for).await
                 })
             })
             .connect_with(first.clone())
@@ -388,6 +397,18 @@ impl Database {
     }
 }
 
+/// Asks a connection idle for longer than [`TRUSTED_IDLE`] whether it is alive, before it is lent
+/// out; one that does not answer is closed, and the pool goes on to another.
+async fn ask_if_idle(
+    connection: &mut PgConnection,
+    idle_for: Duration,
+) -> Result<bool, sqlx::Error> {
+    if idle_for > TRUSTED_IDLE {
+        connection.ping().await?;
+    }
+    Ok(true)
+}
+
 /// The lazily connected pool of the read replica at `url`, which must name one host.
 fn replica_pool(url: &str, options: &PostgresOptions<'_>) -> Result<Replica, DatabaseError> {
     let mut hosts = primary::hosts(url, options.statement_cache, options.statement_timeout)
@@ -402,6 +423,10 @@ fn replica_pool(url: &str, options: &PostgresOptions<'_>) -> Result<Replica, Dat
             .max_connections(options.pool_size)
             .acquire_timeout(options.acquire_timeout.min(REPLICA_ACQUIRE))
             .acquire_time_level(log::LevelFilter::Debug)
+            .test_before_acquire(false)
+            .before_acquire(|connection, metadata| {
+                Box::pin(ask_if_idle(connection, metadata.idle_for))
+            })
             .connect_lazy_with(hosts.remove(0)),
         down_until: Arc::new(Mutex::new(None)),
     })
@@ -466,7 +491,7 @@ async fn supervise(
 mod tests {
     use app::domain::organisation::repository::RepositoryId;
     use app::domain::store::address::Address;
-    use sqlx::{Connection, Executor};
+    use sqlx::Executor;
     use test_support::TestDatabase;
 
     use super::*;
@@ -673,6 +698,59 @@ mod tests {
             .await,
             "the supervisor waited for its poll"
         );
+    }
+
+    /// Ends the backend `pid`, as a server or what is between does to a connection left idle, and
+    /// waits past the time an idle connection is trusted.
+    async fn cut_while_idle(url: &str, pid: i32) {
+        let mut other = PgConnection::connect(url).await.unwrap();
+        let ending = format!("select pg_terminate_backend({pid})");
+        other.execute(sqlx::AssertSqlSafe(ending)).await.unwrap();
+        tokio::time::sleep(TRUSTED_IDLE + Duration::from_millis(200)).await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_cut_while_it_was_idle_is_replaced_before_it_is_used() {
+        let (test, database) = supervised(Duration::from_secs(3600)).await;
+        let old = backend_of(&database).await;
+
+        cut_while_idle(&test.url(), old).await;
+
+        assert_ne!(backend_of(&database).await, old);
+    }
+
+    #[tokio::test]
+    async fn a_replicas_connection_cut_while_it_was_idle_is_replaced_before_it_is_used() {
+        let test = TestDatabase::new().await;
+        let url = test.url();
+        let database = Database::open(PostgresOptions {
+            url: &url,
+            pool_size: 2,
+            acquire_timeout: Duration::from_secs(2),
+            statement_timeout: Duration::ZERO,
+            statement_cache: 100,
+            read_url: Some(&url),
+        })
+        .await
+        .unwrap();
+        let asked = std::cell::Cell::new(0);
+        let statements = database.statements;
+        let backend = |pool: PgPool| {
+            asked.set(asked.get() + 1);
+            async move {
+                statements
+                    .query_scalar::<i32>("select pg_backend_pid()")
+                    .fetch_optional(&pool)
+                    .await
+            }
+        };
+        let old = database.immutable(&backend).await.unwrap().unwrap();
+
+        cut_while_idle(&url, old).await;
+
+        let new = database.immutable(&backend).await.unwrap();
+        assert!(new.is_some_and(|new| new != old));
+        assert_eq!(asked.get(), 2, "the replica alone, both times");
     }
 
     #[tokio::test]

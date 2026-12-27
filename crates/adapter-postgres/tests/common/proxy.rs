@@ -45,6 +45,8 @@ struct Shared {
     released: Notify,
     /// The round trips of each connection, in the order they were opened.
     round_trips: Mutex<Vec<Arc<AtomicU64>>>,
+    /// The pool's pings, on every connection.
+    pings: AtomicU64,
 }
 
 /// The message the pool sends alone to ask whether a connection it hands out still lives: `Sync`.
@@ -77,6 +79,7 @@ impl Proxy {
             fired: Notify::new(),
             released: Notify::new(),
             round_trips: Mutex::default(),
+            pings: AtomicU64::new(0),
         });
         let faults = shared.clone();
         tokio::spawn(async move {
@@ -114,6 +117,11 @@ impl Proxy {
             .iter()
             .map(|count| count.load(Ordering::SeqCst))
             .collect()
+    }
+
+    /// The pool's pings so far, on every connection.
+    pub fn pings(&self) -> u64 {
+        self.shared.pings.load(Ordering::SeqCst)
     }
 
     /// Closes the next connection at `fault`.
@@ -176,7 +184,9 @@ async fn pump(
         let message = &buffer[..read];
         if !request {
             trips.answered.store(true, Ordering::SeqCst);
-        } else if message != PING && trips.answered.swap(false, Ordering::SeqCst) {
+        } else if message == PING {
+            shared.pings.fetch_add(1, Ordering::SeqCst);
+        } else if trips.answered.swap(false, Ordering::SeqCst) {
             trips.count.fetch_add(1, Ordering::SeqCst);
         }
         match fires(&shared.armed, message, request) {
