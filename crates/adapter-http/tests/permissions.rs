@@ -135,3 +135,95 @@ async fn creates_lists_and_deletes_a_proposal_ref_of_a_draft() {
         .await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND, "{}", gone.body);
 }
+
+#[tokio::test]
+async fn lists_members_teams_and_grants_to_an_admin() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    let bob = api.token("bob");
+    api.repository(&ada, "acme").await;
+    let id = api.principal_id("bob").await;
+    let member = api
+        .put(
+            "/v1/orgs/acme/members",
+            &ada,
+            json!({"principal": id, "role": "member"}),
+        )
+        .await;
+    assert_eq!(member.status, StatusCode::NO_CONTENT, "{}", member.body);
+    let created = api
+        .send(Method::PUT, "/v1/orgs/acme/teams/web", Some(&ada), None)
+        .await;
+    assert_eq!(created.status, StatusCode::NO_CONTENT, "{}", created.body);
+    for (uri, body) in [
+        ("/v1/orgs/acme/teams/web/members", json!({"principal": id})),
+        (
+            "/v1/orgs/acme/repos/app/grants",
+            json!({"principal": id, "prefix": "src", "access": "read"}),
+        ),
+        (
+            "/v1/orgs/acme/repos/app/teams/web/grants",
+            json!({"prefix": "", "access": "image_pull"}),
+        ),
+    ] {
+        let done = api.put(uri, &ada, body).await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{uri} {}", done.body);
+    }
+
+    let members = api.get("/v1/orgs/acme/members", &ada).await;
+    assert_eq!(members.status, StatusCode::OK, "{}", members.body);
+    let listed = members.body["members"].as_array().unwrap();
+    let bob_listed = listed
+        .iter()
+        .find(|member| member["principal"] == id.as_str())
+        .unwrap();
+    assert_eq!(bob_listed["role"], "member");
+    let identity = &bob_listed["identities"][0];
+    assert_eq!(identity["subject"], "bob");
+    assert!(identity["issuer"].is_string(), "{identity}");
+    assert_eq!(members.body["next"], json!(null));
+
+    let teams = api.get("/v1/orgs/acme/teams", &ada).await;
+    assert_eq!(
+        teams.body,
+        json!({"teams": [{"name": "web", "members": 1}], "next": null})
+    );
+
+    let grants = "/v1/orgs/acme/repos/app/grants";
+    let first = api.get(&format!("{grants}?limit=1"), &ada).await;
+    assert_eq!(
+        first.body["holders"],
+        json!([{
+            "principal": id,
+            "identities": bob_listed["identities"],
+            "grants": [{"prefix": "src", "access": "read"}],
+        }])
+    );
+    let next = first.body["next"].as_str().unwrap();
+    let rest = api
+        .get(&format!("{grants}?limit=1&cursor={next}"), &ada)
+        .await;
+    assert_eq!(
+        rest.body,
+        json!({
+            "holders": [{
+                "team": "web",
+                "members": 1,
+                "grants": [{"prefix": "", "access": "image_pull"}],
+            }],
+            "next": null,
+        })
+    );
+    let garbled = api.get(&format!("{grants}?cursor=%21"), &ada).await;
+    assert_eq!(garbled.status, StatusCode::BAD_REQUEST, "{}", garbled.body);
+
+    for uri in ["/v1/orgs/acme/members", "/v1/orgs/acme/teams", grants] {
+        let refused = api.get(uri, &bob).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::FORBIDDEN,
+            "{uri} {}",
+            refused.body
+        );
+    }
+}

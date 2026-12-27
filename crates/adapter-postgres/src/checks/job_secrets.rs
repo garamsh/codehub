@@ -1,5 +1,5 @@
 use app::domain::checks::secret::{
-    REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
+    ListedSecret, REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, Sealed, SecretName,
 };
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::job_secrets::{JobSecrets, JobSecretsError};
@@ -78,9 +78,11 @@ impl JobSecrets for PostgresJobSecrets {
         }
         self.statements
             .query(
-                "insert into job_secrets (repository, name, sealed, size) values ($1, $2, $3, $4) \
+                "insert into job_secrets (repository, name, sealed, size, updated_at) \
+                 values ($1, $2, $3, $4, floor(extract(epoch from clock_timestamp()))::bigint) \
                  on conflict (repository, name) \
-                 do update set sealed = excluded.sealed, size = excluded.size",
+                 do update set sealed = excluded.sealed, size = excluded.size, \
+                 updated_at = excluded.updated_at",
             )
             .bind(column)
             .bind(name.as_str())
@@ -128,17 +130,23 @@ impl JobSecrets for PostgresJobSecrets {
             .collect()
     }
 
-    async fn names(&self, repository: RepositoryId) -> Result<Vec<SecretName>, JobSecretsError> {
+    async fn listed(&self, repository: RepositoryId) -> Result<Vec<ListedSecret>, JobSecretsError> {
         self.statements
-            .query_scalar::<String>(
-                "select name from job_secrets where repository = $1 order by name collate \"C\"",
+            .query_as::<(String, Option<i64>)>(
+                "select name, updated_at from job_secrets where repository = $1 \
+                 order by name collate \"C\"",
             )
             .bind(repository_column(repository)?)
             .fetch_all(&self.pool)
             .await
             .map_err(backend)?
-            .iter()
-            .map(|text| name(text))
+            .into_iter()
+            .map(|(text, updated_at)| {
+                Ok(ListedSecret {
+                    name: name(&text)?,
+                    updated_at,
+                })
+            })
             .collect()
     }
 }

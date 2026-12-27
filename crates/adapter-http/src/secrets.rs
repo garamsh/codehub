@@ -24,10 +24,11 @@ struct SetSecretBody {
     value: String,
 }
 
-/// A secret, as it is listed: by its name alone.
+/// A secret, as it is listed: by its name and when it was set, never its value.
 #[derive(Serialize)]
 pub struct ListedSecretBody {
     name: String,
+    updated_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -53,12 +54,13 @@ pub async fn list(
     Params((organisation, repository)): Params<(String, String)>,
 ) -> Result<Json<SecretsBody>, Problem> {
     let repository = find(&ports, &caller, &organisation, &repository).await?;
-    let names = ports.secrets.list(&caller, repository).await?;
+    let listed = ports.secrets.list(&caller, repository).await?;
     Ok(Json(SecretsBody {
-        secrets: names
+        secrets: listed
             .into_iter()
-            .map(|name| ListedSecretBody {
-                name: name.to_string(),
+            .map(|secret| ListedSecretBody {
+                name: secret.name.to_string(),
+                updated_at: secret.updated_at,
             })
             .collect(),
     }))

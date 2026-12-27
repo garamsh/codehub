@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::domain::checks::secret::{SecretName, SecretValue};
+use crate::domain::checks::secret::{ListedSecret, SecretName, SecretValue};
 use crate::domain::organisation::principal::Caller;
 use crate::domain::organisation::repository::RepositoryId;
 use crate::port::driven::checks::job_secrets::JobSecretsError;
@@ -44,7 +44,7 @@ pub trait Secrets: Send + Sync {
         name: &SecretName,
     ) -> Result<(), SecretsError>;
 
-    /// The names of `repository`'s secrets, in name order.
+    /// `repository`'s secrets without their values, in name order.
     ///
     /// # Errors
     ///
@@ -54,7 +54,7 @@ pub trait Secrets: Send + Sync {
         &self,
         caller: &Caller,
         repository: RepositoryId,
-    ) -> Result<Vec<SecretName>, SecretsError>;
+    ) -> Result<Vec<ListedSecret>, SecretsError>;
 }
 
 /// Why a job secret was not set, removed or listed. No variant carries a value.

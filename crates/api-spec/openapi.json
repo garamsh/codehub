@@ -1058,6 +1058,108 @@
       }
     },
     "/v1/orgs/{org}/members": {
+      "get": {
+        "summary": "List the members of an organisation with their roles and identities, to its admins, in the order of their ids, so that a role changed between two pages moves no member.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where the page starts: the `next` of the page before, as it was given. A cursor says nothing a client may read; one this listing did not give is refused with 400. Without it the page is the first.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most entries the page holds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, cursor or limit is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation is deleted.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
       "put": {
         "summary": "Make a principal a member in a role, replacing the role it held.",
         "parameters": [
@@ -1230,6 +1332,117 @@
       }
     },
     "/v1/orgs/{org}/repos/{repo}/grants": {
+      "get": {
+        "summary": "List who holds a grant in a repository, to the organisation's admins: members in the order of their ids, then teams in name order, one entry for each with all its grants, so that a page splits none. An admin holds every action by its role and is listed only for grants it also holds; who the admins are, the list of members tells.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where the page starts: the `next` of the page before, as it was given. A cursor says nothing a client may read; one this listing did not give is refused with 400. Without it the page is the first.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most entries the page holds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HolderPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, cursor or limit is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist, or the organisation is deleted.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
       "put": {
         "summary": "Give a member access on the paths under a prefix.",
         "parameters": [
@@ -1421,6 +1634,110 @@
           },
           "404": {
             "description": "The repository does not exist, or the principal is not a member, or the organisation is deleted.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org}/teams": {
+      "get": {
+        "summary": "List the teams of an organisation with how many members each has, to its admins, in name order.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where the page starts: the `next` of the page before, as it was given. A cursor says nothing a client may read; one this listing did not give is refused with 400. Without it the page is the first.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most entries the page holds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, cursor or limit is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an admin of the organisation, or members are administered outside codehub (external authorisation mode); the detail tells which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organisation is deleted.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7260,7 +7577,7 @@
     },
     "/v1/orgs/{org}/repos/{repo}/secrets": {
       "get": {
-        "summary": "List the repository's job secrets by name; no value is answered.",
+        "summary": "List the repository's job secrets by name, with when each was set; no value is answered.",
         "parameters": [
           {
             "name": "org",
@@ -11252,12 +11569,21 @@
             "items": {
               "type": "object",
               "required": [
-                "name"
+                "name",
+                "updated_at"
               ],
               "properties": {
                 "name": {
                   "type": "string",
                   "description": "The secret's name."
+                },
+                "updated_at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "When the value was last set, in Unix seconds; `null` where when it was set is not known."
                 }
               }
             }
@@ -11897,6 +12223,240 @@
             "items": {
               "$ref": "#/components/schemas/ChangesetFileDiff"
             }
+          }
+        }
+      },
+      "Identity": {
+        "description": "An identity a principal is verified as. codehub keeps no name of it (ADR 0006).",
+        "type": "object",
+        "required": [
+          "issuer",
+          "subject"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "description": "The issuer of the identity."
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject of the identity."
+          }
+        }
+      },
+      "ListedMember": {
+        "type": "object",
+        "required": [
+          "principal",
+          "role",
+          "identities"
+        ],
+        "properties": {
+          "principal": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "member"
+            ]
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Identity"
+            },
+            "description": "The identities the principal is verified as."
+          }
+        }
+      },
+      "MemberPage": {
+        "description": "A page of members.",
+        "type": "object",
+        "required": [
+          "members",
+          "next"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedMember"
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; `null` where this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ListedTeam": {
+        "type": "object",
+        "required": [
+          "name",
+          "members"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The team's name."
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many members are in the team."
+          }
+        }
+      },
+      "TeamPage": {
+        "description": "A page of teams.",
+        "type": "object",
+        "required": [
+          "teams",
+          "next"
+        ],
+        "properties": {
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedTeam"
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; `null` where this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HeldGrant": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "access"
+        ],
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "description": "The directory the grant covers, components separated by `/`; empty for the whole repository."
+          },
+          "access": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "run",
+              "image_pull",
+              "image_push",
+              "release",
+              "propose",
+              "secrets"
+            ],
+            "description": "`write` includes `read`. `run`, `image_pull`, `image_push`, `release`, `propose` and `secrets` include nothing else and are held for the whole repository, so such a grant with a non-empty prefix is refused with 400. `image_pull` and `image_push` govern the image registry (ADR 0053); `release` governs release refs (ADR 0074); `propose` governs proposal refs and lets its holder work in a draft on the paths it may read (ADR 0105); `secrets` governs the repository's job secrets, whose values it never reads back (ADR 0111)."
+          }
+        }
+      },
+      "PrincipalHolder": {
+        "description": "A member, by its own grants.",
+        "type": "object",
+        "required": [
+          "principal",
+          "identities",
+          "grants"
+        ],
+        "properties": {
+          "principal": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "description": "The principal's id: an opaque UUIDv7 that carries no meaning (ADR 0091)."
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Identity"
+            },
+            "description": "The identities the principal is verified as."
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldGrant"
+            },
+            "minItems": 1,
+            "description": "Every grant the holder has in the repository, in the order of prefix and then access."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TeamHolder": {
+        "description": "A team, by the grants every member in it holds.",
+        "type": "object",
+        "required": [
+          "team",
+          "members",
+          "grants"
+        ],
+        "properties": {
+          "team": {
+            "type": "string",
+            "description": "The team's name."
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many members are in the team."
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldGrant"
+            },
+            "minItems": 1,
+            "description": "Every grant the holder has in the repository, in the order of prefix and then access."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Holder": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PrincipalHolder"
+          },
+          {
+            "$ref": "#/components/schemas/TeamHolder"
+          }
+        ]
+      },
+      "HolderPage": {
+        "description": "A page of holders of grants.",
+        "type": "object",
+        "required": [
+          "holders",
+          "next"
+        ],
+        "properties": {
+          "holders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Holder"
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; `null` where this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

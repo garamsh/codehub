@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use adapter_memory::{MemoryRepositoryDirectory, ReceivedChange};
 use app::domain::organisation::deletion::{Deletion, Retention};
 use app::domain::organisation::description::Description;
+use app::domain::organisation::listing::{Limit, PageRequest};
 use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::organisation::principal::{Caller, ChangedBy, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
@@ -34,6 +35,15 @@ use app::use_case::organisation::repositories::{RepositoriesAdapters, Repositori
 use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use common::Harness;
 use test_support::contract::{Deployment, MAX_UPLOAD_SIZE};
+
+/// The first page of a listing.
+#[cfg(test)]
+fn first_page<N>() -> PageRequest<N> {
+    PageRequest {
+        after: None,
+        limit: Limit::default(),
+    }
+}
 
 #[cfg(test)]
 fn organisation(name: &str) -> OrganisationName {
@@ -320,6 +330,12 @@ async fn every_members_operation(
         members
             .remove_grant(caller, &acme, member, &app, Prefix::whole(), Access::Read)
             .await,
+        members.members(caller, &acme, first_page()).await.map(drop),
+        members.teams(caller, &acme, first_page()).await.map(drop),
+        members
+            .grants(caller, &acme, &app, first_page())
+            .await
+            .map(drop),
     ]
 }
 
@@ -340,7 +356,7 @@ async fn refuses_every_members_operation_in_external_mode_before_asking_the_deci
 
     assert_eq!(
         operation(Administration::External).await,
-        vec![Err(MembersError::ExternallyAdministered); 4]
+        vec![Err(MembersError::ExternallyAdministered); 7]
     );
     // The same calls in built-in mode reach the decision, which is what fails them.
     let unreachable = MembersError::Access(AccessError::Authorisation(
@@ -348,7 +364,7 @@ async fn refuses_every_members_operation_in_external_mode_before_asking_the_deci
     ));
     assert_eq!(
         operation(Administration::BuiltIn).await,
-        vec![Err(unreachable); 4]
+        vec![Err(unreachable); 7]
     );
 }
 
@@ -368,7 +384,7 @@ async fn writes_no_member_when_refusing_a_members_operation_in_external_mode() {
     )
     .await;
 
-    assert_eq!(refused, vec![Err(MembersError::ExternallyAdministered); 4]);
+    assert_eq!(refused, vec![Err(MembersError::ExternallyAdministered); 7]);
     assert_eq!(
         may_create_repositories(&harness, &bob, "acme").await,
         Decision::Deny

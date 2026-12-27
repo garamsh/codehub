@@ -60,6 +60,16 @@ fn reserved(text: &str) -> bool {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SecretName(String);
 
+/// A secret as it is listed: its name and when its value was last set, never the value.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ListedSecret {
+    /// The secret's name.
+    pub name: SecretName,
+    /// Unix seconds by the store's clock, to be shown only; `None` for a value set before the
+    /// store kept it.
+    pub updated_at: Option<i64>,
+}
+
 /// Why a text is not a secret's name or a value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SecretError(&'static str);

@@ -1,7 +1,9 @@
 use app::domain::organisation::name::{OrganisationName, TeamName};
 use app::domain::organisation::principal::{ChangedBy, PrincipalId};
 use app::domain::organisation::repository::RepositoryId;
-use app::port::driven::organisation::membership::{Grant, Membership, MembershipError, Role};
+use app::port::driven::organisation::membership::{
+    Grant, Held, Holder, Membership, MembershipError, Role,
+};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::conversion;
@@ -28,6 +30,28 @@ impl PostgresMembership {
 
 fn backend(error: impl ToString) -> MembershipError {
     MembershipError::Backend(error.to_string())
+}
+
+/// Adds the grant stored as `prefix` and `access` to the last of `held` where that is
+/// `holder`'s, and to a new entry otherwise.
+fn hold(
+    held: &mut Vec<Held>,
+    holder: Holder,
+    prefix: &[u8],
+    access: &str,
+) -> Result<(), MembershipError> {
+    let grant = (
+        conversion::prefix(prefix).map_err(MembershipError::Backend)?,
+        conversion::access(access).map_err(MembershipError::Backend)?,
+    );
+    match held.last_mut() {
+        Some(last) if last.holder == holder => last.grants.push(grant),
+        Some(_) | None => held.push(Held {
+            holder,
+            grants: vec![grant],
+        }),
+    }
+    Ok(())
 }
 
 /// Whether `error` is the violation of the foreign key `constraint`.
@@ -512,6 +536,160 @@ impl Membership for PostgresMembership {
             .into_iter()
             .map(|name| name.parse().map_err(backend))
             .collect()
+    }
+
+    async fn members_of(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<PrincipalId>,
+        count: usize,
+    ) -> Result<Vec<(PrincipalId, Role)>, MembershipError> {
+        let found = self
+            .statements
+            .query_as::<(String, String)>(
+                "select principal::text, role from members where organisation = $1 \
+                 and ($2::uuid is null or principal > $2::uuid) order by principal limit $3",
+            )
+            .bind(organisation.as_str())
+            .bind(after.map(conversion::principal_column))
+            .bind(i64::try_from(count).map_err(backend)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        found
+            .into_iter()
+            .map(|(principal, role)| {
+                Ok((
+                    conversion::principal(&principal).map_err(MembershipError::Backend)?,
+                    conversion::role(&role).map_err(MembershipError::Backend)?,
+                ))
+            })
+            .collect()
+    }
+
+    async fn teams_of(
+        &self,
+        organisation: &OrganisationName,
+        after: Option<&TeamName>,
+        count: usize,
+    ) -> Result<Vec<(TeamName, u64)>, MembershipError> {
+        let found = self
+            .statements
+            .query_as::<(String, i64)>(
+                "select t.name, (select count(*) from team_members m \
+                 where m.organisation = t.organisation and m.team = t.name) \
+                 from teams t where t.organisation = $1 \
+                 and ($2::text is null or t.name > $2 collate \"C\") \
+                 order by t.name collate \"C\" limit $3",
+            )
+            .bind(organisation.as_str())
+            .bind(after.map(TeamName::as_str))
+            .bind(i64::try_from(count).map_err(backend)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        found
+            .into_iter()
+            .map(|(name, members)| {
+                Ok((
+                    name.parse().map_err(backend)?,
+                    u64::try_from(members).map_err(backend)?,
+                ))
+            })
+            .collect()
+    }
+
+    async fn team_sizes(
+        &self,
+        organisation: &OrganisationName,
+        teams: &[TeamName],
+    ) -> Result<Vec<u64>, MembershipError> {
+        let names: Vec<&str> = teams.iter().map(TeamName::as_str).collect();
+        let found = self
+            .statements
+            .query_as::<(String, i64)>(
+                "select team, count(*) from team_members \
+                 where organisation = $1 and team = any($2) group by team",
+            )
+            .bind(organisation.as_str())
+            .bind(&names)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        names
+            .iter()
+            .map(|name| {
+                let members = found.iter().find(|(team, _)| team == name);
+                u64::try_from(members.map_or(0, |(_, members)| *members)).map_err(backend)
+            })
+            .collect()
+    }
+
+    async fn grant_holders(
+        &self,
+        organisation: &OrganisationName,
+        repository: RepositoryId,
+        after: Option<&Holder>,
+        count: usize,
+    ) -> Result<Vec<Held>, MembershipError> {
+        let column = conversion::repository_column(repository).map_err(MembershipError::Backend)?;
+        // Principals come first, so a page that starts after a team holds none of them.
+        let (principals_after, teams_after) = match after {
+            None => (Some(None), None),
+            Some(Holder::Principal(principal)) => (Some(Some(*principal)), None),
+            Some(Holder::Team(team)) => (None, Some(team)),
+        };
+        let mut held: Vec<Held> = Vec::new();
+        if let Some(after) = principals_after {
+            let rows = self
+                .statements
+                .query_as::<(String, Vec<u8>, String)>(
+                    "select principal::text, prefix, access from grants \
+                     where organisation = $1 and repository = $2 and principal in ( \
+                     select distinct principal from grants \
+                     where organisation = $1 and repository = $2 \
+                     and ($3::uuid is null or principal > $3::uuid) \
+                     order by principal limit $4) order by principal",
+                )
+                .bind(organisation.as_str())
+                .bind(column)
+                .bind(after.map(conversion::principal_column))
+                .bind(i64::try_from(count).map_err(backend)?)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(backend)?;
+            for (principal, prefix, access) in rows {
+                let principal =
+                    conversion::principal(&principal).map_err(MembershipError::Backend)?;
+                hold(&mut held, Holder::Principal(principal), &prefix, &access)?;
+            }
+        }
+        let left = count.saturating_sub(held.len());
+        if left > 0 {
+            let rows = self
+                .statements
+                .query_as::<(String, Vec<u8>, String)>(
+                    "select team, prefix, access from team_grants \
+                     where organisation = $1 and repository = $2 and team in ( \
+                     select name from teams t where t.organisation = $1 \
+                     and ($3::text is null or t.name > $3 collate \"C\") \
+                     and exists (select 1 from team_grants g where g.organisation = $1 \
+                     and g.repository = $2 and g.team = t.name) \
+                     order by t.name collate \"C\" limit $4) order by team collate \"C\"",
+                )
+                .bind(organisation.as_str())
+                .bind(column)
+                .bind(teams_after.map(TeamName::as_str))
+                .bind(i64::try_from(left).map_err(backend)?)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(backend)?;
+            for (team, prefix, access) in rows {
+                let team = team.parse().map_err(backend)?;
+                hold(&mut held, Holder::Team(team), &prefix, &access)?;
+            }
+        }
+        Ok(held)
     }
 
     async fn public_among(

@@ -810,6 +810,9 @@ async fn refuses_every_member_operation_in_external_mode_with_403_saying_so() {
             format!("/v1/orgs/acme/repos/app/grants?principal={bob}&prefix=&access=write"),
             None,
         ),
+        (Method::GET, "/v1/orgs/acme/members".to_owned(), None),
+        (Method::GET, "/v1/orgs/acme/teams".to_owned(), None),
+        (Method::GET, "/v1/orgs/acme/repos/app/grants".to_owned(), None),
     ];
     for (method, uri, body) in operations {
         let request = |token: Option<&str>| {
@@ -3007,7 +3010,12 @@ async fn sets_lists_and_removes_job_secrets_and_never_answers_a_value() {
     assert_eq!(set.body, Value::Null);
     let listed = api.get(SECRETS, &bob).await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
-    assert_eq!(listed.body, json!({"secrets": [{"name": "NPM_TOKEN"}]}));
+    let updated_at = listed.body["secrets"][0]["updated_at"].as_i64();
+    assert!(updated_at.is_some_and(|at| at > 0), "{}", listed.body);
+    assert_eq!(
+        listed.body,
+        json!({"secrets": [{"name": "NPM_TOKEN", "updated_at": updated_at}]})
+    );
 
     let bad_name = api
         .put(&format!("{SECRETS}/npm-token"), &bob, json!({"value": "v"}))

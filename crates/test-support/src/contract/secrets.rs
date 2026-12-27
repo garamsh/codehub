@@ -12,8 +12,8 @@ use crate::contract::runner_deployment::{
 use crate::contract::{Deployment, draft, scoped_bot};
 use app::domain::checks::check::Command;
 use app::domain::checks::secret::{
-    REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, SECRET_VALUE_LIMIT, SecretName,
-    SecretValue,
+    ListedSecret, REPOSITORY_SECRET_BYTES_LIMIT, REPOSITORY_SECRET_COUNT_LIMIT, SECRET_VALUE_LIMIT,
+    SecretName, SecretValue,
 };
 use app::domain::organisation::principal::Caller;
 use app::domain::organisation::repository::RepositoryId;
@@ -37,6 +37,10 @@ fn name(text: &str) -> SecretName {
 
 fn value(text: &str) -> SecretValue {
     SecretValue::new(text.to_owned()).unwrap()
+}
+
+fn names(listed: &[ListedSecret]) -> Vec<SecretName> {
+    listed.iter().map(|secret| secret.name.clone()).collect()
 }
 
 /// The secrets port over the deployment's store, sealing with its sealer.
@@ -82,6 +86,9 @@ pub async fn a_holder_of_secrets_sets_lists_and_removes_them<H: RunnerDeployment
     port.set(&bob, repo, &name("NPM_TOKEN"), value("first-value"))
         .await
         .unwrap();
+    let first = port.list(&bob, repo).await.unwrap()[0].updated_at.unwrap();
+    // The time is in whole seconds, so the replacement waits one out.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     port.set(&bob, repo, &name("NPM_TOKEN"), value("second-value"))
         .await
         .unwrap();
@@ -89,10 +96,9 @@ pub async fn a_holder_of_secrets_sets_lists_and_removes_them<H: RunnerDeployment
         .await
         .unwrap();
 
-    assert_eq!(
-        port.list(&bob, repo).await.unwrap(),
-        [name("AWS_KEY"), name("NPM_TOKEN")]
-    );
+    let listed = port.list(&bob, repo).await.unwrap();
+    assert_eq!(names(&listed), [name("AWS_KEY"), name("NPM_TOKEN")]);
+    assert!(listed[1].updated_at.unwrap() > first, "{listed:?}");
     let stored = harness.job_secrets().sealed(repo).await.unwrap();
     assert_eq!(stored.len(), 2);
     // The replacement is what is kept, not the first value.
@@ -116,7 +122,10 @@ pub async fn a_holder_of_secrets_sets_lists_and_removes_them<H: RunnerDeployment
     }
 
     port.remove(&bob, repo, &name("NPM_TOKEN")).await.unwrap();
-    assert_eq!(port.list(&bob, repo).await.unwrap(), [name("AWS_KEY")]);
+    assert_eq!(
+        names(&port.list(&bob, repo).await.unwrap()),
+        [name("AWS_KEY")]
+    );
     assert_eq!(
         port.remove(&bob, repo, &name("NPM_TOKEN")).await,
         Err(SecretsError::NotFound(name("NPM_TOKEN")))
@@ -140,7 +149,7 @@ pub async fn secrets_is_asked_and_write_does_not_include_it<H: RunnerDeployment>
         denied.clone().map(|()| 0)
     );
     assert_eq!(port.remove(&bob, repo, &name("TOKEN")).await, denied);
-    assert!(harness.job_secrets().names(repo).await.unwrap().is_empty());
+    assert!(harness.job_secrets().listed(repo).await.unwrap().is_empty());
 
     Admin {
         harness: &harness,
@@ -151,7 +160,10 @@ pub async fn secrets_is_asked_and_write_does_not_include_it<H: RunnerDeployment>
     port.set(&bob, repo, &name("TOKEN"), value("v"))
         .await
         .unwrap();
-    assert_eq!(port.list(&bob, repo).await.unwrap(), [name("TOKEN")]);
+    assert_eq!(
+        names(&port.list(&bob, repo).await.unwrap()),
+        [name("TOKEN")]
+    );
 }
 
 /// A repository holds at most [`REPOSITORY_SECRET_COUNT_LIMIT`] secrets, of at most
@@ -174,9 +186,9 @@ pub async fn a_repository_holds_secrets_within_its_limits<H: RunnerDeployment>()
     port.set(&bob, repo, &name("S_000"), value("replaced"))
         .await
         .unwrap();
-    let names = port.list(&bob, repo).await.unwrap();
-    assert_eq!(names.len(), REPOSITORY_SECRET_COUNT_LIMIT);
-    assert!(!names.contains(&name("ONE_MORE")));
+    let held = names(&port.list(&bob, repo).await.unwrap());
+    assert_eq!(held.len(), REPOSITORY_SECRET_COUNT_LIMIT);
+    assert!(!held.contains(&name("ONE_MORE")));
     port.remove(&bob, repo, &name("S_001")).await.unwrap();
     port.set(&bob, repo, &name("ONE_MORE"), value("v"))
         .await
@@ -278,7 +290,7 @@ pub async fn a_bot_administers_secrets_only_where_its_scope_names_them<H: Runner
         Err(denied)
     );
     assert_eq!(counted.asked.load(Ordering::SeqCst), 0);
-    assert!(harness.job_secrets().names(repo).await.unwrap().is_empty());
+    assert!(harness.job_secrets().listed(repo).await.unwrap().is_empty());
 
     let administrator = scoped_bot(&ada, "codehub:repo.read codehub:repo.secrets");
     port.set(&administrator, repo, &name("TOKEN"), value("v"))
@@ -286,7 +298,7 @@ pub async fn a_bot_administers_secrets_only_where_its_scope_names_them<H: Runner
         .unwrap();
     assert!(counted.asked.load(Ordering::SeqCst) > 0);
     assert_eq!(
-        port.list(&administrator, repo).await.unwrap(),
+        names(&port.list(&administrator, repo).await.unwrap()),
         [name("TOKEN")]
     );
 }
@@ -305,7 +317,7 @@ pub async fn setting_a_secret_without_a_key_is_refused<H: RunnerDeployment>() {
         port.set(&bob, repo, &name("NEW"), value("v")).await,
         Err(SecretsError::Disabled)
     );
-    assert_eq!(port.list(&bob, repo).await.unwrap(), [name("KEPT")]);
+    assert_eq!(names(&port.list(&bob, repo).await.unwrap()), [name("KEPT")]);
     port.remove(&bob, repo, &name("KEPT")).await.unwrap();
     assert!(port.list(&bob, repo).await.unwrap().is_empty());
 }
