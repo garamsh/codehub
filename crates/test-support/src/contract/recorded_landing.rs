@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 use crate::contract::landings::{Refusing, id};
 use crate::contract::permissions::{add_member, grant, revoke};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
-use adapter_memory::object_store::MemoryObjectStore;
+use adapter_memory::MemoryObjectStore;
 use app::domain::ledger::changeset::Change;
 use app::domain::ledger::merge::FileConflict;
 use app::domain::organisation::principal::Caller;
