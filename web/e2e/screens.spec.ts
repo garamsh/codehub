@@ -186,13 +186,23 @@ test("moves between screens by their addresses, back and by reload", async ({
 });
 
 test("goes to sign in once the session is gone", async ({ page, context }) => {
+	await page.clock.install();
 	await answerApi(page);
+	let beside = 0;
+	page.on("requestfinished", (request) => {
+		if (/\/proposals\?|changesets\?limit=5$/.test(request.url())) {
+			beside += 1;
+		}
+	});
 	await open(page, `/${ORG}`);
 	// Each row asks for its newest change after the list shows. A request the screen sends
 	// once the answers are 401 signs it out before the click below.
 	await expect(
 		page.getByRole("main").locator(".repo-row .message"),
 	).toHaveCount(6);
+	// And for what it adds beside the list. No check still running is read again after this.
+	await expect.poll(() => beside).toBe(12);
+	await page.clock.pauseAt(Date.now() + 1_000);
 	await context.clearCookies();
 	await page.route("**/web/api/**", (route) =>
 		route.fulfill({ status: 401, json: { detail: "signed out" } }),
