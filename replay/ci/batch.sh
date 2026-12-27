@@ -82,8 +82,10 @@ env -i HOME="$HOME" PATH="$PATH" CI=true LANG=C.UTF-8 \
   >"$REPLAY_RESULTS/runner.log" 2>&1 &
 pids+=("$!")
 
-# Past commits lack some targets the checks call: there each check runs those its commit has.
-sed "s|^command = \"\(.*\)\"$|command = \"\1 CHECK_MAKE='sh .codehub/present.sh'\"|" \
+# Past commits lack some targets the checks call: there each check runs those its commit has. A
+# check sees no file outside its inputs, so the script it calls joins each one's.
+sed -e "s|^command = \"\(.*\)\"$|command = \"\1 CHECK_MAKE='sh .codehub/present.sh'\"|" \
+  -e 's|^inputs = \[|inputs = ["//.codehub/present.sh", |' \
   .codehub/checks.toml >"$REPLAY_WORK/checks.toml"
 
 status=0
