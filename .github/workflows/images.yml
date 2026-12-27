@@ -1,3 +1,6 @@
+# Each image of `make images` is built in a job of its own; the last job, `images`, is the check a
+# merge looks at: it fails unless every job succeeded and every image of the Makefile's IMAGES was
+# built by one of them.
 name: images
 
 on:
@@ -34,16 +37,50 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  images:
-    # A draft pull request takes no runner: the job is skipped until the pull request is marked ready.
+  image:
+    # A draft pull request takes no runner: each job is skipped until the pull request is marked ready.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
-    runs-on: ubuntu-24.04
+    runs-on: &runner ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, runner, ch]
+    outputs:
+      server: ${{ steps.build.outputs.server }}
+      runner: ${{ steps.build.outputs.runner }}
+      ch: ${{ steps.build.outputs.ch }}
     steps:
-      - name: Record runner image
+      - &record-image
+        name: Record runner image
         run: echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build and check the images
-        run: make images
+      - name: Build and check the image
+        id: build
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          make images IMAGES="$IMAGE"
+          echo "$IMAGE=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: [image]
+    # Runs whatever became of the jobs it needs, so that a failed, cancelled or skipped one fails it.
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: *runner
+    steps:
+      - *record-image
+      - *checkout
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do test "$result" = success; done
+      - name: No image was left out
+        env:
+          RAN: ${{ join(needs.image.outputs.*, ' ') }}
+        run: make images-covered

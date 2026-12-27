@@ -155,6 +155,12 @@ images:
 		test "$$user" != root; \
 	done
 
+# Fails where an image of IMAGES is not among RAN, the images the jobs of the images workflow built.
+.PHONY: images-covered
+images-covered:
+	@echo "images-covered: make images builds $(words $(IMAGES)) images ($(IMAGES)); the jobs built: $(RAN)"
+	@test -z "$(strip $(filter-out $(RAN),$(IMAGES)))" || { echo "images-covered: no job built: $(filter-out $(RAN),$(IMAGES))"; exit 1; }
+
 # The check services start while lint, format and build run: pulling their images and waiting for
 # them to be healthy takes as long as those three together and needs no compile, and the tests after
 # them need the services up. The three run one after another, in that order, in their own recipe.
