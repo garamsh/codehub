@@ -676,3 +676,220 @@ test("says beside a repository where its checks stand, and leads to them", async
 	await page.getByRole("link", { name: /main 통과/ }).press("Enter");
 	await expect(page).toHaveURL(/\/codehub\/checks\?change=sha256/);
 });
+
+/** The writes `page` sends, as `<method> <path under the repository or organisation>`, with
+ * the body where one is sent. */
+function writes(page: Page): string[] {
+	const sent: string[] = [];
+	page.on("request", (request) => {
+		const found = /\/web\/api\/orgs\/[^/]+\/(.*)$/.exec(request.url());
+		if (request.method() !== "GET" && found?.[1]) {
+			const body = request.postData();
+			sent.push(
+				`${request.method()} ${decodeURIComponent(found[1])}${body ? ` ${body}` : ""}`,
+			);
+		}
+	});
+	return sent;
+}
+
+test("gives and takes permissions, asking first before what is hard to take back", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/settings`);
+	const sent = writes(page);
+	const access = page.getByRole("region", { name: "누가 쓸 수 있나" });
+	await expect(access.getByRole("listitem")).toHaveCount(4);
+
+	const jin = access.getByRole("listitem").filter({ hasText: "Jin" });
+	await jin.getByRole("button", { name: "합치기" }).press("Enter");
+	await jin.getByRole("button", { name: "읽기" }).press("Enter");
+	await expect
+		.poll(() => sent)
+		.toEqual([
+			'PUT repos/codehub/grants {"principal":"p2","prefix":"","access":"read"}',
+			"DELETE repos/codehub/grants?prefix=&access=write&principal=p2",
+		]);
+
+	sent.length = 0;
+	await access.getByRole("button", { name: "제품팀 더 보기" }).click();
+	await access.getByRole("button", { name: "빼기" }).click();
+	const asked = page.getByRole("dialog", { name: "권한 빼기" });
+	await expect(asked).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(asked).toHaveCount(0);
+	expect(sent).toEqual([]);
+
+	const everyone = page.getByRole("switch", { name: "누구나 읽기" });
+	await everyone.press("Enter");
+	await expect(page.getByRole("dialog")).toBeVisible();
+	expect(sent).toEqual([]);
+	await page
+		.getByRole("dialog")
+		.getByRole("button", { name: "바꾸기" })
+		.click();
+	await expect.poll(() => sent).toEqual(["PUT repos/codehub/public"]);
+
+	sent.length = 0;
+	await access.getByRole("button", { name: "더하기" }).click();
+	const adding = page.getByRole("dialog", { name: "권한 더하기" });
+	await adding.getByLabel("누구에게").selectOption({ label: "Mina" });
+	await adding
+		.getByLabel("할 수 있는 일")
+		.selectOption({ label: "변경 올리기" });
+	await adding.getByRole("button", { name: "더하기" }).click();
+	await expect
+		.poll(() => sent)
+		.toEqual([
+			'PUT repos/codehub/grants {"principal":"p4","prefix":"","access":"read"}',
+			'PUT repos/codehub/grants {"principal":"p4","prefix":"","access":"propose"}',
+		]);
+	await expect(page).toHaveURL(/\/codehub\/settings$/);
+});
+
+test("sends a secret's value once and keeps it nowhere", async ({ page }) => {
+	const value = "s3cret-value-7f1a";
+	const logged: string[] = [];
+	page.on("console", (message) => logged.push(message.text()));
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/settings`);
+	const sent = writes(page);
+	// The first change is refused with the value quoted back, the second taken.
+	let refuse = true;
+	await page.route("**/secrets/DEPLOY_KEY", (route) => {
+		if (!refuse) {
+			return route.fallback();
+		}
+		refuse = false;
+		return route.fulfill({ status: 400, json: { detail: `bad ${value}` } });
+	});
+	const secrets = page.getByRole("region", { name: "검사에 쓰는 비밀 값" });
+	await expect(secrets).toContainText("3일 전에 바꿈");
+	await secrets.getByRole("button", { name: "더하기" }).click();
+	const dialog = page.getByRole("dialog", { name: "비밀 값 더하기" });
+	await dialog.getByLabel("이름").fill("DEPLOY_KEY");
+	await dialog.getByLabel("값").fill(`${value}\nsecond line`);
+	await dialog.getByRole("button", { name: "더하기" }).click();
+	await expect(dialog.getByRole("alert")).toHaveText("받을 수 없는 값입니다.");
+	await dialog.getByRole("button", { name: "더하기" }).click();
+	await expect(dialog).toHaveCount(0);
+	expect(sent).toHaveLength(2);
+	expect(sent[1]).toBe(
+		`PUT repos/codehub/secrets/DEPLOY_KEY {"value":"${value}\\nsecond line"}`,
+	);
+	const left = await page.evaluate(() =>
+		[
+			location.href,
+			JSON.stringify(localStorage),
+			JSON.stringify(sessionStorage),
+			JSON.stringify(history.state),
+			document.documentElement.outerHTML,
+		].join("\n"),
+	);
+	expect(left).not.toContain(value);
+	expect(logged.join("\n")).not.toContain(value);
+});
+
+test("connects and removes a computer", async ({ page }) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/settings`);
+	const sent = writes(page);
+	const computers = page.getByRole("region", { name: "검사를 돌리는 컴퓨터" });
+	await expect(computers.getByRole("listitem")).toContainText([
+		"2개 도는 중",
+		"쉬는 중",
+	]);
+	await computers.getByRole("button", { name: "연결" }).click();
+	const dialog = page.getByRole("dialog", { name: "컴퓨터 연결" });
+	await dialog.getByLabel(/SPIFFE/).fill("spiffe://garam.sh/pc");
+	await dialog.getByLabel(/라벨/).fill("linux, x86");
+	await dialog.getByRole("button", { name: "연결" }).click();
+	await expect
+		.poll(() => sent)
+		.toEqual([
+			'POST runners {"spiffe_id":"spiffe://garam.sh/pc","labels":["linux","x86"],"repository":"codehub"}',
+		]);
+
+	sent.length = 0;
+	await computers.getByRole("button", { name: "사무실 PC 더 보기" }).click();
+	await computers.getByRole("button", { name: "빼기" }).click();
+	await page.getByRole("dialog").getByRole("button", { name: "빼기" }).click();
+	await expect.poll(() => sent).toEqual(["DELETE runners/2"]);
+});
+
+test("shows a person who is no admin no member, permission or secret", async ({
+	page,
+}) => {
+	await answerApi(page, { refused: true });
+	await open(page, `/${ORG}/codehub/settings`);
+	const main = page.getByRole("main");
+	await expect(main).toContainText("볼 수 있는 설정이 없습니다.");
+	await expect(main.getByRole("button")).toHaveCount(0);
+	await expect(main).not.toContainText("REGISTRY_TOKEN");
+});
+
+test("shows no permissions where an outside decides them, and asks for none", async ({
+	page,
+}) => {
+	await answerApi(page, { external: true });
+	const asked: string[] = [];
+	page.on("request", (request) => asked.push(request.url()));
+	await open(page, `/${ORG}/codehub/settings`);
+	await expect(page.getByRole("main")).toContainText(
+		"권한은 외부에서 관리합니다.",
+	);
+	await expect(
+		page.getByRole("region", { name: "검사에 쓰는 비밀 값" }),
+	).toBeVisible();
+	await expect(page.getByRole("region", { name: "공개" })).toHaveCount(0);
+	expect(asked.filter((url) => /\/(grants|members|teams)\b/.test(url))).toEqual(
+		[],
+	);
+});
+
+test("comes back to a settings section by its address, reload and back", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await page.setViewportSize({ width: 1280, height: 400 });
+	await open(page, `/${ORG}/codehub/settings`);
+	const heading = page.getByRole("link", { name: "검사를 돌리는 컴퓨터" });
+	await page.getByRole("link", { name: "공개" }).click();
+	await expect(page).toHaveURL(/settings#public$/);
+	await heading.click();
+	await expect(page).toHaveURL(/settings#runners$/);
+	await page.goBack();
+	await expect(page).toHaveURL(/settings#public$/);
+	await page.goForward();
+	await page.reload();
+	await expect(heading).toBeInViewport();
+});
+
+test("passes the accessibility check on settings and overflows at no width", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub/settings`);
+	for (const width of [1920, 390]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const dialog of [false, true]) {
+			await page.goto(`/${ORG}/codehub/settings`);
+			await page.waitForLoadState("networkidle");
+			if (dialog) {
+				await page
+					.getByRole("region", { name: "검사에 쓰는 비밀 값" })
+					.getByRole("button", { name: "더하기" })
+					.click();
+			}
+			const found = await new AxeBuilder({ page }).analyze();
+			expect(found.violations, `${width} ${dialog}`).toEqual([]);
+			expect(
+				await page.evaluate(
+					() => document.documentElement.scrollWidth - innerWidth,
+				),
+				`${width} ${dialog}`,
+			).toBeLessThanOrEqual(0);
+		}
+	}
+});

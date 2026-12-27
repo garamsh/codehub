@@ -1,7 +1,13 @@
 import type { Api } from "./api";
 import { refs } from "./data";
 import { Icon } from "./icons";
-import { changesHref, checksHref, historyHref, repoHref } from "./route";
+import {
+	changesHref,
+	checksHref,
+	historyHref,
+	repoHref,
+	settingsHref,
+} from "./route";
 import { useLoad } from "./use-load";
 
 /** A repository's screens, `current` the one shown. */
@@ -14,7 +20,7 @@ export function RepoTabs({
 	api: Api;
 	org: string;
 	repo: string;
-	current?: "code" | "changes" | "checks" | "history";
+	current?: "code" | "changes" | "checks" | "history" | "settings";
 }) {
 	// Counted from the refs, which cost the server far less than the list of proposals.
 	const open = useLoad(`open:${org}/${repo}`, async () => {
@@ -51,6 +57,13 @@ export function RepoTabs({
 			>
 				<Icon name="history" size={15} />
 				기록
+			</a>
+			<a
+				aria-current={current === "settings" ? "page" : undefined}
+				href={settingsHref(org, repo)}
+			>
+				<Icon name="settings" size={15} />
+				설정
 			</a>
 		</nav>
 	);

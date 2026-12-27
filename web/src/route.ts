@@ -59,6 +59,7 @@ export type Route =
 			/** Where the page of the list shown starts, null for the newest. */
 			cursor: string | null;
 	  }
+	| { kind: "settings"; org: string; repo: string }
 	| { kind: "missing" };
 
 /** First segments that are the app's own paths, which no organisation's screen takes. */
@@ -105,6 +106,9 @@ export function parseRoute(path: string, query: string): Route {
 		const check = parameters.get("check");
 		const cursor = parameters.get("cursor");
 		return { kind: "checks", org, repo, change, check, cursor };
+	}
+	if (screen === "settings" && rest.length === 0) {
+		return { kind: "settings", org, repo };
 	}
 	if (screen === "changes" && rest.length === 0) {
 		const merged = parameters.get("state") === "merged";
@@ -165,6 +169,8 @@ function subject(route: Extract<Route, { repo: string }>): string {
 			return `변경 ${route.name} · `;
 		case "checks":
 			return route.change ? `검사 ${short(route.change)} · ` : "검사 · ";
+		case "settings":
+			return "설정 · ";
 		case "repo":
 			return "";
 	}
@@ -302,6 +308,16 @@ export function checksHref(
 	}
 	const chosen = query.size > 0 ? `?${query}` : "";
 	return `${repoHref(org, repo)}/checks${chosen}`;
+}
+
+/** The address of a repository's settings, one of its sections' where given. */
+export function settingsHref(
+	org: string,
+	repo: string,
+	section?: string,
+): string {
+	const part = section ? `#${section}` : "";
+	return `${repoHref(org, repo)}/settings${part}`;
 }
 
 /** `?at=` of `at`, or nothing. */

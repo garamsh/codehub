@@ -32,6 +32,32 @@ const PATHS = {
 	back: <path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" />,
 	chevronRight: <path d="M9 6l6 6-6 6" />,
 	copy: <path d="M9 9h11v11H9zM5 15H4V4h11v1" />,
+	plus: <path d="M12 5v14M5 12h14" />,
+	dots: (
+		<>
+			<circle cx="5" cy="12" r="1" />
+			<circle cx="12" cy="12" r="1" />
+			<circle cx="19" cy="12" r="1" />
+		</>
+	),
+	settings: (
+		<>
+			<circle cx="12" cy="12" r="3" />
+			<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M5.600 18.400l2.100-2.100M16.300 7.700l2.100-2.100" />
+		</>
+	),
+	key: (
+		<>
+			<circle cx="8" cy="15" r="4" />
+			<path d="M11 12l8-8M16 7l3 3" />
+		</>
+	),
+	computer: (
+		<>
+			<rect x="3" y="5" width="18" height="12" rx="2" />
+			<path d="M9 21h6M12 17v4" />
+		</>
+	),
 	check: <path d="M5 12l5 5 9-10" />,
 	file: <path d="M6 3h8l4 4v14H6zM14 3v4h4" />,
 	book: (

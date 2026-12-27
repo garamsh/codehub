@@ -15,6 +15,8 @@ export interface ListedRepo {
 
 /** A repository's own settings. */
 export interface Repo {
+	/** The repository's identity, which a pool names it by. */
+	id: number | null;
 	name: string;
 	description: string;
 	public: boolean | null;
@@ -56,7 +58,7 @@ export function repoPath(org: string, repo: string): string {
 }
 
 /** Every page of a listing: `path` with its cursor until the server names no next one. */
-async function everyPage<T>(
+export async function everyPage<T>(
 	api: Api,
 	path: string,
 	field: string,
@@ -124,6 +126,7 @@ export function repository(api: Api, org: string, repo: string): Promise<Repo> {
 	return getJson(api, repoPath(org, repo), (body) => {
 		const answer = record(body, "repository");
 		return {
+			id: optionalNumber(answer.id, "id"),
 			name: text(answer.name, "name"),
 			description: optionalText(answer.description, "description") ?? "",
 			public: flag(answer.public),

@@ -227,6 +227,10 @@ export interface Answers {
 	code?: boolean;
 	/** The bytes of a file by its path, and the status they are answered with. */
 	files?: Record<string, { body: string | Buffer; status?: number }>;
+	/** Whether the settings' listings are refused, as to a person who is no admin. */
+	refused?: boolean;
+	/** Whether an outside decides who may do what. */
+	external?: boolean;
 }
 
 /** The address of the changeset whose difference the fixtures answer. */
@@ -260,6 +264,9 @@ export async function answerApi(page: Page, answers: Answers = {}) {
 		});
 	});
 	await page.route("**/web/api/**", (route) => {
+		if (route.request().method() !== "GET") {
+			return route.fulfill({ status: 204 });
+		}
 		const url = new URL(route.request().url());
 		const path = decodeURIComponent(url.pathname.slice("/web/api/".length));
 		const answer = body(path, url.searchParams, answers);
@@ -336,6 +343,60 @@ function proposal(each: (typeof PROPOSALS)[number]) {
 	};
 }
 
+const person = (subject: string) => [{ issuer: "https://login.test", subject }];
+
+/** Who may use a repository, as the drawing `settings` shows it. */
+const MEMBERS = [
+	{ principal: "p1", role: "admin", identities: person("박서연") },
+	{ principal: "p2", role: "member", identities: person("Jin") },
+	{ principal: "p3", role: "member", identities: person("Kai") },
+	{ principal: "p4", role: "member", identities: person("Mina") },
+];
+
+const TEAMS = [{ name: "제품팀", members: 6 }];
+
+const held = (...access: string[]) =>
+	access.map((each) => ({ prefix: "", access: each }));
+
+const HOLDERS = [
+	{ principal: "p2", identities: person("Jin"), grants: held("write") },
+	{
+		principal: "p3",
+		identities: person("Kai"),
+		grants: held("propose", "read"),
+	},
+	{ team: "제품팀", members: 6, grants: held("read") },
+];
+
+function secretNames() {
+	const now = Math.floor(Date.now() / 1000);
+	return [
+		{ name: "REGISTRY_TOKEN", updated_at: now - 3 * DAY },
+		{ name: "S3_TEST_KEY", updated_at: now - 8 * DAY },
+	];
+}
+
+const POOLS = [
+	{ name: "default", repository_ids: null },
+	{ name: "elsewhere", repository_ids: [9] },
+];
+
+function runners() {
+	const now = Math.floor(Date.now() / 1000);
+	return [
+		{
+			id: 1,
+			labels: [],
+			instances: [{ name: "aurora 클러스터", seen_at: now, jobs: [1, 2] }],
+		},
+		{
+			id: 2,
+			labels: [],
+			instances: [{ name: "사무실 PC", seen_at: now, jobs: [] }],
+		},
+	];
+}
+
 /** The body of `path`, null where it is forbidden, undefined where there is nothing. */
 function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	const [orgs, org, repos, name, what, id, view] = path.split("/");
@@ -350,6 +411,21 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	}
 	if (org === "locked") {
 		return null;
+	}
+	if (repos === "members") {
+		return answers.refused ? null : { members: MEMBERS, next: null };
+	}
+	if (repos === "teams") {
+		return answers.refused ? null : { teams: TEAMS, next: null };
+	}
+	if (repos === "pools") {
+		if (answers.refused) {
+			return null;
+		}
+		if (name === undefined) {
+			return { pools: POOLS };
+		}
+		return { runners: name === "default" ? runners() : [] };
 	}
 	if (repos !== "repos") {
 		return undefined;
@@ -375,6 +451,12 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	const repo = REPOS[index];
 	if (!repo) {
 		return undefined;
+	}
+	if (what === "grants") {
+		return answers.refused ? null : { holders: HOLDERS, next: null };
+	}
+	if (what === "secrets") {
+		return answers.refused ? null : { secrets: secretNames() };
 	}
 	if (what === "proposals") {
 		if (id === undefined) {
@@ -414,8 +496,9 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	if (what === undefined) {
 		return {
 			name,
+			id: 1,
 			description: "사람과 봇이 함께 쓰는 코드 저장소",
-			public: false,
+			public: answers.external ? null : false,
 		};
 	}
 	if (what === "refs") {
