@@ -7,9 +7,11 @@ use std::sync::Arc;
 use app::domain::checks::job::JobId;
 use app::domain::organisation::principal::Caller;
 use app::domain::store::address::Address;
-use app::domain::store::upload::{HeldBy, UploadId};
+use app::domain::store::upload::{HeldBy, RegisteredFileId, UploadId};
 use app::domain::workspaces::draft::DraftId;
-use app::port::driven::store::content_holds::ContentHolds;
+use app::port::driven::store::content_holds::{
+    ContentHolds, GrantedUpload, Registered, Registration, UploadGrant,
+};
 use app::port::driven::store::object_store::Holder;
 use app::port::driving::store::upload::{
     ACCEPT_BYTES, Acceptance, Upload, UploadAnswer, UploadsError,
@@ -17,6 +19,7 @@ use app::port::driving::store::upload::{
 use app::use_case::store::upload::{
     ABANDONED_AFTER, HOLD_OUTLIVES, SweepPorts, UploadPorts, UploadSweep, accept, grant_uploads,
 };
+use chunking::{Chunk, ChunkList, MAX_CHUNK};
 
 use crate::contract::{At, Deployment, Repo, draft};
 
@@ -438,4 +441,172 @@ pub async fn a_repositorys_grants_and_holds_are_its_own<D: Deployment>() {
         deployment.holds().holds(repo.id).await.unwrap(),
         [Address::of(b"own")]
     );
+}
+
+/// A list of two chunks, each of `digest`.
+fn list_of(digest: [u8; 32]) -> ChunkList {
+    let chunk = Chunk {
+        length: MAX_CHUNK,
+        digest,
+    };
+    ChunkList::new(vec![chunk, chunk]).unwrap()
+}
+
+/// Each lookup of a holder answers from that holder's own rows alone, whether it is a draft, which
+/// shares a principal or a name with another, or a job.
+pub async fn each_holders_lookups_answer_from_its_own_rows_alone<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let bob = deployment.caller("bob").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let holds = deployment.holds();
+    let holders = [
+        draft_of(&ada, "one"),
+        draft_of(&bob, "one"),
+        draft_of(&ada, "two"),
+        HeldBy::Job(JobId::new(1)),
+        HeldBy::Job(JobId::new(2)),
+    ];
+    // Each holds bytes of its own; all register the same file.
+    let list = list_of([9; 32]);
+    let file = Address::of(&list.encode());
+    let own: Vec<UploadGrant> = holders
+        .iter()
+        .zip(1_u8..)
+        .map(|(held_by, number)| UploadGrant {
+            upload: UploadId::from_bytes([number; 16]),
+            held_by: held_by.clone(),
+            address: Address::of(&[number]),
+            size: 1,
+            expires_at: 1,
+        })
+        .collect();
+    let addresses: Vec<Address> = own.iter().map(|grant| grant.address).collect();
+    let uploads: Vec<UploadId> = own.iter().map(|grant| grant.upload).collect();
+    holds.grant(repo.id, &own).await.unwrap();
+    for (grant, number) in own.iter().zip(1_u8..) {
+        holds
+            .hold(repo.id, &grant.held_by, &[grant.address, file], 1)
+            .await
+            .unwrap();
+        let registration = Registration {
+            id: RegisteredFileId::from_bytes([number; 16]),
+            held_by: grant.held_by.clone(),
+            list: list.clone(),
+        };
+        holds
+            .register(repo.id, &registration, 1, &Registered::Pending, &[], 1)
+            .await
+            .unwrap();
+    }
+
+    for grant in &own {
+        let held_by = &grant.held_by;
+        assert_eq!(
+            holds.held(repo.id, held_by, &addresses).await.unwrap(),
+            BTreeSet::from([grant.address]),
+            "{held_by:?}"
+        );
+        assert_eq!(
+            holds
+                .uploads_of(repo.id, held_by, &addresses)
+                .await
+                .unwrap(),
+            std::slice::from_ref(grant),
+            "{held_by:?}"
+        );
+        assert_eq!(
+            holds.granted(repo.id, held_by, &uploads).await.unwrap(),
+            [GrantedUpload {
+                upload: grant.upload,
+                address: grant.address,
+                size: grant.size,
+            }],
+            "{held_by:?}"
+        );
+    }
+
+    // Claimed one by one, each registration is renewed and named for its holder alone.
+    let mut claims = Vec::new();
+    for _ in &holders {
+        claims.push(holds.claim_registration(10, 20).await.unwrap().unwrap());
+    }
+    let mut named: Vec<HeldBy> = Vec::new();
+    for claimed in &claims {
+        assert!(holds.renew_registration(claimed, 30).await.unwrap());
+        assert!(
+            holds
+                .finish_registration(claimed, &Registered::Named([7; 32]), 30)
+                .await
+                .unwrap()
+        );
+        named.push(claimed.registration.held_by.clone());
+        for held_by in &holders {
+            let expected = named.contains(held_by).then_some(file);
+            assert_eq!(
+                holds.named(repo.id, held_by, &[file]).await.unwrap(),
+                expected.into_iter().collect(),
+                "{held_by:?}"
+            );
+        }
+    }
+
+    // A registration keeps its own holder's uploads from the sweep, and no other's: one of a
+    // draft and one of a job, each naming every upload.
+    let keepers = [0, 3];
+    for keeper in keepers {
+        let registration = Registration {
+            id: RegisteredFileId::from_bytes([10 + keeper; 16]),
+            held_by: holders[usize::from(keeper)].clone(),
+            list: list_of([keeper; 32]),
+        };
+        holds
+            .register(repo.id, &registration, 1, &Registered::Pending, &uploads, 1)
+            .await
+            .unwrap();
+    }
+    // Every other holder registers the same two files, naming no upload.
+    for (held_by, number) in holders.iter().zip(0_u8..) {
+        for keeper in keepers.into_iter().filter(|keeper| *keeper != number) {
+            let registration = Registration {
+                id: RegisteredFileId::from_bytes([20 + 5 * keeper + number; 16]),
+                held_by: held_by.clone(),
+                list: list_of([keeper; 32]),
+            };
+            holds
+                .register(repo.id, &registration, 1, &Registered::Pending, &[], 1)
+                .await
+                .unwrap();
+        }
+    }
+    let abandoned: BTreeSet<UploadId> = holds
+        .abandoned(2, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, upload)| upload)
+        .collect();
+    assert_eq!(
+        abandoned,
+        BTreeSet::from([uploads[1], uploads[2], uploads[4]])
+    );
+
+    // A release removes that holder's holds and files, and no other's.
+    for (released, grant) in own.iter().enumerate() {
+        assert_eq!(
+            holds.release(repo.id, &grant.held_by, 2).await.unwrap(),
+            2,
+            "{:?}",
+            grant.held_by
+        );
+        for (other, kept) in own.iter().enumerate() {
+            let held = holds
+                .held(repo.id, &kept.held_by, &addresses)
+                .await
+                .unwrap();
+            let named = holds.named(repo.id, &kept.held_by, &[file]).await.unwrap();
+            assert_eq!(held.is_empty(), other <= released, "{:?}", kept.held_by);
+            assert_eq!(named.is_empty(), other <= released, "{:?}", kept.held_by);
+        }
+    }
 }

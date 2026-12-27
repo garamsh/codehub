@@ -277,7 +277,13 @@ impl ContentHolds for MemoryContentHolds {
         let answer = (registering.registration.id, registering.state.clone());
         if answer.1 == Registered::Pending {
             for upload in kept {
-                state.kept.insert((repository, *upload), list);
+                let own = state
+                    .grants
+                    .get(&(repository, *upload))
+                    .is_some_and(|grant| grant.held_by == registration.held_by);
+                if own {
+                    state.kept.insert((repository, *upload), list);
+                }
             }
         }
         Ok(answer)

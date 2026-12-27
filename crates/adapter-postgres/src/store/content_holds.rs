@@ -162,16 +162,26 @@ fn registered_file(bytes: &[u8]) -> Result<RegisteredFileId, ContentHoldsError> 
         .map_err(|_| backend("a stored registration id is not 16 bytes"))
 }
 
-/// The statement `$head`, then a match of the holder's columns against `$2`, `$3` and `$4`, then
-/// `$tail`.
+/// The statement `$head`, then a match of `$holder`'s columns against `$2`, `$3` and `$4`, then
+/// `$tail`. Each kind of holder has a text of its own, comparing with `=` and `is null`, which an
+/// index on the columns answers, where `is not distinct from` reads every holder's rows. The
+/// parameters a kind holds nothing in are still named, so that both kinds bind alike.
 macro_rules! of_holder {
-    ($head:literal, $tail:literal) => {
-        concat!(
-            $head,
-            " principal is not distinct from $2::uuid \
-             and draft is not distinct from $3 and job is not distinct from $4 ",
-            $tail
-        )
+    ($holder:expr, $head:literal, $tail:literal) => {
+        if $holder.job.is_none() {
+            concat!(
+                $head,
+                " principal = $2::uuid and draft = $3 and job is null and $4::bigint is null ",
+                $tail
+            )
+        } else {
+            concat!(
+                $head,
+                " principal is null and draft is null and job = $4 \
+                 and $2::uuid is null and $3::text is null ",
+                $tail
+            )
+        }
     };
 }
 
@@ -234,6 +244,7 @@ impl ContentHolds for PostgresContentHolds {
         let rows = self
             .statements
             .query_as::<(Vec<u8>, Vec<u8>, i64)>(of_holder!(
+                holder,
                 "select id, address, size from upload_grants where repository = $1 and",
                 "and id = any($5)"
             ))
@@ -266,6 +277,7 @@ impl ContentHolds for PostgresContentHolds {
         let rows = self
             .statements
             .query_as::<(Vec<u8>, Vec<u8>, i64, i64)>(of_holder!(
+                holder,
                 "select id, address, size, expires_at from upload_grants where repository = $1 and",
                 "and address = any($5)"
             ))
@@ -328,6 +340,7 @@ impl ContentHolds for PostgresContentHolds {
         let rows = self
             .statements
             .query_scalar::<Vec<u8>>(of_holder!(
+                holder,
                 "select address from content_holds where repository = $1 and",
                 "and address = any($5)"
             ))
@@ -421,6 +434,7 @@ impl ContentHolds for PostgresContentHolds {
         let list_held = self
             .statements
             .query(of_holder!(
+                holder,
                 "update content_holds set accepted_at = greatest(accepted_at, $6) \
                  where repository = $1 and",
                 "and address = $5"
@@ -476,6 +490,7 @@ impl ContentHolds for PostgresContentHolds {
         if answer.1 == Registered::Pending && !kept.is_empty() {
             self.statements
                 .query(of_holder!(
+                    holder,
                     "update upload_grants set kept_for = $6 where repository = $1 and",
                     "and id = any($5)"
                 ))
@@ -536,6 +551,7 @@ impl ContentHolds for PostgresContentHolds {
         let rows = self
             .statements
             .query_scalar::<Vec<u8>>(of_holder!(
+                holder,
                 "select list from chunked_files where repository = $1 and",
                 "and list = any($5) and sha256 is not null"
             ))
@@ -605,6 +621,7 @@ impl ContentHolds for PostgresContentHolds {
         Ok(self
             .statements
             .query(of_holder!(
+                holder,
                 "update chunked_files set claimed_until = $7 where repository = $1 and",
                 "and list = $5 and attempt = $6 \
                  and sha256 is null and missing is null and refused is null"
@@ -672,6 +689,7 @@ impl ContentHolds for PostgresContentHolds {
         Ok(self
             .statements
             .query(of_holder!(
+                holder,
                 "update chunked_files \
                  set sha256 = $7, missing = $8, refused = $9, claimed_until = $10 \
                  where repository = $1 and",
@@ -727,6 +745,7 @@ impl ContentHolds for PostgresContentHolds {
         let holder = holder(held_by)?;
         self.statements
             .query(of_holder!(
+                holder,
                 "delete from chunked_files where repository = $1 and",
                 "and registered_at < $5"
             ))
@@ -741,6 +760,7 @@ impl ContentHolds for PostgresContentHolds {
         Ok(self
             .statements
             .query(of_holder!(
+                holder,
                 "delete from content_holds where repository = $1 and",
                 "and accepted_at < $5"
             ))
