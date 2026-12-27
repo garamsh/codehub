@@ -12,15 +12,23 @@ use futures_util::future::BoxFuture;
 use crate::contract::landings::{Refusing, id};
 use crate::contract::permissions::{add_member, grant, revoke};
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft};
+use adapter_memory::object_store::MemoryObjectStore;
 use app::domain::ledger::changeset::Change;
 use app::domain::ledger::merge::FileConflict;
 use app::domain::organisation::principal::Caller;
+use app::domain::organisation::repository::RepositoryId;
+use app::domain::store::address::Address;
 use app::domain::store::file::{File, FileKind};
 use app::domain::store::path::Path;
+use app::domain::workspaces::draft::{DraftId, Edit};
 use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, OUTSIDE_LIMIT, Resource,
 };
 use app::port::driven::organisation::membership::Access;
+use app::port::driven::store::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
+};
+use app::port::driven::workspaces::draft_store::DraftStore;
 use app::port::driving::organisation::AccessError;
 use app::port::driving::workspaces::source_control::{
     LandError, Landed, LandedWorkspace, Landing, PathConflict, ProposalError, SourceControl,
@@ -28,6 +36,7 @@ use app::port::driving::workspaces::source_control::{
 };
 use app::use_case::ledger::landing_attempts::LandingAttempts;
 use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
+use chunking::{Chunk, ChunkList, MAX_CHUNK};
 use ledger::domain::body::Permissions;
 use ledger::domain::chain::breaks;
 use ledger::domain::digest::CommitName;
@@ -186,9 +195,19 @@ fn over<H: Deployment>(
     landings: Arc<dyn Landings>,
     authorisation: Arc<dyn AuthorisationDecision>,
 ) -> SourceControlService {
+    over_storing(harness, harness.objects().clone(), landings, authorisation)
+}
+
+/// The same, over `objects` too.
+fn over_storing<H: Deployment>(
+    harness: &H,
+    objects: Arc<dyn ObjectStore>,
+    landings: Arc<dyn Landings>,
+    authorisation: Arc<dyn AuthorisationDecision>,
+) -> SourceControlService {
     SourceControlService::new(
         SourceControlAdapters {
-            objects: harness.objects().clone(),
+            objects,
             incoming: harness.objects().clone(),
             holds: harness.holds().clone(),
             log: harness.log().clone(),
@@ -206,6 +225,183 @@ fn over<H: Deployment>(
         MAX_UPLOAD_SIZE,
     )
     .with_landing_attempts(LandingAttempts::new(NonZeroU32::new(3).unwrap()))
+}
+
+/// Waits for `time`.
+fn pause(time: Duration) -> BoxFuture<'static, ()> {
+    Box::pin(tokio::time::sleep(time))
+}
+
+/// An object store that takes [`SlowObjects::EACH`] to give an object.
+struct SlowObjects(Arc<MemoryObjectStore>);
+
+impl SlowObjects {
+    const EACH: Duration = Duration::from_millis(300);
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for SlowObjects {
+    async fn put(
+        &self,
+        repository: RepositoryId,
+        bytes: Vec<u8>,
+    ) -> Result<Address, ObjectStoreError> {
+        self.0.put(repository, bytes).await
+    }
+
+    async fn get(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+    ) -> Result<Vec<u8>, ObjectStoreError> {
+        tokio::time::sleep(Self::EACH).await;
+        self.0.get(repository, address).await
+    }
+
+    async fn size(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+    ) -> Result<u64, ObjectStoreError> {
+        self.0.size(repository, address).await
+    }
+
+    async fn exists(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+    ) -> Result<bool, ObjectStoreError> {
+        self.0.exists(repository, address).await
+    }
+
+    async fn download_grant(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+        holder: Holder,
+    ) -> Result<Grant, ObjectStoreError> {
+        self.0.download_grant(repository, address, holder).await
+    }
+
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
+        self.0.remove_batch(repository).await
+    }
+
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        self.0.written(repository, after, limit).await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError> {
+        self.0.remove(repository, addresses).await
+    }
+}
+
+/// Records in `caller`'s draft `name` at `big` a chunked file of `chunks`, as if the `worker` had
+/// named it.
+async fn record_large<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    name: &str,
+    chunks: [&str; 2],
+) {
+    let mut listed = Vec::new();
+    for (chunk, length) in chunks.into_iter().zip([MAX_CHUNK, 1]) {
+        let digest = *repo.upload(chunk).await.digest();
+        listed.push(Chunk { length, digest });
+    }
+    let list = ChunkList::new(listed).unwrap().encode();
+    let objects = repo.harness.objects();
+    let file = File {
+        chunked: true,
+        kind: FileKind::Regular,
+        content: objects.put(repo.id, list).await.unwrap(),
+    };
+    let id = DraftId {
+        principal: caller.principal().id(),
+        name: draft(name),
+    };
+    let drafts = repo.harness.drafts();
+    let main = repo.main().await;
+    let opened = drafts.open(repo.id, &id, main, None).await.unwrap();
+    let edit = Edit::Record(Change::File(file));
+    let edits = BTreeMap::from([("big".parse().unwrap(), edit)]);
+    drafts
+        .record(repo.id, &id, opened.instance, opened.version, edits)
+        .await
+        .unwrap();
+}
+
+/// A landing that changes a large file, whose old bytes and new take longer to read than an answer
+/// is good for, lands: the outside is asked again once they are read, and not before.
+pub async fn an_answer_does_not_age_while_large_files_are_read<H: Deployment>() {
+    const LIMIT: Duration = Duration::from_millis(800);
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    record_large(&repo, &ada, "seed", ["old", "o"]).await;
+    let plain = harness.source_control();
+    land_as(&plain, &repo, &ada, "seed", None).await.unwrap();
+    record_large(&repo, &ada, "work", ["new", "n"]).await;
+    // The list and the two chunks of one file.
+    assert!(SlowObjects::EACH * 3 > LIMIT);
+    let outside = Outside::over(&harness, None);
+    let objects = Arc::new(SlowObjects(harness.objects().clone()));
+    let service = over_storing(&harness, objects, harness.landings(), outside.clone())
+        .with_outside_limit(LIMIT, pause);
+
+    let landed = land_as(&service, &repo, &ada, "work", None).await;
+
+    assert_eq!(landed.map(|landed| landed.position), Ok(2));
+    // Reading the repository, then the path before the gate and in it.
+    assert_eq!(outside.asked.load(Ordering::SeqCst), 1 + 1 + 1);
+}
+
+/// An answer past half its limit is asked for again before the commit is written, so that it does
+/// not grow too old meanwhile.
+pub async fn an_answer_past_half_its_limit_is_asked_for_again<H: Deployment>() {
+    // Reading the list twice and the two chunks takes 1.2 s: past the half, and not the whole.
+    const LIMIT: Duration = Duration::from_millis(2200);
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    record_large(&repo, &ada, "work", ["new", "n"]).await;
+    assert!(SlowObjects::EACH * 4 > LIMIT / 2);
+    let outside = Outside::over(&harness, None);
+    let objects = Arc::new(SlowObjects(harness.objects().clone()));
+    let service = over_storing(&harness, objects, harness.landings(), outside.clone())
+        .with_outside_limit(LIMIT, pause);
+
+    land_as(&service, &repo, &ada, "work", None).await.unwrap();
+
+    assert_eq!(outside.asked.load(Ordering::SeqCst), 1 + 1 + 1);
+}
+
+/// One answer that does not come ends the landing at the limit, though it is the only one asked
+/// for.
+pub async fn one_slow_answer_ends_the_landing_at_the_limit<H: Deployment>() {
+    const LIMIT: Duration = Duration::from_millis(300);
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    repo.stage(&ada, &draft("work"), &[("a", "1\n")]).await;
+    let outside = Outside::over(&harness, None);
+    outside.slow.store(60_000, Ordering::SeqCst);
+    let service =
+        over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT, pause);
+
+    let landing = land_as(&service, &repo, &ada, "work", None);
+    let refused = tokio::time::timeout(Duration::from_secs(20), landing).await;
+
+    assert_eq!(refused, Ok(Err(LandError::AnswersTooOld)));
 }
 
 /// The attempt id numbered `n`.
@@ -605,7 +801,8 @@ pub async fn many_paths_are_asked_about_side_by_side<H: Deployment>() {
     stage_all(&repo, &ada, "work", &many(PATHS)).await;
     let outside = Outside::over(&harness, None);
     outside.slow.store(SLOW, Ordering::SeqCst);
-    let service = over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT);
+    let service =
+        over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT, pause);
     assert!(Duration::from_millis(u64::from(SLOW)) * u32::try_from(PATHS).unwrap() > LIMIT);
 
     let landed = land_as(&service, &repo, &ada, "work", None).await;
@@ -636,7 +833,8 @@ pub async fn an_outside_too_slow_for_its_limit_refuses_within_one_round<H: Deplo
 
     let outside = Outside::over(&harness, None);
     outside.slow.store(SLOW, Ordering::SeqCst);
-    let service = over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT);
+    let service =
+        over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT, pause);
     // Longer than either part takes, so that a landing that asks for ever fails the test.
     let ends = round * 8;
     let landing = land_as(&service, &repo, &ada, "work", None);
@@ -663,7 +861,8 @@ pub async fn an_outside_too_slow_for_its_limit_refuses_within_one_round<H: Deplo
         })
     };
     let landings = Between::new(harness.landings(), slowing, nothing());
-    let service = over(&harness, landings.clone(), outside.clone()).with_outside_limit(LIMIT);
+    let service =
+        over(&harness, landings.clone(), outside.clone()).with_outside_limit(LIMIT, pause);
     let slow = land_as(&service, &repo, &ada, "work", None);
     let other = async {
         // Once the other landing holds the gate.

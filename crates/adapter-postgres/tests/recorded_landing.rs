@@ -247,3 +247,18 @@ async fn an_attempt_nobody_can_judge_is_not_known() {
 async fn a_proposals_conflict_names_no_path_the_caller_may_not_read() {
     recorded_landing::a_proposals_conflict_names_no_path_the_caller_may_not_read::<Harness>().await;
 }
+
+#[tokio::test]
+async fn an_answer_does_not_age_while_large_files_are_read() {
+    recorded_landing::an_answer_does_not_age_while_large_files_are_read::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_answer_past_half_its_limit_is_asked_for_again() {
+    recorded_landing::an_answer_past_half_its_limit_is_asked_for_again::<Harness>().await;
+}
+
+#[tokio::test]
+async fn one_slow_answer_ends_the_landing_at_the_limit() {
+    recorded_landing::one_slow_answer_ends_the_landing_at_the_limit::<Harness>().await;
+}

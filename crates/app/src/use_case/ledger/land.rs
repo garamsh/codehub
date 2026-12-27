@@ -381,10 +381,6 @@ async fn attempt(
             Err(LandError::AttemptReused)
         };
     }
-    let allowed = judge
-        .allow(&grounds, read, &staged.changes.keys().collect())
-        .instrument(tracing::info_span!("landing.allow"))
-        .await?;
     let main = grounds.main.map(address).transpose()?;
     let rebased = rebase(
         objects,
@@ -425,6 +421,12 @@ async fn attempt(
     let added = added_objects(objects, repository, &changeset).await?;
     let new = new_commit(log, derived, repository, &changeset, added)
         .instrument(tracing::info_span!("landing.derive_trees"))
+        .await?;
+    // Last before the commit is written, so that an outside's answers do not grow old while files
+    // are read, merged and hashed.
+    let allowed = judge
+        .allow(&grounds, read, &staged.changes.keys().collect())
+        .instrument(tracing::info_span!("landing.allow"))
         .await?;
     let mut record = records::Landing {
         work,

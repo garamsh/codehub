@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::future::Future;
+use std::future::{self, Future};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,7 @@ use crate::port::driving::workspaces::source_control::{
 };
 use crate::use_case::checks::tree_checks::{definitions_by_folder, tree_files};
 use crate::use_case::checks::visibility::Reader;
+use crate::use_case::environment::Pause;
 use crate::use_case::index::blame::file_blame;
 use crate::use_case::index::browsing::{
     Readable, changed_files, changeset_info, changesets, folder as folder_entries,
@@ -73,6 +74,7 @@ use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::ledger::landing_gates::LandingGates;
 use crate::use_case::ledger::proposal_refs::Proposing;
 use crate::use_case::ledger::release_refs::Releasing;
+use crate::use_case::organisation::relay::within;
 use crate::use_case::organisation::{
     allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
     require_paths,
@@ -202,8 +204,18 @@ struct Writing<'a> {
     principal: Id,
     /// How long an outside's answer is used, from when it was asked.
     limit: Duration,
-    /// The paths an outside allowed, each with when that was asked.
-    answers: Mutex<BTreeMap<Path, Answer>>,
+    /// How the wait for them is ended.
+    pause: Pause,
+    answers: Mutex<Answers>,
+}
+
+/// What an outside answered for one landing.
+#[derive(Default)]
+struct Answers {
+    /// The paths it allowed, each with when that was asked.
+    allowed: BTreeMap<Path, Answer>,
+    /// How long it took over the last it was asked.
+    asking: Duration,
 }
 
 /// When an outside was asked about a path it allowed.
@@ -221,7 +233,7 @@ const ASKED_TOGETHER: usize = 16;
 const QUESTIONS_AT_ONCE: usize = 8;
 
 impl Writing<'_> {
-    fn answers(&self) -> MutexGuard<'_, BTreeMap<Path, Answer>> {
+    fn answers(&self) -> MutexGuard<'_, Answers> {
         self.answers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -238,30 +250,38 @@ impl Writing<'_> {
         .await
     }
 
+    /// The answers of `asking`, unless they take as long as an answer is used: the first would be
+    /// too old by then, and whoever waits for the gate would wait on.
+    async fn in_time(
+        &self,
+        paths: usize,
+        asking: impl Future<Output = Result<(), LandError>>,
+    ) -> Result<(), LandError> {
+        let started = Instant::now();
+        let answered = within(asking, (self.pause)(self.limit)).await;
+        self.answers().asking = started.elapsed();
+        answered.unwrap_or_else(|| Err(self.too_old(paths, started)))
+    }
+
     /// Asks whether the caller may write each of `paths`. An outside is asked a few at a time and
-    /// side by side, and when is kept of each; `again` says that the landing holds the gate.
+    /// side by side, and when is kept of each it allows; `again` says that the landing holds the
+    /// gate.
     ///
     /// # Errors
     ///
-    /// [`AccessError::PathsDenied`] naming every path denied, [`LandError::AnswersTooOld`] where
-    /// the first answers grow too old before the last are given, and the outside's failure.
+    /// [`AccessError::PathsDenied`] naming every path denied, and the outside's failure.
     async fn ask(&self, paths: &[&Path], again: bool) -> Result<(), LandError> {
         if paths.is_empty() || self.authorisation.decides_by_grants() {
             return Ok(self.require(paths).await?);
         }
-        let started = Instant::now();
         let questions: Vec<_> = paths
             .chunks(ASKED_TOGETHER)
             .map(|together| async move {
-                // The first answer of this round is too old by now, so the rest are of no use.
-                if started.elapsed() >= self.limit {
-                    return Err(self.too_old(paths.len()));
-                }
                 let asked = Instant::now();
                 match self.require(together).await {
                     Ok(()) => Ok((asked, together, BTreeSet::new())),
                     Err(AccessError::PathsDenied { paths, .. }) => Ok((asked, together, paths)),
-                    Err(error) => Err(error.into()),
+                    Err(error) => Err(error),
                 }
             })
             .collect();
@@ -272,43 +292,66 @@ impl Writing<'_> {
         let mut denied = BTreeSet::new();
         let mut answers = self.answers();
         for (asked, together, refused) in answered {
-            answers.extend(
+            answers.allowed.extend(
                 together
                     .iter()
+                    .filter(|path| !refused.contains(**path))
                     .map(|path| ((*path).clone(), Answer { asked, again })),
             );
             denied.extend(refused);
         }
         drop(answers);
-        if !denied.is_empty() {
-            return Err(AccessError::PathsDenied {
+        if denied.is_empty() {
+            Ok(())
+        } else {
+            Err(AccessError::PathsDenied {
                 access: Access::Write,
                 paths: denied,
             }
-            .into());
+            .into())
         }
-        if started.elapsed() >= self.limit {
-            return Err(self.too_old(paths.len()));
-        }
-        Ok(())
     }
 
-    /// The refusal of a landing of `paths` paths whose answers do not stay good until it is made,
-    /// told to the operator, who alone can change that.
-    fn too_old(&self, paths: usize) -> LandError {
+    /// The refusal of a landing of `paths` paths whose answers, the first of them asked at `first`,
+    /// do not stay good until it is made, told to the operator, who alone can change that.
+    fn too_old(&self, paths: usize, first: Instant) -> LandError {
+        let age = first.elapsed();
+        let asking = self.answers().asking;
         tracing::warn!(
             paths,
             limit_seconds = self.limit.as_secs_f64(),
-            "the decision point's answers for a landing grow too old before the landing is made: \
-             raise CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS, or set CODEHUB_AUTHZEN_EVALUATIONS where \
-             the decision point takes many questions in one request"
+            age_seconds = age.as_secs_f64(),
+            asking_seconds = asking.as_secs_f64(),
+            "a landing is refused, since the answers that allow it grow too old before it is made: \
+             {}",
+            what_to_change(age, asking)
         );
         LandError::AnswersTooOld
     }
 
+    /// Asks again about those of `paths` whose answers would not last until the commit is written:
+    /// the ones older than half the limit, each once, so that the landing holds the gate no longer
+    /// than one round of asking takes.
+    async fn renew(&self, paths: &BTreeSet<&Path>) -> Result<(), LandError> {
+        loop {
+            let old: Vec<&Path> = {
+                let answers = self.answers();
+                let old = |path: &&Path| {
+                    answers.allowed.get(*path).is_none_or(|answer| {
+                        !answer.again && answer.asked.elapsed() >= self.limit / 2
+                    })
+                };
+                paths.iter().copied().filter(old).collect()
+            };
+            if old.is_empty() {
+                return Ok(());
+            }
+            self.ask(&old, true).await?;
+        }
+    }
+
     /// What allows the caller to write `paths`: codehub's own grants as `grounds`, read by `read`,
-    /// hold them, or the answers of an outside. Of those the ones too old to land by are asked for
-    /// again, each once, so that the landing holds the gate no longer than asking them all takes.
+    /// hold them, or the answers of an outside.
     async fn allow(
         &self,
         grounds: &Grounds,
@@ -333,28 +376,12 @@ impl Writing<'_> {
                 answers_until: None,
             });
         }
-        let answers = loop {
-            let answers = self.answers().clone();
-            let old: Vec<&Path> = paths
-                .iter()
-                .copied()
-                .filter(|path| {
-                    answers
-                        .get(*path)
-                        .is_none_or(|answer| answer.asked.elapsed() >= self.limit)
-                })
-                .collect();
-            if old.is_empty() {
-                break answers;
-            }
-            if old
-                .iter()
-                .any(|path| answers.get(*path).is_some_and(|answer| answer.again))
-            {
-                return Err(self.too_old(paths.len()));
-            }
-            self.ask(&old, true).await?;
-        };
+        self.in_time(paths.len(), self.renew(paths)).await?;
+        let answers = self.answers().allowed.clone();
+        let first = answers.values().map(|answer| answer.asked).min();
+        if let Some(first) = first.filter(|first| first.elapsed() >= self.limit) {
+            return Err(self.too_old(paths.len(), first));
+        }
         let resource = body::Resource {
             kind: Text::from("repository"),
             id: Text::from(format!("{}/{}", self.organisation, self.name).as_str()),
@@ -399,14 +426,37 @@ impl Writing<'_> {
             return Err(AccessError::RepositoryNotFound(self.repository).into());
         }
         let mut answers = self.answers();
-        let Some(oldest) = answers.values().min_by_key(|answer| answer.asked).copied() else {
+        let Some(oldest) = answers
+            .allowed
+            .values()
+            .min_by_key(|answer| answer.asked)
+            .copied()
+        else {
             return Ok(());
         };
         if oldest.again {
-            return Err(self.too_old(answers.len()));
+            let paths = answers.allowed.len();
+            drop(answers);
+            return Err(self.too_old(paths, oldest.asked));
         }
-        answers.retain(|_, answer| answer.asked != oldest.asked);
+        answers
+            .allowed
+            .retain(|_, answer| answer.asked != oldest.asked);
         Ok(())
+    }
+}
+
+/// What an operator changes where the answers a landing rests on are `age` old, of which asking
+/// the outside took `asking`.
+fn what_to_change(age: Duration, asking: Duration) -> &'static str {
+    if asking >= age / 2 {
+        "asking the decision point takes most of the time; raise \
+         CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS, or set CODEHUB_AUTHZEN_EVALUATIONS where it takes \
+         many questions in one request"
+    } else {
+        "reading and writing the landing's files takes most of the time, and not the decision \
+         point; look at the object store and the database, or raise \
+         CODEHUB_AUTHZEN_ANSWER_LIMIT_SECONDS"
     }
 }
 
@@ -579,6 +629,8 @@ pub struct SourceControlService<P = NoAfterLanding> {
     attempts: LandingAttempts,
     /// How long an outside's answer is used for a landing, from when it was asked.
     outside_limit: Duration,
+    /// How the wait for its answers is ended at that limit.
+    pause: Pause,
     /// How long a workspace is held without a record; `None` where it never expires.
     idle_expiry: Option<Duration>,
     /// Whether `propose` lets a caller that may not write work in its draft (ADR 0105).
@@ -630,6 +682,7 @@ impl SourceControlService {
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::new(LandingAttempts::DEFAULT),
             outside_limit: OUTSIDE_LIMIT,
+            pause: |_| Box::pin(future::pending()),
             idle_expiry: None,
             proposers_draft: false,
             after_landing: NoAfterLanding,
@@ -647,11 +700,13 @@ impl<P> SourceControlService<P> {
     }
 
     /// This source control landing by no answer of an outside asked longer than `limit` ago (ADR
-    /// 0117); until this is called, than [`OUTSIDE_LIMIT`].
+    /// 0117), and waiting no longer than that, by `pause`, for its answers. Until this is called
+    /// the limit is [`OUTSIDE_LIMIT`], and the wait has none.
     #[must_use]
-    pub fn with_outside_limit(self, limit: Duration) -> Self {
+    pub fn with_outside_limit(self, limit: Duration, pause: Pause) -> Self {
         Self {
             outside_limit: limit,
+            pause,
             ..self
         }
     }
@@ -725,6 +780,7 @@ impl<P> SourceControlService<P> {
             max_file_size,
             attempts,
             outside_limit,
+            pause,
             idle_expiry,
             proposers_draft,
             gates,
@@ -750,6 +806,7 @@ impl<P> SourceControlService<P> {
             max_file_size,
             attempts,
             outside_limit,
+            pause,
             idle_expiry,
             proposers_draft,
             after_landing,
@@ -1459,12 +1516,16 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             repository,
             principal,
             limit: self.outside_limit,
-            answers: Mutex::new(BTreeMap::new()),
+            pause: self.pause,
+            answers: Mutex::default(),
         };
         // Of a draft that changes nothing this asks no path, so it is refused for that and not
         // for want of a permission.
         let paths: Vec<&Path> = staged.changes.keys().collect();
-        let refused = match writing.ask(&paths, false).await {
+        let refused = match writing
+            .in_time(paths.len(), writing.ask(&paths, false))
+            .await
+        {
             Err(error) => Some(error),
             Ok(()) if paths.is_empty() => Some(LandError::NothingChanged),
             Ok(()) => None,
@@ -1937,5 +1998,19 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
     ) -> Result<(), SourceControlError> {
         self.require_propose(caller, repository).await?;
         Ok(self.proposing().delete(repository, name, expected).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_operator_is_told_which_side_the_time_goes_to() {
+        let seconds = Duration::from_secs;
+        let asking = what_to_change(seconds(60), seconds(50));
+        assert!(asking.starts_with("asking the decision point"), "{asking}");
+        let files = what_to_change(seconds(60), seconds(1));
+        assert!(files.starts_with("reading and writing"), "{files}");
     }
 }

@@ -306,6 +306,7 @@ pub trait Deployment: Sized + Send + Sync {
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             attempts: LandingAttempts::default(),
             outside_limit: OUTSIDE_LIMIT,
+            pause: |time| Box::pin(tokio::time::sleep(time)),
             lease: LEASE,
             idle_expiry: None,
             spiffe: SPIFFE_GRANTS.parse().unwrap(),

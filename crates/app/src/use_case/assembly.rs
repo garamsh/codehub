@@ -37,7 +37,7 @@ use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
 use crate::use_case::checks::secrets::{JobSecretVault, SecretsAdapters, SecretsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
-use crate::use_case::environment::BackgroundEnvironment;
+use crate::use_case::environment::{BackgroundEnvironment, Pause};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::organisation::administration::Administration;
 use crate::use_case::organisation::authentication::AuthenticationService;
@@ -112,6 +112,8 @@ pub struct Assembly {
     pub attempts: LandingAttempts,
     /// How long an outside's answer is used for a landing, from when it was asked (ADR 0117).
     pub outside_limit: Duration,
+    /// How the wait for an outside's answers is ended at that limit.
+    pub pause: Pause,
     /// How long a claim or a heartbeat holds a job, in seconds.
     pub lease: i64,
     /// How long a workspace is held without a record before it expires; `None` where expiry is
@@ -236,7 +238,7 @@ impl Assembly {
         )
         .with_collection_marks(Arc::clone(&self.marks))
         .with_landing_attempts(self.attempts)
-        .with_outside_limit(self.outside_limit)
+        .with_outside_limit(self.outside_limit, self.pause)
         .with_max_file_size(self.max_file_size)
         .with_idle_expiry(self.idle_expiry)
         .with_proposers_drafting(self.administration == Administration::BuiltIn)
