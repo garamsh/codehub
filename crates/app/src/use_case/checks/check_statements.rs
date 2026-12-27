@@ -20,7 +20,6 @@ use ledger::port::driven::ledger::{ChangeHistory, Ledger, LedgerError};
 
 use crate::domain::checks::check::CheckKey;
 use crate::domain::checks::job::{Job, JobState};
-use crate::domain::organisation::name::CheckName;
 use crate::domain::store::address::Address;
 use crate::port::driven::checks::unstated_jobs::UnstatedJobs;
 use crate::use_case::environment::BackgroundEnvironment;
@@ -40,15 +39,20 @@ pub struct CheckStatements<E> {
     environment: Arc<E>,
 }
 
+/// Whether `job` stands for definitions that could not be read, rather than for a check. A check
+/// is keyed before it is queued, so one that failed has a key, and only such a job fails with none.
+/// Its name does not tell: a check may be given any name.
+fn defines_no_check(job: &Job) -> bool {
+    job.state == JobState::Failed && job.key.is_none()
+}
+
 /// What `job` concluded; none for a job with no conclusion. A job that failed without its command
 /// exiting with another code than 0 ran no check to an answer.
 fn conclusion(job: &Job) -> Option<Conclusion> {
     match job.state {
         JobState::Passed | JobState::Cached => Some(Conclusion::Passed),
         JobState::Failed => Some(match job.exit_code {
-            Some(code) if code != 0 && job.check.name != CheckName::unreadable() => {
-                Conclusion::Failed
-            }
+            Some(code) if code != 0 => Conclusion::Failed,
             _ => Conclusion::CouldNotRun,
         }),
         JobState::TimedOut => Some(Conclusion::TimedOut),
@@ -78,7 +82,7 @@ fn content(job: &Job, conclusion: Conclusion) -> Content {
             .collect();
         Text::new(folder.join(&b'/'))
     });
-    let read = job.check.name != CheckName::unreadable();
+    let read = !defines_no_check(job);
     Content {
         conclusion: Some(Spelled::from(conclusion)),
         check: read.then(|| Text::new(job.check.name.to_string().into_bytes())),
@@ -289,7 +293,11 @@ mod tests {
             changeset: Address::of(b"changeset"),
             check,
             state,
-            key: None,
+            key: Some(CheckKey::new(
+                &CheckDefinition::unreadable(&Prefix::whole(), &"checks".parse().unwrap()),
+                &[],
+                &[],
+            )),
             output_tree: None,
             runner: None,
             exit_code,

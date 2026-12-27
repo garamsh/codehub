@@ -21,7 +21,7 @@ use crate::domain::ledger::changeset::{Change, Changeset};
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
 use crate::domain::store::file::File;
-use crate::domain::store::path::Path;
+use crate::domain::store::path::{Path, Prefix};
 use crate::domain::workspaces::draft::{Draft, Instance};
 use crate::port::driven::checks::check_definitions::CheckDefinitions;
 use crate::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
@@ -40,8 +40,8 @@ use crate::port::driving::organisation::AccessError;
 use crate::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::checks::last_green::move_refs;
 use crate::use_case::checks::tree_checks::{
-    DefinitionsError, Files, Resolved, Unreadable, definitions_by_folder, read_definitions,
-    resolve, tree_files,
+    DefinitionsError, Files, Resolved, definitions_by_folder, read_definitions, resolve,
+    tree_files, unreadable_folders,
 };
 use crate::use_case::checks::visibility::declaring_file;
 use crate::use_case::index::read_file::file_at;
@@ -433,8 +433,10 @@ impl PostLandChecks {
         ))
     }
 
-    /// Records the checks `landed` defines as waiting and resolves them. Returns the failed job recorded where the definitions could not be read, which the caller is to
-    /// revert for; `None` otherwise.
+    /// Records the checks `landed` defines as waiting and resolves them. Where definitions cannot
+    /// be read, records instead a failed job for each folder at fault, and returns that of a folder
+    /// whose definitions `landed`'s first parent could read or did not have, which the caller is to
+    /// revert for; `None` otherwise, as where the fault was there before `landed`.
     async fn queue(
         &self,
         repository: RepositoryId,
@@ -453,7 +455,6 @@ impl PostLandChecks {
             check,
         };
 
-        let file = adapters.definitions.file();
         let root = adapters.derived.root(repository, landed).await?;
         let files = tree_files(&*adapters.derived, repository, root).await?;
         let definitions = match read_definitions(
@@ -466,13 +467,28 @@ impl PostLandChecks {
         {
             Ok(definitions) => definitions,
             Err(DefinitionsError::Objects(error)) => return Err(error.into()),
-            Err(DefinitionsError::Unreadable(Unreadable { folder, reason })) => {
-                let unreadable = job(CheckDefinition::unreadable(&folder, file));
-                let failed = adapters
-                    .planning
-                    .record_failed(unreadable, reason.into_bytes())
-                    .await?;
-                return Ok(Some(failed));
+            Err(DefinitionsError::Unreadable(_)) => {
+                let faults = unreadable_folders(
+                    &*adapters.objects,
+                    &*adapters.definitions,
+                    repository,
+                    &files,
+                )
+                .await?;
+                let before = self.unreadable_before(repository, landed).await?;
+                let file = adapters.definitions.file();
+                let mut broken = None;
+                for (folder, reason) in faults {
+                    let unreadable = job(CheckDefinition::unreadable(&folder, file));
+                    let failed = adapters
+                        .planning
+                        .record_failed(unreadable, reason.into_bytes())
+                        .await?;
+                    if !before.contains_key(&folder) {
+                        broken.get_or_insert(failed);
+                    }
+                }
+                return Ok(broken);
             }
         };
 
@@ -482,6 +498,29 @@ impl PostLandChecks {
             .await?;
         self.progress(repository, landed).await?;
         Ok(None)
+    }
+
+    /// The folders whose check definitions the first parent of `landed` could not read either,
+    /// none where it has no parent.
+    async fn unreadable_before(
+        &self,
+        repository: RepositoryId,
+        landed: Address,
+    ) -> Result<BTreeMap<Prefix, String>, QueueChecksError> {
+        let adapters = &self.adapters;
+        let changeset = adapters.log.get(repository, landed).await?;
+        let Some(parent) = changeset.parents.first() else {
+            return Ok(BTreeMap::new());
+        };
+        let root = adapters.derived.root(repository, *parent).await?;
+        let files = tree_files(&*adapters.derived, repository, root).await?;
+        Ok(unreadable_folders(
+            &*adapters.objects,
+            &*adapters.definitions,
+            repository,
+            &files,
+        )
+        .await?)
     }
 
     /// Where the blocking check `job` has failed or timed out, reverts its changeset on `main`:

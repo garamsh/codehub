@@ -73,6 +73,15 @@ A job that ends with a conclusion is one `check` statement on the version its ch
 
 A command a signal ended while the job's agent lived is reported with 128 and the signal, and so `failed`.
 
+### Definitions that cannot be read
+
+A follower that was stopped finds a broken check file in every changeset that landed on it, and those broke nothing.
+
+- **Each folder at fault has one failed job** of its own, about that folder, and so a statement with its `path`; who may read the folder's check file is shown it.
+- **Such a job says of itself that it is one**: it failed and has no key, which a check that was queued has. A name cannot say it, since a check may be given any name, and no column is added for it.
+- **A changeset is reverted only for a folder its first parent could read or did not have.** One that landed on a fault is not reverted for it; one that breaks another folder is reverted for that one.
+- **Such a changeset runs no check of its own.** The revert's changeset holds what it changed and is planned as any landing's, so its checks run there; where the revert lands nothing, none runs until a landing on `main` can be read again.
+
 **What this supersedes:** nothing. ADR 0076's entry, superseded by ADR 0114 and ADR 0118, is still written for the one version said above.
 
 ## Consequences

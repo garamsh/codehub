@@ -159,14 +159,14 @@ where
     );
 }
 
-/// Definitions nobody could read are stated as a check that could not run, naming no check.
+/// Definitions nobody could read are stated as a check that could not run, naming no check, about
+/// the folder that declares them.
 pub async fn unreadable_definitions_are_stated_as_could_not_run<H: RunnerDeployment>()
 where
     H::Planning: UnstatedJobs,
 {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
-    let repo = harness.repository(&ada, "acme").await;
     let broken = "not a check file";
     harness.teach(
         broken,
@@ -176,10 +176,56 @@ where
         }),
     );
     let file = harness.definitions().file().to_string();
-    let name = draft("broken");
-    repo.stage(&ada, &name, &[(&file, broken)]).await;
-    let landed = repo.land(&ada, &name, "broken").await.unwrap();
-    harness.follow().await;
+    for (organisation, at, path) in [
+        ("acme", file.clone(), None),
+        ("other", format!("svc/{file}"), Some(Text::from("svc"))),
+    ] {
+        let repo = harness.repository(&ada, organisation).await;
+        let name = draft("broken");
+        repo.stage(&ada, &name, &[(&at, broken)]).await;
+        let landed = repo.land(&ada, &name, "broken").await.unwrap();
+        harness.follow().await;
+
+        assert!(
+            statements(&harness, harness.planning().clone())
+                .pass()
+                .await
+        );
+
+        let said = said(&repo, landed).await;
+        let [statement] = said.as_slice() else {
+            panic!("one statement, not {said:?}");
+        };
+        assert_eq!(conclusion_of(statement), "could_not_run");
+        assert_eq!(statement.given.content.check, None);
+        assert_eq!(statement.given.content.definition, None);
+        assert_eq!(statement.given.content.path, path);
+    }
+}
+
+/// A check may bear the name that stands for unreadable definitions, and is stated as any check.
+pub async fn a_check_named_checks_file_is_stated_as_any_check<H: RunnerDeployment>()
+where
+    H::Planning: UnstatedJobs,
+{
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
+    let specs = [check("checks-file").non_blocking()];
+    let landed = land_checks(&repo, &ada, "checks", &specs).await;
+    let claimed = harness.jobs().claim(&bot, 0).await.unwrap().unwrap();
+    harness
+        .jobs()
+        .report(
+            &bot,
+            claimed.job.id,
+            result(Outcome::Failed, Some(1), "broken"),
+            Produced::default(),
+            0,
+        )
+        .await
+        .unwrap();
 
     assert!(
         statements(&harness, harness.planning().clone())
@@ -191,9 +237,12 @@ where
     let [statement] = said.as_slice() else {
         panic!("one statement, not {said:?}");
     };
-    assert_eq!(conclusion_of(statement), "could_not_run");
-    assert_eq!(statement.given.content.check, None);
-    assert_eq!(statement.given.content.definition, None);
+    assert_eq!(conclusion_of(statement), "failed");
+    assert_eq!(
+        statement.given.content.check,
+        Some(Text::from("checks-file"))
+    );
+    assert!(statement.given.content.definition.is_some());
 }
 
 /// A changeset `main` moved to without a record has no version, and nothing is said of it.

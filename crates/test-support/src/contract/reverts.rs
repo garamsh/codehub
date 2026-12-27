@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use crate::contract::landings::Refusing;
 use crate::contract::runner_deployment::{
-    LEASE, RunnerDeployment, Spec, check, land, land_checks, organisation, runner, text,
+    LEASE, RunnerDeployment, Spec, check, land, land_checks, land_checks_in, organisation, runner,
+    text,
 };
 use crate::contract::{Repo, draft};
 use app::domain::checks::job::{
@@ -17,6 +18,7 @@ use app::domain::checks::runner::RegistrationId;
 use app::domain::ledger::changeset::Changeset;
 use app::domain::organisation::principal::Caller;
 use app::domain::store::address::Address;
+use app::domain::store::path::{Path, Prefix};
 use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::runner_registry::RunnerRegistry;
@@ -639,6 +641,120 @@ pub async fn a_landing_with_unreadable_definitions_is_reverted<H: RunnerDeployme
     assert_eq!(repo.read(&file).await, None);
     let job = job_of(&repo, &ada, bad, "checks-file").await;
     assert_eq!(job.revert, Some(Revert::Landed(reverted)));
+}
+
+/// Teaches the harness a check file that cannot be parsed, and returns its body.
+fn broken_check_file<H: RunnerDeployment>(harness: &H) -> &'static str {
+    let broken = "[[check]\nthis is not a check file\n";
+    harness.teach(
+        broken,
+        Err(CheckFileError::Syntax {
+            line: 1,
+            description: "not a check file".to_owned(),
+        }),
+    );
+    broken
+}
+
+/// The paths of the check files of each of `folders`, the whole repository for the empty one.
+fn check_files<H: RunnerDeployment>(harness: &H, folders: [&str; 2]) -> [String; 2] {
+    let file = harness.definitions().file().to_string();
+    folders.map(|folder| format!("{folder}/{file}"))
+}
+
+/// The one job of `jobs` for the folder `folder`.
+fn of_folder<'a>(jobs: &'a [Job], folder: &str) -> &'a Job {
+    let folder = Prefix::from(folder.parse::<Path>().unwrap());
+    jobs.iter().find(|job| job.check.folder == folder).unwrap()
+}
+
+/// What lands on a check file that cannot be read, before the checks have followed `main` to it,
+/// broke nothing and is not reverted.
+pub async fn only_the_landing_that_broke_a_check_file_is_reverted<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("a", BASE)]).await.unwrap();
+    let file = harness.definitions().file().to_string();
+    let broken = broken_check_file(&harness);
+    let bad = land_plain(&repo, &ada, "broken", &[(&file, broken)]).await;
+    let one = land_plain(&repo, &ada, "one", &[("b", "b\n")]).await;
+    let two = land_plain(&repo, &ada, "two", &[("c", "c\n")]).await;
+
+    harness.follow().await;
+
+    let reverted = repo.main().await.unwrap();
+    let landed = changeset(&repo, reverted).await;
+    assert_eq!(landed.parents, [two]);
+    assert_eq!(landed.message, format!("Revert {bad}"));
+    assert_eq!(repo.read(&file).await, None);
+    assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
+    assert_eq!(repo.read("c").await.as_deref(), Some("c\n"));
+    let job = job_of(&repo, &ada, bad, "checks-file").await;
+    assert_eq!(job.revert, Some(Revert::Landed(reverted)));
+    for innocent in [one, two] {
+        let job = job_of(&repo, &ada, innocent, "checks-file").await;
+        assert_eq!(job.state, JobState::Failed);
+        assert_eq!(job.revert, None);
+    }
+}
+
+/// Each landing that breaks the check file of a folder is reverted, though another's was broken
+/// already, and what lands on both is not.
+pub async fn each_landing_that_broke_a_folders_check_file_is_reverted<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    land(&repo, &ada, "base", &[("a", BASE)]).await.unwrap();
+    let broken = broken_check_file(&harness);
+    let [left, right] = check_files(&harness, ["left", "right"]);
+    let first = land_plain(&repo, &ada, "left", &[(&left, broken)]).await;
+    let second = land_plain(&repo, &ada, "right", &[(&right, broken)]).await;
+    let innocent = land_plain(&repo, &ada, "innocent", &[("b", "b\n")]).await;
+
+    harness.follow().await;
+
+    assert_eq!(repo.read(&left).await, None);
+    assert_eq!(repo.read(&right).await, None);
+    assert_eq!(repo.read("b").await.as_deref(), Some("b\n"));
+    let firsts = jobs(&repo, &ada, first).await;
+    assert_eq!(firsts.len(), 1);
+    assert!(matches!(
+        of_folder(&firsts, "left").revert,
+        Some(Revert::Landed(_))
+    ));
+    let seconds = jobs(&repo, &ada, second).await;
+    assert_eq!(of_folder(&seconds, "left").revert, None);
+    assert!(matches!(
+        of_folder(&seconds, "right").revert,
+        Some(Revert::Landed(_))
+    ));
+    let after = jobs(&repo, &ada, innocent).await;
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(|job| job.revert.is_none()));
+}
+
+/// A check that needs a check of a folder whose file cannot be read is not a second fault: one
+/// failed job stands for the file, and none for the folder that needs it.
+pub async fn a_need_into_an_unreadable_folder_is_no_second_fault<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let root: &[Spec] = &[const { check("unit").needing(&["//left:lint"]) }];
+    let left: &[Spec] = &[check("lint")];
+    land_checks_in(&repo, &ada, "base", &[("", root), ("left", left)]).await;
+    let broken = broken_check_file(&harness);
+    let [file, _] = check_files(&harness, ["left", "right"]);
+
+    let bad = land_plain(&repo, &ada, "broken", &[(&file, broken)]).await;
+    harness.follow().await;
+
+    let jobs = jobs(&repo, &ada, bad).await;
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert!(matches!(
+        of_folder(&jobs, "left").revert,
+        Some(Revert::Landed(_))
+    ));
 }
 
 /// A runner that reports it enforced the timeout, with no exit code, ends a blocking job timed out

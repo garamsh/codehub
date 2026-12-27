@@ -121,6 +121,11 @@ async fn unreadable_definitions_are_stated_as_could_not_run() {
 }
 
 #[tokio::test]
+async fn a_check_named_checks_file_is_stated_as_any_check() {
+    statements::a_check_named_checks_file_is_stated_as_any_check::<Harness>().await;
+}
+
+#[tokio::test]
 async fn nothing_is_stated_of_a_changeset_that_arrived_without_a_record() {
     statements::nothing_is_stated_of_a_changeset_that_arrived_without_a_record::<Harness>().await;
 }
