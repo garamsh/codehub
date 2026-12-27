@@ -63,6 +63,7 @@ How the server is run in production: what bounds a process under load, what it r
 - **A draft pull request runs none of them:** each job is skipped, and marking the pull request ready runs them. GitHub reports a skipped job as successful and does not merge a draft.
 - **`ci` runs on every pull request that is ready.** `images` and `garam-e2e` do not start for one that changes only paths their run does not read, which each workflow lists under `paths-ignore`; a path not listed runs them, and a push is not filtered.
 - **Neither `images` nor `garam-e2e` can be a required status check as they stand:** GitHub leaves the check of a workflow skipped by a path filter pending, which would block the merge.
+- **`images` builds each image in a job of its own,** and the last job, also named `images`, fails unless every job succeeded and every image of `make images` was built by one of them.
 - **Dependabot groups the minor and patch versions of each ecosystem** into one pull request and leaves a major version its own (`.github/dependabot.yml`).
 
 ## Built

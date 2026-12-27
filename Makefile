@@ -176,6 +176,12 @@ images:
 		test "$$user" != root; \
 	done
 
+# Fails where an image of IMAGES is not among RAN, the images the jobs of the images workflow built.
+.PHONY: images-covered
+images-covered:
+	@echo "images-covered: make images builds $(words $(IMAGES)) images ($(IMAGES)); the jobs built: $(RAN)"
+	@test -z "$(strip $(filter-out $(RAN),$(IMAGES)))" || { echo "images-covered: no job built: $(filter-out $(RAN),$(IMAGES))"; exit 1; }
+
 # The one list of what `ci` runs. The ci workflow runs these targets in jobs that run at once, and
 # `ci-covered` fails where one of them is in none of RAN, the targets those jobs ran.
 CI_COMPILE := lint format build
