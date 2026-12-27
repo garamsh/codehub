@@ -83,6 +83,17 @@ async function everyPage<T>(
 	return all;
 }
 
+/** The author text of the changes of the person signed in, `<issuer> <subject>`. */
+export function ownIdentity(api: Api): Promise<string> {
+	return getJson(api, "principal", parseIdentity);
+}
+
+/** `body` of `/web/api/principal` as an author text. */
+function parseIdentity(body: unknown): string {
+	const own = record(body, "principal");
+	return `${text(own.issuer, "issuer")} ${text(own.subject, "subject")}`;
+}
+
 /** The organisations the caller sees. */
 export function organisations(api: Api): Promise<string[]> {
 	return everyPage(api, "orgs", "orgs", (value) =>
@@ -230,6 +241,90 @@ export async function pathChangesets(
 		from = `&cursor=${encodeURIComponent(page.next)}`;
 	}
 	return all;
+}
+
+/** One page of history: the changesets that changed `path`, or any path where it is empty,
+ * newest first, as of `at`, or of `main` where it is null. */
+export function historyPage(
+	api: Api,
+	org: string,
+	repo: string,
+	path: string,
+	at: string | null,
+	cursor: string | null,
+): Promise<{ changesets: Changeset[]; next: string | null }> {
+	const query = new URLSearchParams({ limit: "30" });
+	if (path) {
+		query.set("path", path);
+	}
+	// A cursor already names where the listing started.
+	if (cursor) {
+		query.set("cursor", cursor);
+	} else if (at) {
+		query.set("at", at);
+	}
+	return getJson(api, `${repoPath(org, repo)}/changesets?${query}`, (body) => {
+		const answer = record(body, "changesets");
+		return {
+			changesets: list(answer.changesets, "changesets", parseChangeset),
+			next: optionalText(answer.next, "next"),
+		};
+	});
+}
+
+/** One file of what a changeset changed. */
+export interface FileChange {
+	path: string;
+	status: "added" | "modified" | "deleted";
+	/** The difference: unified text, or why there is none here. */
+	diff:
+		| { type: "lines"; unified: string }
+		| { type: "binary" | "kind" | "omitted" };
+	added: number | null;
+	removed: number | null;
+}
+
+/** What a changeset changed against its first parent: every file, or `path` alone, whole. */
+export function changedFiles(
+	api: Api,
+	org: string,
+	repo: string,
+	id: string,
+	path?: string,
+): Promise<FileChange[]> {
+	const query = path ? `?path=${encodeURIComponent(path)}` : "";
+	return getJson(
+		api,
+		`${repoPath(org, repo)}/changesets/${encodeURIComponent(id)}/diff${query}`,
+		(body) => list(record(body, "diff").diffs, "diffs", parseFileChange),
+	);
+}
+
+function parseFileChange(body: unknown): FileChange {
+	const value = record(body, "file change");
+	const status = value.status;
+	if (status !== "added" && status !== "modified" && status !== "deleted") {
+		throw new Error("status is none of the three");
+	}
+	return {
+		path: text(value.path, "path"),
+		status,
+		diff: parseDifference(value.diff),
+		added: optionalNumber(value.added, "added"),
+		removed: optionalNumber(value.removed, "removed"),
+	};
+}
+
+function parseDifference(body: unknown): FileChange["diff"] {
+	const value = record(body, "diff");
+	const type = value.type;
+	if (type === "lines") {
+		return { type, unified: text(value.unified, "unified") };
+	}
+	if (type !== "binary" && type !== "kind" && type !== "omitted") {
+		throw new Error("diff.type is none of the four");
+	}
+	return { type };
 }
 
 /** The names in the folder `path` of a changeset, folders first. */

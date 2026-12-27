@@ -14,6 +14,24 @@ export type Route =
 			/** Whether a file shows who changed each line. */
 			blame: boolean;
 	  }
+	| {
+			kind: "history";
+			org: string;
+			repo: string;
+			/** The folder or file whose changes are listed; empty for the whole repository. */
+			path: string;
+			at: string | null;
+			/** Where the page of the list shown starts, null for the newest. */
+			cursor: string | null;
+	  }
+	| {
+			kind: "change";
+			org: string;
+			repo: string;
+			id: string;
+			/** The changed file shown, null for the first. */
+			file: string | null;
+	  }
 	| { kind: "missing" };
 
 /** First segments that are the app's own paths, which no organisation's screen takes. */
@@ -51,14 +69,24 @@ export function parseRoute(path: string, query: string): Route {
 		const blame = parameters.get("view") === "blame";
 		return { kind: "files", org, repo, path: rest.join("/"), at, blame };
 	}
+	if (screen === "history") {
+		const cursor = parameters.get("cursor");
+		return { kind: "history", org, repo, path: rest.join("/"), at, cursor };
+	}
+	const [id] = rest;
+	if (screen === "changes" && id !== undefined && rest.length === 1) {
+		const file = parameters.get("file");
+		return { kind: "change", org, repo, id, file };
+	}
 	return { kind: "missing" };
 }
 
-/** What tells one screen from another: the address without the view, which the screen of the
- * same file changes in place. */
+/** What tells one screen from another: the address without the view of a file and the file of a
+ * changeset shown, which their screen changes in place. */
 export function screenKey(path: string, query: string): string {
 	const parameters = new URLSearchParams(query);
 	parameters.delete("view");
+	parameters.delete("file");
 	return `${path}?${parameters}`;
 }
 
@@ -70,10 +98,27 @@ export function screenTitle(route: Route, org: string | null): string {
 	if (!("repo" in route)) {
 		return org ? `${org} · codehub` : "codehub";
 	}
-	const at = route.at ? ` @ ${route.at.slice(0, 7)}` : "";
-	const view = route.kind === "files" && route.blame ? "수정 이력 · " : "";
-	const path = route.kind === "files" ? `${view}${route.path} · ` : "";
-	return `${path}${route.org}/${route.repo}${at} · codehub`;
+	const at = "at" in route && route.at ? ` @ ${short(route.at)}` : "";
+	return `${subject(route)}${route.org}/${route.repo}${at} · codehub`;
+}
+
+/** What of its repository a screen shows, before the repository's name. */
+function subject(route: Extract<Route, { repo: string }>): string {
+	switch (route.kind) {
+		case "files":
+			return `${route.blame ? "수정 이력 · " : ""}${route.path} · `;
+		case "history":
+			return route.path ? `기록 · ${route.path} · ` : "기록 · ";
+		case "change":
+			return `변경 ${short(route.id)} · `;
+		case "repo":
+			return "";
+	}
+}
+
+/** A changeset's id cut to the part that tells it from others at a glance. */
+function short(id: string): string {
+	return id.replace(/^sha256:/, "").slice(0, 7);
 }
 
 /** A path's segment decoded, or null where it is not percent-encoded text or names no one
@@ -127,6 +172,37 @@ export function blameHref(
 ): string {
 	const version = at ? `&at=${encodeURIComponent(at)}` : "";
 	return `${fileHref(org, repo, path)}?view=blame${version}`;
+}
+
+/** The address of the changes of a repository, or of one folder or file of it. */
+export function historyHref(
+	org: string,
+	repo: string,
+	path: string,
+	at?: string | null,
+	cursor?: string,
+): string {
+	const below = path ? `/${encodePath(path)}` : "";
+	const query = new URLSearchParams();
+	if (at) {
+		query.set("at", at);
+	}
+	if (cursor) {
+		query.set("cursor", cursor);
+	}
+	const page = query.size > 0 ? `?${query}` : "";
+	return `${repoHref(org, repo)}/history${below}${page}`;
+}
+
+/** The address of one changeset's screen, showing `file` where given. */
+export function changeHref(
+	org: string,
+	repo: string,
+	id: string,
+	file?: string,
+): string {
+	const shown = file ? `?file=${encodeURIComponent(file)}` : "";
+	return `${repoHref(org, repo)}/changes/${encodeURIComponent(id)}${shown}`;
 }
 
 /** `?at=` of `at`, or nothing. */

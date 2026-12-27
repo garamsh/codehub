@@ -229,6 +229,20 @@ export interface Answers {
 	files?: Record<string, { body: string | Buffer; status?: number }>;
 }
 
+/** The address of the changeset whose difference the fixtures answer. */
+export const LANDED = address(500);
+
+/** The difference of that changeset's first file. */
+const UNIFIED = `@@ -18,3 +18,4 @@
+ /// <script>window.ran = 1</script>
+-const OLD: i32 = 1;
++const NEW: i32 = 2;
++const MORE: i32 = 3;
+ fn main() {}
+@@ -97 +98 @@
+ }
+`;
+
 /** Answers `/web/api/` and `/web/content/` of `page` with the drawings' data. The folders:
  * `void` is empty, `docs/big` holds 5000 files. Organisation `locked` answers 403. */
 export async function answerApi(page: Page, answers: Answers = {}) {
@@ -262,6 +276,9 @@ export async function answerApi(page: Page, answers: Answers = {}) {
 /** The body of `path`, null where it is forbidden, undefined where there is nothing. */
 function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	const [orgs, org, repos, name, what, id, view] = path.split("/");
+	if (orgs === "principal") {
+		return { id: "1", issuer: "https://login.test", subject: "박" };
+	}
 	if (orgs !== "orgs") {
 		return undefined;
 	}
@@ -320,8 +337,22 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 				next: null,
 			};
 		}
+		if (query.get("cursor")) {
+			return {
+				changesets: [
+					changeset(address(210), {
+						by: "Kai",
+						message: "첫 변경",
+						age: 9 * DAY,
+						state: "failed",
+					}),
+				],
+				next: null,
+			};
+		}
 		const people = ["Jin", "Kai", "Mina", "Ian", "박"];
 		return {
+			next: query.get("limit") === "30" ? "older" : null,
 			changesets: people.map((by, at) =>
 				changeset(address(200 + at), {
 					by,
@@ -334,12 +365,58 @@ function body(path: string, query: URLSearchParams, answers: Answers): unknown {
 	}
 	if (what === "changesets" && view === undefined) {
 		const release = id === address(100);
+		if (id === LANDED) {
+			return changeset(id, {
+				by: "Jin",
+				message:
+					'낮은 버전이면 시작 전에 알리기\n\n설명 <img src=x onerror="window.ran = 1">',
+				age: HOUR,
+				state: "passed",
+			});
+		}
 		return changeset(
 			id ?? "",
 			release
 				? { by: "Jin", message: "판", age: DAY + HOUR, state: "passed" }
 				: repo[2],
 		);
+	}
+	if (view === "diff") {
+		const whole = query.get("path") === "docs/deployment.md";
+		const omitted = {
+			path: "docs/deployment.md",
+			status: "modified",
+			diff: whole
+				? {
+						type: "lines",
+						unified: "@@ -5 +5 @@\n-old version\n+new version\n",
+					}
+				: { type: "omitted" },
+			added: 1,
+			removed: 1,
+		};
+		return {
+			base: address(1),
+			diffs: whole
+				? [omitted]
+				: [
+						{
+							path: "src/database.rs",
+							status: "modified",
+							diff: { type: "lines", unified: UNIFIED },
+							added: 2,
+							removed: 1,
+						},
+						omitted,
+						{
+							path: "logo.png",
+							status: "added",
+							diff: { type: "binary" },
+							added: null,
+							removed: null,
+						},
+					],
+		};
 	}
 	if (view === "tree") {
 		const folder = query.get("path") ?? "";

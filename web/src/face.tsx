@@ -1,4 +1,4 @@
-import { authorName } from "./author";
+import { useAuthorName } from "./author";
 import type { By } from "./data";
 import amber from "./design/bot/body-amber.webp";
 import indigo from "./design/bot/body-indigo.webp";
@@ -30,6 +30,7 @@ export function botLayers(subject: string): string[] {
 /** The circle that stands for who made a change: a bot's head, or a person's first letter. It
  * is decoration beside the name, so assistive technology does not read it. */
 export function Face({ by }: { by: By }) {
+	const name = useAuthorName(by);
 	if (by.actor) {
 		return (
 			<span className="face bot" aria-hidden="true">
@@ -39,7 +40,6 @@ export function Face({ by }: { by: By }) {
 			</span>
 		);
 	}
-	const name = authorName(by);
 	return (
 		<span className="face" aria-hidden="true">
 			{name ? Array.from(name.short)[0]?.toUpperCase() : "?"}

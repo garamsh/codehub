@@ -61,7 +61,12 @@ describe("a file's lines", () => {
 		const html = renderToStaticMarkup(
 			<CodeLines
 				lines={highlight("a.txt", ["x", "y"])}
-				blamed={{ lines: [line, line], changesets: new Map() }}
+				blamed={{
+					org: "acme",
+					repo: "app",
+					lines: [line, line],
+					changesets: new Map(),
+				}}
 				now={60}
 				selection={null}
 				onSelect={() => {}}
