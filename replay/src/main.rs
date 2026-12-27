@@ -79,6 +79,9 @@ enum Command {
         /// The workflow that is the GitHub repository's check.
         #[arg(long, default_value = ".github/workflows/ci.yml")]
         workflow: String,
+        /// The file GitHub's side is kept in: what it holds is not asked for again.
+        #[arg(long)]
+        facts: Option<PathBuf>,
     },
 }
 
@@ -203,6 +206,7 @@ async fn run(cli: Cli) -> Result<(), Stop> {
             record,
             github,
             workflow,
+            facts,
         } => {
             let batches = record
                 .iter()
@@ -226,7 +230,10 @@ async fn run(cli: Cli) -> Result<(), Stop> {
                 repository: github,
                 workflow,
             };
-            let facts = github.facts(&commits).await?;
+            let facts = match facts {
+                Some(file) => github.facts_kept(&commits, &file).await?,
+                None => github.facts(&commits).await?,
+            };
             print!("{}", report(&batches, &facts));
             Ok(())
         }

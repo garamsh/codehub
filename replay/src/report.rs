@@ -88,6 +88,18 @@ fn unseen(checks: &[CheckRun]) -> usize {
 
 /// What the records say, over every batch. A batch's first landing is the folder it starts from,
 /// which GitHub never landed: it is counted nowhere but in `seeds`.
+/// How one check ended over the landings after the seeds.
+#[derive(Default)]
+struct Outcomes {
+    /// Run and passed.
+    passed: usize,
+    /// Its result taken from an earlier run.
+    reused: usize,
+    not_passed: usize,
+    /// No target to run at the commit.
+    nothing: usize,
+}
+
 #[derive(Default)]
 struct Totals<'a> {
     commits: Vec<&'a str>,
@@ -110,9 +122,9 @@ struct Totals<'a> {
     unavailable: BTreeMap<String, usize>,
     only_apart: usize,
     none_apart: usize,
-    passed: usize,
-    not_passed: usize,
-    nothing_to_run: usize,
+    by_check: BTreeMap<&'a str, Outcomes>,
+    /// Whether every check that had something to run passed, by landed commit.
+    verdicts: BTreeMap<&'a str, bool>,
     absent: BTreeMap<&'a str, String>,
 }
 
@@ -219,14 +231,24 @@ impl<'a> Totals<'a> {
                         );
                         self.seeds.push(format!("{commit}: {machine}"));
                     } else {
+                        let mut verdict = None;
                         for check in checks {
+                            let outcomes = self.by_check.entry(&check.name).or_default();
                             if nothing.contains(&(commit.as_str(), check.name.as_str())) {
-                                self.nothing_to_run += 1;
-                            } else if matches!(check.state.as_str(), "passed" | "cached") {
-                                self.passed += 1;
-                            } else {
-                                self.not_passed += 1;
+                                outcomes.nothing += 1;
+                                continue;
                             }
+                            let count = match check.state.as_str() {
+                                "passed" => &mut outcomes.passed,
+                                "cached" => &mut outcomes.reused,
+                                _ => &mut outcomes.not_passed,
+                            };
+                            *count += 1;
+                            let passed = matches!(check.state.as_str(), "passed" | "cached");
+                            verdict = Some(verdict.unwrap_or(true) && passed);
+                        }
+                        if let Some(passed) = verdict.filter(|_| after_ms.is_some()) {
+                            self.verdicts.insert(commit, passed);
                         }
                         self.concluded.extend(after_ms.map(|after| after / 1000));
                         self.planned
@@ -270,6 +292,52 @@ impl<'a> Totals<'a> {
             }
         }
     }
+}
+
+/// How each check ended, and whether the landings concluded as GitHub's run on `main` did.
+fn check_tables(text: &mut String, all: &Totals<'_>, facts: &BTreeMap<String, Facts>) {
+    text.push_str(
+        "\n| Check, after the seeds | Run and passed | Result reused | Did not pass | \
+         Nothing to run |\n|---|---|---|---|---|\n",
+    );
+    for (name, outcomes) in &all.by_check {
+        let had = outcomes.passed + outcomes.reused + outcomes.not_passed;
+        let share = (outcomes.reused * 100)
+            .checked_div(had)
+            .map_or_else(String::new, |share| format!(" ({share} %)"));
+        // Writing to a String does not fail.
+        let _ = writeln!(
+            text,
+            "| {name} | {} | {}{share} | {} | {} |",
+            outcomes.passed, outcomes.reused, outcomes.not_passed, outcomes.nothing
+        );
+    }
+    let mut same = 0;
+    let mut unknown = 0;
+    let mut differing = Vec::new();
+    for commit in &all.commits {
+        let codehub = all.verdicts.get(commit);
+        let github = facts.get(*commit).and_then(|facts| facts.on_main);
+        match codehub.zip(github) {
+            Some((&codehub, (github, _))) if codehub == github => same += 1,
+            Some((&codehub, _)) => differing.push(format!(
+                "{commit}: {} on codehub only",
+                if codehub { "passed" } else { "did not pass" }
+            )),
+            None => unknown += 1,
+        }
+    }
+    let _ = writeln!(
+        text,
+        "\nConclusion against GitHub's run of the check on `main`, over the checks that had \
+         something to run: {same} landings the same, {} different, {unknown} with nothing to \
+         compare.",
+        differing.len()
+    );
+    for line in differing {
+        let _ = writeln!(text, "- {line}");
+    }
+    text.push('\n');
 }
 
 /// The report in Markdown over `batches`, one record each. A cell that could not be read is
@@ -360,8 +428,8 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
          - codehub's asking to `main` runs from the replay's first request for the commit to the \
          landing's answer; its check conclusion from that answer until the replay first saw every \
          check ended.\n\
-         - GitHub's machine time is the job time of every run for the pull request's last head \
-         and for the commit on `main`; runs of earlier heads are not counted.\n\
+         - GitHub's machine time is the job time of every run of the check for the pull request's last \
+         head and for the commit on `main`; other workflows and earlier heads are not counted.\n\
          - codehub's waiting and machine time are observed by polling, since \
          `GET changesets/{id}/checks` answers no time at which a check was queued, started or \
          ended: each is late or short by up to the polling interval.\n\
@@ -376,12 +444,7 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
          This counts paths; it is no measured time.",
         all.landed, all.only_apart, all.none_apart
     );
-    let _ = writeln!(
-        text,
-        "- Checks after the seeds: {} passed, run or taken from the cache, {} did not, and {} \
-         had no target at their commit, which is no pass.",
-        all.passed, all.not_passed, all.nothing_to_run
-    );
+    check_tables(&mut text, &all, facts);
     if all.unseen > 0 || all.unended > 0 {
         let _ = writeln!(
             text,
@@ -472,6 +535,30 @@ mod tests {
     }
 
     #[test]
+    fn names_the_landings_that_concluded_otherwise_than_on_github() {
+        let events = vec![
+            start("s"),
+            landed("s", "a", &[], 1),
+            landed("p", "b", &[], 1),
+            checked("p", 1, 1, false),
+            landed("q", "c", &[], 1),
+            checked("q", 1, 1, true),
+        ];
+        let facts = BTreeMap::from([
+            ("p".to_owned(), facts(1, false, 1)),
+            ("q".to_owned(), facts(1, true, 2)),
+        ]);
+        let text = report(&[events], &facts);
+        for line in [
+            "0 landings the same, 2 different, 0 with nothing to compare.",
+            "- p: passed on codehub only",
+            "- q: did not pass on codehub only",
+        ] {
+            assert!(text.contains(line), "no line {line:?} in\n{text}");
+        }
+    }
+
+    #[test]
     fn takes_the_nearest_rank() {
         let values: Vec<u64> = (1..=20).rev().collect();
         assert_eq!(percentile(&values, 50), Some(10));
@@ -534,8 +621,9 @@ mod tests {
             "- b: test failed (exit 1): a test broke",
             "- c: crates/login/a, the folder differs there",
             "- e: y",
-            "- Checks after the seeds: 1 passed, run or taken from the cache, 1 did not, and 1 \
-             had no target",
+            "| test | 1 | 0 (0 %) | 1 | 1 |",
+            "Conclusion against GitHub's run of the check on `main`, over the checks that had \
+             something to run: 2 landings the same, 0 different, 2 with nothing to compare.",
             "- g: test nothing to run",
         ] {
             assert!(text.contains(line), "no line {line:?} in\n{text}");

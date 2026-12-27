@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::Path;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::process::Command;
@@ -13,13 +14,13 @@ use tokio::process::Command;
 use crate::Stop;
 
 /// What GitHub says of one commit of `main`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Facts {
     /// From asking for the check run of the pull request's head to its conclusion.
     pub check_seconds: Option<u64>,
     /// From asking for that run to its first job starting.
     pub waiting_seconds: Option<u64>,
-    /// The job time of every run for the pull request's head and for the commit on `main`.
+    /// The job time of the check's runs for the pull request's head and for the commit on `main`.
     pub machine_seconds: Option<u64>,
     /// The check run on `main`: whether it passed, and when it ended, in seconds since 1970.
     pub on_main: Option<(bool, u64)>,
@@ -115,6 +116,36 @@ impl Github {
             .collect())
     }
 
+    /// The facts of each of `commits`, those `file` holds read from it and the rest asked for
+    /// and added to it one commit at a time, so that a failed run asks for none of them again.
+    ///
+    /// # Errors
+    ///
+    /// Fails where `gh` does, or where `file` cannot be read or written.
+    pub async fn facts_kept(
+        &self,
+        commits: &[&str],
+        file: &Path,
+    ) -> Result<BTreeMap<String, Facts>, Stop> {
+        let mut all: BTreeMap<String, Facts> = match std::fs::read(file) {
+            Ok(held) => serde_json::from_slice(&held)
+                .map_err(|error| Stop::Failed(format!("{}: {error}", file.display())))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => return Err(error.into()),
+        };
+        for commit in commits {
+            if all.contains_key(*commit) {
+                continue;
+            }
+            all.append(&mut self.facts(&[*commit]).await?);
+            let part = file.with_extension("part");
+            let held = serde_json::to_vec(&all).map_err(|error| Stop::Failed(error.to_string()))?;
+            std::fs::write(&part, held)?;
+            std::fs::rename(&part, file)?;
+        }
+        Ok(all)
+    }
+
     /// The facts of each of `commits`.
     ///
     /// # Errors
@@ -160,9 +191,12 @@ impl Github {
                 })
                 .next();
             let mut machine = None;
+            // Only the check counts: the repository's other workflows have no counterpart among
+            // codehub's checks.
             for run in runs
                 .iter()
                 .chain(pushed.iter().filter(|run| run.event == "push"))
+                .filter(|run| run.path == self.workflow)
             {
                 for (started, completed) in self.jobs(run.id).await? {
                     machine = Some(machine.unwrap_or(0) + completed.saturating_sub(started));
@@ -192,6 +226,7 @@ case "$2" in
   *head_sha=c1*) printf '{"workflow_runs":[%s,%s]}' "$(run 2 ci.yml push failure 20)" "$(run 3 other.yml schedule success 30)" ;;
   */runs/1/jobs*) job 02 09 ;;
   */runs/2/jobs*) job 11 15 ;;
+  */runs/3/jobs*) job 20 30 ;;
   *) echo "unexpected $2" >&2; exit 1 ;;
 esac
 "#;
@@ -208,7 +243,12 @@ esac
             repository: "o/r".to_owned(),
             workflow: "ci.yml".to_owned(),
         };
-        let facts = github.facts(&["c1"]).await.unwrap();
+        let kept = directory.join("facts.json");
+        let facts = github.facts_kept(&["c1"], &kept).await.unwrap();
+        // What the file holds is not asked for again: `gh` is gone.
+        std::fs::remove_file(directory.join("gh")).unwrap();
+        let again = github.facts_kept(&["c1"], &kept).await.unwrap();
+        assert_eq!(again["c1"].machine_seconds, facts["c1"].machine_seconds);
         std::fs::remove_dir_all(&directory).unwrap();
         let facts = &facts["c1"];
         assert_eq!(facts.check_seconds, Some(600));
