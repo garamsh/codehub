@@ -551,6 +551,7 @@ pub async fn a_failing_authorisation_backend_refuses_the_call_with_its_descripti
             log: harness.log().clone(),
             derived: harness.derived().clone(),
             commits: harness.commits().clone(),
+            landings: harness.landings(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -636,6 +637,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
             log: harness.log().clone(),
             derived: harness.derived().clone(),
             commits: harness.commits().clone(),
+            landings: harness.landings(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -652,7 +654,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
     };
 
     source_control
-        .land(&ada, repo.id, &draft("many"), landing("many"))
+        .land(&ada, repo.id, &draft("many"), landing("many"), None)
         .await
         .unwrap();
 
@@ -662,7 +664,7 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
 
     // Control: a landing of one path asks once too, so the count does not follow the paths.
     source_control
-        .land(&ada, repo.id, &draft("one"), landing("one"))
+        .land(&ada, repo.id, &draft("one"), landing("one"), None)
         .await
         .unwrap();
     assert_eq!(counted.many.load(Ordering::SeqCst), 2);

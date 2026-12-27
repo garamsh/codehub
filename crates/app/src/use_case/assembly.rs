@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ledger::port::driven::landings::Landings;
+
 use crate::domain::organisation::deletion::Retention;
 use crate::domain::organisation::spiffe::SpiffeGrants;
 use crate::port::driven::checks::cache_refs::CacheRefs;
@@ -68,6 +70,8 @@ pub struct Assembly {
     pub derived: Arc<dyn DerivedData>,
     /// Stores each commit with its folders, for `log` and `derived` to read.
     pub commits: Arc<dyn Commits>,
+    /// Records each landing and moves `main` with it.
+    pub landings: Arc<dyn Landings>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
     /// Keeps organisations and repositories.
@@ -217,6 +221,7 @@ impl Assembly {
                 log: Arc::clone(&self.log),
                 derived: Arc::clone(&self.derived),
                 commits: Arc::clone(&self.commits),
+                landings: Arc::clone(&self.landings),
                 drafts: Arc::clone(&self.drafts),
                 cache_refs: Arc::clone(&self.cache_refs),
                 queue: Arc::clone(&self.queue),
@@ -249,6 +254,7 @@ impl Assembly {
             objects: self.kept_objects(),
             derived: Arc::clone(&self.derived),
             commits: Arc::clone(&self.commits),
+            landings: Arc::clone(&self.landings),
             log: Arc::clone(&self.log),
             directory: Arc::clone(&self.directory),
             queue: Arc::clone(&self.queue),

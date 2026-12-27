@@ -30,6 +30,11 @@ use app::use_case::ledger::landing_attempts::LandingAttempts;
 use app::use_case::workspaces::source_control::{
     AfterLanding, AfterLandingError, SourceControlAdapters, SourceControlService,
 };
+use ledger::domain::digest::CommitName;
+use ledger::domain::field::Count;
+use ledger::domain::landing::{Grounds, Landing as Recording};
+use ledger::port::driven::landings::{Asked, Landings, Outcome};
+use ledger::port::driven::ledger::{Attempt, LedgerError};
 
 /// Lands a first changeset writing `files` and checks that `main` points at it.
 async fn seed<H: Deployment>(repo: &Repo<'_, H>, ada: &Caller, files: &[(&str, &str)]) -> Address {
@@ -67,7 +72,7 @@ pub async fn drafts_changing_disjoint_paths_from_one_base_both_land<H: Deploymen
 
 /// A bot whose token's scope names `codehub:repo.read` alone lands no draft, one that changes no
 /// path included, and snapshots nothing into one, and `main` and the draft stay as they were; its
-/// owner snapshots into and lands the same draft (ADR 0102).
+/// owner snapshots into the same draft, and lands it once it changes something (ADR 0102).
 pub async fn a_bot_whose_scope_names_no_write_lands_no_draft_that_changes_nothing<H: Deployment>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
@@ -97,11 +102,17 @@ pub async fn a_bot_whose_scope_names_no_write_lands_no_draft_that_changes_nothin
         .await
         .unwrap();
 
-    // The control: the owner snapshots into and lands the same draft.
+    // The control: the owner snapshots into the same draft, which is refused for changing nothing
+    // alone.
     source_control
         .snapshot(&ada, repo.id, &empty, BTreeMap::new(), Vec::new())
         .await
         .unwrap();
+    assert_eq!(
+        repo.land(&ada, &empty, "owner").await,
+        Err(SourceControlError::Land(LandError::NothingChanged))
+    );
+    repo.stage(&ada, &empty, &[("b", "b0\n")]).await;
     let landed = repo.land(&ada, &empty, "owner").await.unwrap();
     assert_eq!(repo.main().await, Some(landed));
 }
@@ -201,11 +212,11 @@ pub async fn a_file_where_main_made_a_directory_is_rejected_naming_the_file<H: D
     assert_eq!(repo.main().await, main);
 }
 
-/// A changeset log that, at each compare-and-swap it is asked for, first lands the next of
-/// `rivals`, so `main` moves between a landing's read of it and its compare-and-swap. Once the
-/// rivals are spent it passes the compare-and-swap through. It counts the compare-and-swaps asked.
+/// Landings that, at each move of `main` they are asked for, first land the next of `rivals`, so
+/// `main` moves between a landing's read of it and its own move. Once the rivals are spent they
+/// pass the move through. They count the moves asked.
 struct RivalsLandFirst {
-    inner: Arc<dyn ChangesetLog>,
+    inner: Arc<dyn Landings>,
     source_control: SourceControlService,
     repository: RepositoryId,
     rivals: Vec<DraftName>,
@@ -214,50 +225,12 @@ struct RivalsLandFirst {
 }
 
 #[async_trait::async_trait]
-impl ChangesetLog for RivalsLandFirst {
-    async fn append(
-        &self,
-        repository: RepositoryId,
-        changeset: Changeset,
-    ) -> Result<Address, ChangesetLogError> {
-        self.inner.append(repository, changeset).await
+impl Landings for RivalsLandFirst {
+    async fn grounds(&self, asked: &Asked) -> Result<Grounds, LedgerError> {
+        self.inner.grounds(asked).await
     }
 
-    async fn get(
-        &self,
-        repository: RepositoryId,
-        id: Address,
-    ) -> Result<Changeset, ChangesetLogError> {
-        self.inner.get(repository, id).await
-    }
-
-    async fn first_parent_chain(
-        &self,
-        repository: RepositoryId,
-        head: Option<Address>,
-        base: Option<Address>,
-        limit: usize,
-    ) -> Result<Option<Vec<Changeset>>, ChangesetLogError> {
-        self.inner
-            .first_parent_chain(repository, head, base, limit)
-            .await
-    }
-
-    async fn read_ref(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-    ) -> Result<Option<Address>, ChangesetLogError> {
-        self.inner.read_ref(repository, name).await
-    }
-
-    async fn compare_and_swap(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Option<Address>,
-        new: Address,
-    ) -> Result<(), ChangesetLogError> {
+    async fn land(&self, attempt: Attempt, landing: &Recording) -> Result<Outcome, LedgerError> {
         let asked = self.asked.fetch_add(1, Ordering::SeqCst);
         if let Some(rival) = usize::try_from(asked)
             .ok()
@@ -268,45 +241,19 @@ impl ChangesetLog for RivalsLandFirst {
                 timestamp: 0,
             };
             self.source_control
-                .land(&self.caller, self.repository, rival, landing)
+                .land(&self.caller, self.repository, rival, landing, None)
                 .await
                 .unwrap();
         }
-        self.inner
-            .compare_and_swap(repository, name, expected, new)
-            .await
+        self.inner.land(attempt, landing).await
     }
 
-    async fn delete_ref(
+    async fn arrived_at(
         &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Address,
-    ) -> Result<(), ChangesetLogError> {
-        self.inner.delete_ref(repository, name, expected).await
-    }
-
-    async fn folder_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
-        self.inner.folder_refs(repository).await
-    }
-
-    async fn proposal_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
-        self.inner.proposal_refs(repository).await
-    }
-
-    async fn changesets(
-        &self,
-        repository: RepositoryId,
-        after: Option<Address>,
-        limit: usize,
-    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
-        self.inner.changesets(repository, after, limit).await
+        repository: Count,
+        commit: &CommitName,
+    ) -> Result<Option<Count>, LedgerError> {
+        self.inner.arrived_at(repository, commit).await
     }
 }
 
@@ -329,13 +276,13 @@ impl AuthorisationDecision for CountsDecisions {
     }
 }
 
-/// `caller` landing `draft` through source control over `log` and `authorisation`, trying at most
+/// `caller` landing `draft` through source control over `landings` and `authorisation`, trying at most
 /// `attempts` times.
 async fn land_through<H: Deployment>(
     repo: &Repo<'_, H>,
     caller: &Caller,
     draft: &DraftName,
-    log: &Arc<RivalsLandFirst>,
+    landings: &Arc<RivalsLandFirst>,
     authorisation: &Arc<CountsDecisions>,
     attempts: u32,
 ) -> Result<Address, SourceControlError> {
@@ -345,9 +292,10 @@ async fn land_through<H: Deployment>(
             objects: harness.objects().clone(),
             incoming: harness.objects().clone(),
             holds: harness.holds().clone(),
-            log: log.clone(),
+            log: harness.log().clone(),
             derived: harness.derived().clone(),
             commits: harness.commits().clone(),
+            landings: landings.clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -367,8 +315,10 @@ async fn land_through<H: Deployment>(
             message: draft.to_string(),
             timestamp: 0,
         },
+        None,
     )
     .await
+    .map(|landed| landed.changeset)
 }
 
 /// A double that lets `rivals` land first, one at each compare-and-swap.
@@ -378,7 +328,7 @@ fn racing<H: Deployment>(
     rivals: &[&DraftName],
 ) -> Arc<RivalsLandFirst> {
     Arc::new(RivalsLandFirst {
-        inner: repo.harness.log().clone(),
+        inner: repo.harness.landings(),
         source_control: repo.harness.source_control(),
         repository: repo.id,
         rivals: rivals.iter().map(|rival| (*rival).clone()).collect(),
@@ -552,108 +502,43 @@ pub async fn a_conflict_that_appears_on_a_retry_is_answered_naming_the_path<H: D
 /// How long the first landing waits for a second to read `main`.
 const OVERLAP_WAIT: Duration = Duration::from_secs(1);
 
-/// A changeset log that holds the first landing between its read of `main` and its compare-and-swap
-/// until a second landing has read `main` too, or `OVERLAP_WAIT` has passed. It counts the landings
-/// in that window, and the most there were at once.
+/// Landings that hold the first between its read of `main` and its move until a second has read
+/// `main` too, or `OVERLAP_WAIT` has passed. They count the landings in that window, and the most
+/// there were at once.
 struct CountsLandingsInFlight {
-    inner: Arc<dyn ChangesetLog>,
+    inner: Arc<dyn Landings>,
     in_flight: AtomicU32,
     most: AtomicU32,
     held: AtomicBool,
 }
 
 #[async_trait::async_trait]
-impl ChangesetLog for CountsLandingsInFlight {
-    async fn append(
-        &self,
-        repository: RepositoryId,
-        changeset: Changeset,
-    ) -> Result<Address, ChangesetLogError> {
-        self.inner.append(repository, changeset).await
-    }
-
-    async fn get(
-        &self,
-        repository: RepositoryId,
-        id: Address,
-    ) -> Result<Changeset, ChangesetLogError> {
-        self.inner.get(repository, id).await
-    }
-
-    async fn first_parent_chain(
-        &self,
-        repository: RepositoryId,
-        head: Option<Address>,
-        base: Option<Address>,
-        limit: usize,
-    ) -> Result<Option<Vec<Changeset>>, ChangesetLogError> {
-        self.inner
-            .first_parent_chain(repository, head, base, limit)
-            .await
-    }
-
-    async fn read_ref(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-    ) -> Result<Option<Address>, ChangesetLogError> {
-        let main = self.inner.read_ref(repository, name).await?;
+impl Landings for CountsLandingsInFlight {
+    async fn grounds(&self, asked: &Asked) -> Result<Grounds, LedgerError> {
+        let grounds = self.inner.grounds(asked).await?;
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(now, Ordering::SeqCst);
-        Ok(main)
+        Ok(grounds)
     }
 
-    async fn compare_and_swap(
-        &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Option<Address>,
-        new: Address,
-    ) -> Result<(), ChangesetLogError> {
+    async fn land(&self, attempt: Attempt, landing: &Recording) -> Result<Outcome, LedgerError> {
         if !self.held.swap(true, Ordering::SeqCst) {
             let start = Instant::now();
             while self.most.load(Ordering::SeqCst) < 2 && start.elapsed() < OVERLAP_WAIT {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
-        let swapped = self
-            .inner
-            .compare_and_swap(repository, name, expected, new)
-            .await;
+        let landed = self.inner.land(attempt, landing).await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
-        swapped
+        landed
     }
 
-    async fn delete_ref(
+    async fn arrived_at(
         &self,
-        repository: RepositoryId,
-        name: Ref,
-        expected: Address,
-    ) -> Result<(), ChangesetLogError> {
-        self.inner.delete_ref(repository, name, expected).await
-    }
-
-    async fn folder_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<Path, Address>, ChangesetLogError> {
-        self.inner.folder_refs(repository).await
-    }
-
-    async fn proposal_refs(
-        &self,
-        repository: RepositoryId,
-    ) -> Result<BTreeMap<ProposalName, Address>, ChangesetLogError> {
-        self.inner.proposal_refs(repository).await
-    }
-
-    async fn changesets(
-        &self,
-        repository: RepositoryId,
-        after: Option<Address>,
-        limit: usize,
-    ) -> Result<Vec<(Address, Changeset)>, ChangesetLogError> {
-        self.inner.changesets(repository, after, limit).await
+        repository: Count,
+        commit: &CommitName,
+    ) -> Result<Option<Count>, LedgerError> {
+        self.inner.arrived_at(repository, commit).await
     }
 }
 
@@ -664,8 +549,8 @@ async fn most_landing_at_once<H: Deployment>(
     caller: &Caller,
     landings: [(RepositoryId, &DraftName); 2],
 ) -> u32 {
-    let log = Arc::new(CountsLandingsInFlight {
-        inner: harness.log().clone(),
+    let counted = Arc::new(CountsLandingsInFlight {
+        inner: harness.landings(),
         in_flight: AtomicU32::new(0),
         most: AtomicU32::new(0),
         held: AtomicBool::new(false),
@@ -675,9 +560,10 @@ async fn most_landing_at_once<H: Deployment>(
             objects: harness.objects().clone(),
             incoming: harness.objects().clone(),
             holds: harness.holds().clone(),
-            log: log.clone(),
+            log: harness.log().clone(),
             derived: harness.derived().clone(),
             commits: harness.commits().clone(),
+            landings: counted.clone(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -694,13 +580,13 @@ async fn most_landing_at_once<H: Deployment>(
         timestamp: 0,
     };
     let (one, other) = join(
-        service.land(caller, first, first_draft, landing(first_draft)),
-        service.land(caller, second, second_draft, landing(second_draft)),
+        service.land(caller, first, first_draft, landing(first_draft), None),
+        service.land(caller, second, second_draft, landing(second_draft), None),
     )
     .await;
     one.unwrap();
     other.unwrap();
-    log.most.load(Ordering::SeqCst)
+    counted.most.load(Ordering::SeqCst)
 }
 
 /// Two landings on one repository at once do not rebase and swap together.
@@ -737,6 +623,7 @@ fn service_over<H: Deployment>(harness: &H, log: Arc<dyn ChangesetLog>) -> Sourc
             log,
             derived: harness.derived().clone(),
             commits: harness.commits().clone(),
+            landings: harness.landings(),
             drafts: harness.drafts().clone(),
             cache_refs: harness.cache_refs().clone(),
             queue: harness.queue().clone(),
@@ -804,13 +691,13 @@ pub async fn a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_lan
             landing(&left),
             repo.id,
         );
-        async move { service.land(&ada, id, &left, landing).await }
+        async move { service.land(&ada, id, &left, landing, None).await }
     });
     timeout(STEP_BOUND, after.entered.notified()).await.unwrap();
     // The first landing has swapped `main` and waits in `after_landing`.
     let second = timeout(
         STEP_BOUND,
-        service.land(&ada, repo.id, &right, landing(&right)),
+        service.land(&ada, repo.id, &right, landing(&right), None),
     )
     .await
     .expect("the second landing waited for the first's after_landing")
@@ -818,10 +705,15 @@ pub async fn a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_lan
     after.release.notify_one();
     let first = first.await.unwrap().unwrap();
 
-    assert_eq!(repo.main().await, Some(second));
+    assert_eq!(repo.main().await, Some(second.changeset));
     assert_eq!(
-        harness.log().get(repo.id, second).await.unwrap().parents,
-        [first]
+        harness
+            .log()
+            .get(repo.id, second.changeset)
+            .await
+            .unwrap()
+            .parents,
+        [first.changeset]
     );
 }
 
@@ -942,9 +834,12 @@ pub async fn an_attempt_reads_no_changeset_between_its_base_and_main<H: Deployme
         message: "late".to_owned(),
         timestamp: 0,
     };
-    let landed = service.land(&ada, repo.id, &late, landing).await.unwrap();
+    let landed = service
+        .land(&ada, repo.id, &late, landing, None)
+        .await
+        .unwrap();
 
-    assert_eq!(repo.main().await, Some(landed));
+    assert_eq!(repo.main().await, Some(landed.changeset));
     assert_eq!(log.chains.load(Ordering::SeqCst), 0);
     assert_eq!(log.gets.load(Ordering::SeqCst), 0);
     assert_eq!(repo.read("z").await.as_deref(), Some("z1\n"));

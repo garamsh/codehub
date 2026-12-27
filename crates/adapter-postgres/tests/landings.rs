@@ -7,7 +7,7 @@ pub mod common;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adapter_postgres::{Database, PostgresLedger};
 use app::domain::store::address::Address;
@@ -496,4 +496,61 @@ async fn only_a_revert_of_codehubs_own_uses_nobodys_permission() {
 #[tokio::test]
 async fn the_grounds_say_what_the_principal_holds() {
     landings::the_grounds_say_what_the_principal_holds::<Harness>().await;
+}
+
+/// A grant is taken away within a second while 32 landings that use it run at once, and none lands
+/// by it once it is gone.
+#[tokio::test]
+async fn a_grant_is_taken_away_within_a_second_while_32_landings_run() {
+    const RUNNING: u8 = 32;
+    let setup = Arc::new(Setup::new().await);
+    let database = Database::connect(&setup.harness.url(), u32::from(RUNNING))
+        .await
+        .unwrap();
+    let ledger = Arc::new(PostgresLedger::new(&database));
+    let mut landings = tokio::task::JoinSet::new();
+    for n in 1..=RUNNING {
+        let (setup, ledger) = (setup.clone(), ledger.clone());
+        landings.spawn(async move {
+            let bob = id(setup.bob);
+            for tried in 0.. {
+                let attempt = Setup::attempt(bob, u16::from(n) * 1000 + tried);
+                let asked = Asked {
+                    attempt,
+                    repository: setup.of(),
+                    organisation: Text::from("acme"),
+                };
+                let grounds = ledger.grounds(&asked).await.unwrap();
+                if grounds.held.writing(bob, [&b"src/a.txt"[..]]).is_err() {
+                    break;
+                }
+                let mut landing = setup.landing(bob, grounds, n);
+                // Each its own, as a server's are, or two bodies would have one digest.
+                landing.salt[..2].copy_from_slice(&(u16::from(n) * 1000 + tried).to_be_bytes());
+                ledger.land(attempt, &landing).await.unwrap();
+            }
+        });
+    }
+    timeout(BOUND, async {
+        while setup.moves().await.len() < 20 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(landings.len(), usize::from(RUNNING));
+
+    let asked = Instant::now();
+    setup
+        .harness
+        .membership()
+        .remove_grant(&acme(), setup.bob, &setup.grant("src"), &setup.by())
+        .await
+        .unwrap();
+    let took = asked.elapsed();
+    let landed = setup.moves().await.len();
+
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    timeout(BOUND, landings.join_all()).await.unwrap();
+    assert_eq!(setup.moves().await.len(), landed);
 }

@@ -1,9 +1,17 @@
 //! The post-land checks of a landing on `main` (ADR 0035): queuing its checks, expiring jobs,
 //! settling an ended job and reverting the changeset of a blocking failure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
+
+use ledger::domain::body::{Permissions, Used};
+use ledger::domain::digest::CommitName;
+use ledger::domain::field::{Count, Text};
+use ledger::domain::landing::{Grounds, MAIN};
+use ledger::domain::record::RefPosition;
+use ledger::domain::who::{CODEHUB, Who};
+use ledger::port::driven::landings::Landings;
 
 use crate::domain::checks::check::{CheckDefinition, CheckScope};
 use crate::domain::checks::job::{Job, JobState, Needs, NewJob, Resolution};
@@ -26,6 +34,7 @@ use crate::port::driven::store::commits::Commits;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driving::checks::jobs::JobsError;
 use crate::port::driving::checks::revert::{QueueChecksError, RevertError};
+use crate::port::driving::organisation::AccessError;
 use crate::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
 use crate::use_case::checks::last_green::move_refs;
 use crate::use_case::checks::tree_checks::{
@@ -34,7 +43,9 @@ use crate::use_case::checks::tree_checks::{
 };
 use crate::use_case::checks::visibility::declaring_file;
 use crate::use_case::index::read_file::file_at;
-use crate::use_case::ledger::land::{LandingJudge, land_judged};
+use crate::use_case::ledger::land::{
+    self, Allowed, LandingJudge, LandingPorts, Request, WholeFiles,
+};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::workspaces::source_control::{AfterLanding, AfterLandingError};
 
@@ -195,6 +206,8 @@ pub struct PostLandChecksAdapters {
     pub derived: Arc<dyn DerivedData>,
     /// Stores each commit with its folders.
     pub commits: Arc<dyn Commits>,
+    /// Records each landing and moves `main` with it.
+    pub landings: Arc<dyn Landings>,
     /// Stores changesets and the refs.
     pub log: Arc<dyn ChangesetLog>,
     /// Finds a repository's organisation.
@@ -572,28 +585,61 @@ impl PostLandChecks {
             actor: None,
         };
         let landing = Landing { message, timestamp };
+        let refused = |error: LandError| RevertError::Land(error);
+        let (organisation, _) = adapters
+            .directory
+            .names_of(repository)
+            .await
+            .map_err(|error| refused(AccessError::from(error).into()))?
+            .ok_or_else(|| refused(AccessError::RepositoryNotFound(repository).into()))?;
+        let of = Count::new(repository.value()).map_err(|error| refused(error.into()))?;
+        let undone = CommitName::Stored(*job.changeset.digest());
+        let position = adapters
+            .landings
+            .arrived_at(of, &undone)
+            .await
+            .map_err(|error| refused(error.into()))?;
+        let request = Request {
+            repository,
+            organisation: &organisation,
+            who: Who::principal(CODEHUB),
+            author: AUTHOR.to_owned(),
+            attempt: land::new_attempt(timestamp).map_err(refused)?,
+            draft: None,
+            // None for a landing of a server that recorded none.
+            undoes: position.map(|position| RefPosition {
+                reference: Text::from(MAIN),
+                position,
+            }),
+        };
         let judge = RevertedChecks {
             objects: &*adapters.objects,
             derived: &*adapters.derived,
             definitions: &*adapters.definitions,
+            directory: &*adapters.directory,
             repository,
             parent: parent_root,
         };
-        match land_judged(
-            &*adapters.objects,
-            &*adapters.log,
-            &*adapters.derived,
-            &*adapters.commits,
-            repository,
-            AUTHOR,
-            staged,
-            landing,
+        let ports = LandingPorts {
+            objects: &*adapters.objects,
+            log: &*adapters.log,
+            derived: &*adapters.derived,
+            commits: &*adapters.commits,
+            landings: &*adapters.landings,
+        };
+        let landed = land::land(
+            ports,
+            &request,
+            &staged,
+            &landing,
             self.attempts,
+            &WholeFiles::default(),
             &judge,
         )
         .await
-        {
-            Ok(landed) => Ok(Revert::Landed(landed)),
+        .and_then(|recorded| land::landed(&recorded, request.attempt));
+        match landed {
+            Ok(landed) => Ok(Revert::Landed(landed.changeset)),
             Err(LandError::Conflicts(conflicts)) => {
                 Ok(Revert::Conflicted(conflicts.into_keys().collect()))
             }
@@ -614,6 +660,7 @@ struct RevertedChecks<'a> {
     objects: &'a dyn ObjectStore,
     derived: &'a dyn DerivedData,
     definitions: &'a dyn CheckDefinitions,
+    directory: &'a dyn RepositoryDirectory,
     repository: RepositoryId,
     /// The root of the reverted changeset's first parent, none where it has none.
     parent: Option<Address>,
@@ -650,6 +697,32 @@ fn judged_in(check: &CheckDefinition, scope: &CheckScope, definitions: &[CheckDe
 }
 
 impl LandingJudge for RevertedChecks<'_> {
+    /// Nobody's permission: codehub reverts by itself what a check failed (ADR 0128).
+    async fn allow(
+        &self,
+        _grounds: &Grounds,
+        paths: &BTreeSet<&Path>,
+    ) -> Result<Allowed, LandError> {
+        Ok(Allowed {
+            used: Used {
+                paths: paths
+                    .iter()
+                    .map(|path| Text::new(path.to_bytes()))
+                    .collect(),
+                permissions: Permissions::Nobodys,
+            },
+            answers_until: None,
+        })
+    }
+
+    async fn forget(&self) -> Result<(), LandError> {
+        let here = self.directory.names_of(self.repository).await;
+        match here.map_err(AccessError::from)? {
+            Some(_) => Ok(()),
+            None => Err(AccessError::RepositoryNotFound(self.repository).into()),
+        }
+    }
+
     /// Refuses with [`LandError::Conflicts`], each [`PathConflict::UnjudgedCheck`], the check file
     /// of each check of the merged tree that neither `main` nor the reverted changeset's parent
     /// defines as it is with a scope covering the one it has in the merged tree.

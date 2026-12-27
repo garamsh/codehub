@@ -76,6 +76,7 @@ fn grant() -> TransferGrant {
 fn has_the_fields_of_every_schema() {
     let schemas = schemas();
     let id = "01234567-89ab-7def-8123-456789abcdef".to_owned();
+    let attempt = id.clone();
 
     assert_fields(
         &NewName { name: "a".into() },
@@ -157,6 +158,7 @@ fn has_the_fields_of_every_schema() {
     assert_fields(
         &Landing {
             message: "m".into(),
+            attempt: attempt.clone(),
         },
         &schemas["Landing"],
         "Landing",
@@ -164,6 +166,10 @@ fn has_the_fields_of_every_schema() {
     assert_fields(
         &Landed {
             changeset: address(),
+            position: Some(1),
+            change: Some(1),
+            version: Some(1),
+            attempt: Some(attempt.clone()),
         },
         &schemas["Landed"],
         "Landed",
@@ -214,6 +220,8 @@ fn has_the_fields_of_every_schema() {
             status: 400,
             detail: "d".into(),
             paths: vec![],
+            answer: Some("unknown".into()),
+            attempt: Some(attempt),
         },
         &schemas["Problem"],
         "Problem",

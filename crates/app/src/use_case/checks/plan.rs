@@ -66,7 +66,8 @@ pub(crate) async fn plan(
         main,
         staged.changes,
     )
-    .await?;
+    .await?
+    .changes;
 
     let mut after = before.clone();
     for (path, change) in changes {

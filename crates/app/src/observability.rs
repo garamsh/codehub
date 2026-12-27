@@ -164,6 +164,10 @@ impl<T: AuthorisationDecision> AuthorisationDecision for Observed<T> {
         )
         .await
     }
+
+    fn decides_by_grants(&self) -> bool {
+        self.inner.decides_by_grants()
+    }
 }
 
 #[async_trait::async_trait]

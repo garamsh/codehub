@@ -2,6 +2,8 @@
 //! adapter of its port.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use app::domain::organisation::deletion::Deletion;
 use app::domain::organisation::name::{OrganisationName, RepositoryName, TeamName};
@@ -23,10 +25,70 @@ use ledger::domain::record::{
     VersionRef,
 };
 use ledger::domain::who::{CODEHUB, Who};
-use ledger::port::driven::landings::{Asked, Changed, Outcome};
+use ledger::port::driven::landings::{Asked, Changed, Landings, Outcome};
 use ledger::port::driven::ledger::{Attempt, BodyState, LedgerError};
 
 use super::Deployment;
+
+/// Landings that refuse the first moves of `main` they are asked for, with what `refused` answers
+/// each, and count the moves asked.
+pub struct Refusing {
+    /// The landings that do the rest.
+    pub inner: Arc<dyn Landings>,
+    /// How many moves are refused yet.
+    pub refusals: AtomicU32,
+    /// The answer.
+    pub refused: fn(&Landing) -> Result<Outcome, LedgerError>,
+    /// How many were asked.
+    pub asked: AtomicU32,
+}
+
+impl Refusing {
+    /// `inner` with its first `refusals` moves refused.
+    #[must_use]
+    pub fn new(
+        inner: Arc<dyn Landings>,
+        refusals: u32,
+        refused: fn(&Landing) -> Result<Outcome, LedgerError>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            refusals: AtomicU32::new(refusals),
+            refused,
+            asked: AtomicU32::new(0),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Landings for Refusing {
+    async fn grounds(&self, asked: &Asked) -> Result<Grounds, LedgerError> {
+        self.inner.grounds(asked).await
+    }
+
+    async fn land(&self, attempt: Attempt, landing: &Landing) -> Result<Outcome, LedgerError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let refuse = self
+            .refusals
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if refuse {
+            (self.refused)(landing)
+        } else {
+            self.inner.land(attempt, landing).await
+        }
+    }
+
+    async fn arrived_at(
+        &self,
+        repository: Count,
+        commit: &CommitName,
+    ) -> Result<Option<Count>, LedgerError> {
+        self.inner.arrived_at(repository, commit).await
+    }
+}
 
 /// `acme` with the repository `app` and the team `crew`, `ada` its administrator, and `bob`, a
 /// member who may write under `src` and lands.

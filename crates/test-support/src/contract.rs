@@ -34,6 +34,7 @@ pub mod partial_reader;
 pub mod permissions;
 pub mod principals;
 mod recorded_derived;
+pub mod recorded_landing;
 pub mod registry_token;
 pub mod release_refs;
 pub mod reverts;
@@ -282,6 +283,7 @@ pub trait Deployment: Sized + Send + Sync {
             owed: self.owed().clone(),
             derived: self.derived().clone(),
             commits: self.commits().clone(),
+            landings: self.landings(),
             drafts: self.drafts().clone(),
             directory: self.directory().clone(),
             authorisation: self.authorisation().clone(),
@@ -336,6 +338,7 @@ pub trait Deployment: Sized + Send + Sync {
                 log: assembly.log,
                 derived: assembly.derived,
                 commits: assembly.commits,
+                landings: assembly.landings,
                 drafts: assembly.drafts,
                 cache_refs: assembly.cache_refs,
                 queue: assembly.queue,
@@ -751,8 +754,9 @@ impl<H: Deployment> Repo<'_, H> {
         };
         self.harness
             .source_control()
-            .land(caller, self.id, draft, landing)
+            .land(caller, self.id, draft, landing, None)
             .await
+            .map(|landed| landed.changeset)
     }
 
     /// Where `main` points.

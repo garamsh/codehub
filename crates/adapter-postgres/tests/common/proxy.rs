@@ -47,6 +47,10 @@ struct Shared {
     armed: Mutex<Option<Fault>>,
     fired: Notify,
     released: Notify,
+    /// Whether the next fault is the last of the client.
+    last: AtomicBool,
+    /// Whether the client is dead, so that no connection of it forwards anything.
+    dead: AtomicBool,
     /// The round trips of each connection, in the order they were opened.
     round_trips: Mutex<Vec<Arc<AtomicU64>>>,
     /// The pool's pings, on every connection.
@@ -85,6 +89,8 @@ impl Proxy {
             armed: Mutex::new(None),
             fired: Notify::new(),
             released: Notify::new(),
+            last: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
             round_trips: Mutex::default(),
             pings: AtomicU64::new(0),
         });
@@ -134,6 +140,13 @@ impl Proxy {
     /// Closes the next connection at `fault`.
     pub fn arm(&self, fault: Fault) {
         *lock(&self.shared.armed) = Some(fault);
+    }
+
+    /// Kills the client at `fault`: that connection is closed, and no other forwards anything from
+    /// then on, as where the server that held them stopped.
+    pub fn kill_at(&self, fault: Fault) {
+        self.shared.last.store(true, Ordering::SeqCst);
+        self.arm(fault);
     }
 
     /// Whether the armed fault has closed a connection or holds one.
@@ -196,7 +209,14 @@ async fn pump(
         } else if trips.answered.swap(false, Ordering::SeqCst) {
             trips.count.fetch_add(1, Ordering::SeqCst);
         }
-        match fires(&shared.armed, message, request) {
+        let hit = fires(&shared.armed, message, request);
+        if shared.dead.load(Ordering::SeqCst) {
+            return;
+        }
+        if !matches!(hit, Hit::Missed) && shared.last.load(Ordering::SeqCst) {
+            shared.dead.store(true, Ordering::SeqCst);
+        }
+        match hit {
             Hit::Missed => {}
             Hit::Closed => return,
             Hit::Garbled => {

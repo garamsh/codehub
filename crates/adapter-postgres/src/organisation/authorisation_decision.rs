@@ -307,4 +307,8 @@ impl AuthorisationDecision for PostgresAuthorisationDecision {
             })
             .collect()
     }
+
+    fn decides_by_grants(&self) -> bool {
+        true
+    }
 }

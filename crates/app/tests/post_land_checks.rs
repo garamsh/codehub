@@ -94,6 +94,7 @@ fn adapters(harness: &Harness, planning: Arc<dyn CheckPlanning>) -> PostLandChec
         objects: harness.objects().clone(),
         derived: harness.derived().clone(),
         commits: harness.commits().clone(),
+        landings: harness.landings(),
         log: harness.log().clone(),
         directory: harness.directory().clone(),
         queue: harness.queue.clone(),
@@ -168,9 +169,10 @@ async fn a_landing_whose_checks_cannot_be_queued_names_the_queue() {
     };
     let landed = harness
         .source_control()
-        .land(&ada, repo.id, &name, landing)
+        .land(&ada, repo.id, &name, landing, None)
         .await
-        .unwrap();
+        .unwrap()
+        .changeset;
     let refusing = Arc::new(RefusingPlanning(harness.planning.clone()));
     let checks = PostLandChecks::new(
         adapters(&harness, refusing.clone()),
@@ -230,7 +232,7 @@ async fn a_landing_whose_checks_cannot_be_queued_still_landed_and_says_so() {
         timestamp: 0,
     };
     let error = checked
-        .land(&ada, repo.id, &name, landing)
+        .land(&ada, repo.id, &name, landing, None)
         .await
         .unwrap_err();
 
@@ -409,7 +411,7 @@ async fn a_landing_whose_checks_cannot_be_queued_still_removes_the_workspaces_ca
         timestamp: 0,
     };
     let error = checked
-        .land(&ada, repo.id, &name, landing)
+        .land(&ada, repo.id, &name, landing, None)
         .await
         .unwrap_err();
 

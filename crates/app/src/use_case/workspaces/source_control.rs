@@ -5,9 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use ledger::domain::body::{self, Permissions, Question, Used};
+use ledger::domain::field::{Id, Text, Time};
+use ledger::domain::landing::Grounds;
+use ledger::domain::who::{self, Who};
+use ledger::port::driven::landings::Landings;
 use tracing::Instrument;
 
 use crate::domain::checks::check::CheckScope;
@@ -31,7 +36,7 @@ use crate::port::driven::index::derived_data::DerivedData;
 use crate::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::ledger::release_refs::ReleaseRefs;
 use crate::port::driven::organisation::authorisation_decision::{
-    Action, AuthorisationDecision, Resource,
+    Action, AuthorisationDecision, OUTSIDE_LIMIT, Resource,
 };
 use crate::port::driven::organisation::membership::Access;
 use crate::port::driven::organisation::repository_directory::RepositoryDirectory;
@@ -46,10 +51,10 @@ use crate::port::driving::organisation::AccessError;
 use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use crate::port::driving::workspaces::source_control::{
-    ChangesetDiff, DiscardError, FileBlame, FileContent, FileDiff, LandError, Landing, LineCounts,
-    ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathDiff, ProposalError, Refs,
-    ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version, Walk, Workspace,
-    WorkspaceError,
+    ChangesetDiff, DiscardError, FileBlame, FileContent, FileDiff, LandError, Landed, Landing,
+    LineCounts, ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathConflict, PathDiff,
+    ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
+    Walk, Workspace, WorkspaceError,
 };
 use crate::use_case::checks::tree_checks::{definitions_by_folder, tree_files};
 use crate::use_case::checks::visibility::Reader;
@@ -60,7 +65,9 @@ use crate::use_case::index::browsing::{
 use crate::use_case::index::history::history;
 use crate::use_case::index::list_files::files_under;
 use crate::use_case::index::read_file::read_file;
-use crate::use_case::ledger::land::{LandingJudge, land_judged};
+use crate::use_case::ledger::land::{
+    self, Allowed, LandingJudge, LandingPorts, Request, WholeFiles,
+};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::ledger::landing_gates::LandingGates;
 use crate::use_case::ledger::proposal_refs::Proposing;
@@ -93,6 +100,8 @@ pub struct SourceControlAdapters {
     pub derived: Arc<dyn DerivedData>,
     /// Stores each commit with its folders.
     pub commits: Arc<dyn Commits>,
+    /// Records each landing and moves `main` with it.
+    pub landings: Arc<dyn Landings>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
     /// Holds the cache refs, whose workspace refs a landing and a discard remove.
@@ -180,6 +189,119 @@ impl AfterLanding for NoAfterLanding {
     }
 }
 
+/// What allows a caller to write what its landing changes.
+struct Writing<'a> {
+    authorisation: &'a dyn AuthorisationDecision,
+    directory: &'a dyn RepositoryDirectory,
+    caller: &'a Caller,
+    organisation: &'a OrganisationName,
+    name: &'a RepositoryName,
+    repository: RepositoryId,
+    /// The principal as the ledger names it.
+    principal: Id,
+    /// When the question that allowed every path was asked.
+    asked: Mutex<Option<Instant>>,
+}
+
+impl Writing<'_> {
+    /// Asks whether the caller may write each of `paths`, and keeps when it was asked.
+    async fn ask(&self, paths: impl Iterator<Item = &Path>) -> Result<Instant, AccessError> {
+        let at = Instant::now();
+        require_paths(
+            self.authorisation,
+            self.caller,
+            self.organisation,
+            self.name,
+            self.repository,
+            Access::Write,
+            paths,
+        )
+        .await?;
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
+        Ok(at)
+    }
+
+    /// What allows the caller to write `paths`: codehub's own grants as `grounds` read them, or
+    /// the answers of an outside, asked again where the last are too old to land by.
+    async fn allow(
+        &self,
+        grounds: &Grounds,
+        paths: &BTreeSet<&Path>,
+    ) -> Result<Allowed, LandError> {
+        if self.authorisation.decides_by_grants() {
+            let written: Vec<Vec<u8>> = paths.iter().map(|path| path.to_bytes()).collect();
+            let used = grounds
+                .held
+                .writing(self.principal, written.iter().map(Vec::as_slice))
+                .map_err(|denied| AccessError::PathsDenied {
+                    access: Access::Write,
+                    paths: paths
+                        .iter()
+                        .filter(|path| denied.contains(&Text::new(path.to_bytes())))
+                        .map(|path| (*path).clone())
+                        .collect(),
+                })?;
+            return Ok(Allowed {
+                used,
+                answers_until: None,
+            });
+        }
+        let last = *self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = match last {
+            Some(at) if at.elapsed() < OUTSIDE_LIMIT => at,
+            Some(_) | None => self.ask(paths.iter().copied()).await?,
+        };
+        // Told in the database's time, by which the ledger holds the limit. That time was read
+        // before `elapsed` is, so the question is told no younger than it is.
+        let age = i64::try_from(at.elapsed().as_micros()).unwrap_or(i64::MAX);
+        let asked_at = Time::from_unix_micros(grounds.now.unix_micros().saturating_sub(age))?;
+        let limit = i64::try_from(OUTSIDE_LIMIT.as_micros()).unwrap_or(i64::MAX);
+        let resource = body::Resource {
+            kind: Text::from("repository"),
+            id: Text::from(format!("{}/{}", self.organisation, self.name).as_str()),
+        };
+        let question = |path: &&Path| Question {
+            principal: self.principal,
+            actor: actor(self.caller),
+            action: Text::from("write"),
+            resource: Some(resource.clone()),
+            path: Some(Text::new(path.to_bytes())),
+            allowed: true,
+            asked_at,
+        };
+        Ok(Allowed {
+            used: Used {
+                paths: paths
+                    .iter()
+                    .map(|path| Text::new(path.to_bytes()))
+                    .collect(),
+                permissions: Permissions::Questions(paths.iter().map(question).collect()),
+            },
+            answers_until: Some(Time::from_unix_micros(
+                asked_at.unix_micros().saturating_add(limit),
+            )?),
+        })
+    }
+
+    /// Forgets the answers, and refuses where the repository is no longer there.
+    async fn forget(&self) -> Result<(), LandError> {
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let here = self.directory.names_of(self.repository).await;
+        match here.map_err(AccessError::from)? {
+            Some(_) => Ok(()),
+            None => Err(AccessError::RepositoryNotFound(self.repository).into()),
+        }
+    }
+}
+
+/// The party acting for `caller`, as the ledger names it.
+fn actor(caller: &Caller) -> Option<who::Actor> {
+    caller.actor().map(|actor| who::Actor {
+        issuer: Text::from(actor.issuer()),
+        subject: Text::from(actor.subject()),
+    })
+}
+
 /// Judges a landing that changes a check file by the checks it adds or whose definition it
 /// changes (ADR 0112): their author must read the scope of each, so that no check is defined to
 /// print what its author may not read. A check whose definition stays is not asked about, though
@@ -195,9 +317,43 @@ struct ChangedCheckScopes<'a> {
     definitions: &'a dyn CheckDefinitions,
     reader: Reader<'a>,
     repository: RepositoryId,
+    writing: Writing<'a>,
+}
+
+impl ChangedCheckScopes<'_> {
+    /// `conflicts` with no path the caller may not read, and that there is one where there is
+    /// (ADR 0115, "Answers").
+    async fn named_to_the_caller(
+        &self,
+        mut conflicts: BTreeMap<Path, PathConflict>,
+    ) -> Result<LandError, LandError> {
+        let readable = self
+            .reader
+            .read(conflicts.keys().cloned(), [], None)
+            .await?;
+        let all = conflicts.len();
+        conflicts.retain(|path, _| readable.path(path));
+        Ok(if conflicts.len() == all {
+            LandError::Conflicts(conflicts)
+        } else {
+            LandError::UnreadableConflicts(conflicts)
+        })
+    }
 }
 
 impl LandingJudge for ChangedCheckScopes<'_> {
+    async fn allow(
+        &self,
+        grounds: &Grounds,
+        paths: &BTreeSet<&Path>,
+    ) -> Result<Allowed, LandError> {
+        self.writing.allow(grounds, paths).await
+    }
+
+    async fn forget(&self) -> Result<(), LandError> {
+        self.writing.forget().await
+    }
+
     /// Refuses with [`AccessError::PathsDenied`] the prefixes of a changed check's own inputs its
     /// author may not read, and with [`AccessError::Denied`], naming nothing, where the scope it
     /// may not read is the whole repository or comes of a check it needs.
@@ -299,6 +455,7 @@ pub struct SourceControlService<P = NoAfterLanding> {
     log: Arc<dyn ChangesetLog>,
     derived: Arc<dyn DerivedData>,
     commits: Arc<dyn Commits>,
+    landings: Arc<dyn Landings>,
     drafts: Arc<dyn DraftStore>,
     cache_refs: Arc<dyn CacheRefs>,
     queue: Arc<dyn JobQueue>,
@@ -333,6 +490,7 @@ impl SourceControlService {
             log,
             derived,
             commits,
+            landings,
             drafts,
             cache_refs,
             queue,
@@ -348,6 +506,7 @@ impl SourceControlService {
             log,
             derived,
             commits,
+            landings,
             drafts,
             cache_refs,
             queue,
@@ -431,6 +590,7 @@ impl<P> SourceControlService<P> {
             log,
             derived,
             commits,
+            landings,
             drafts,
             cache_refs,
             queue,
@@ -454,6 +614,7 @@ impl<P> SourceControlService<P> {
             log,
             derived,
             commits,
+            landings,
             drafts,
             cache_refs,
             queue,
@@ -481,6 +642,19 @@ impl<P> SourceControlService<P> {
         repository: RepositoryId,
     ) -> Result<(OrganisationName, RepositoryName), AccessError> {
         readable_repository(&*self.directory, &*self.authorisation, caller, repository).await
+    }
+
+    /// What the attempt of `request` did, where it landed the workspace `request` names. Which
+    /// opening of the name that was is not asked: there is none now to tell it from.
+    async fn landed_before(&self, request: &Request<'_>) -> Result<Option<Landed>, LandError> {
+        let Some(landed) = request.grounds(&*self.landings).await?.landed else {
+            return Ok(None);
+        };
+        let name = request.draft.map(|name| Text::from(name.as_str()));
+        if landed.work.draft.as_ref().map(|draft| &draft.name) != name.as_ref() {
+            return Err(LandError::AttemptReused);
+        }
+        Ok(Some(land::landed(&landed, request.attempt)?))
     }
 
     /// Requires `access` for `caller` on `path` in `repository`.
@@ -1112,25 +1286,66 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         repository: RepositoryId,
         draft: &DraftName,
         landing: Landing,
-    ) -> Result<Address, SourceControlError> {
+        attempt: Option<Id>,
+    ) -> Result<Landed, SourceControlError> {
         let (organisation, name) = self.names(caller, repository).await?;
-        let draft = draft_id(caller, draft);
-        let staged = self
-            .drafts
-            .get(repository, &draft)
-            .await
-            .map_err(LandError::from)?;
-        require_paths(
-            &*self.authorisation,
-            caller,
-            &organisation,
-            &name,
+        let principal = land::principal(caller.principal().id())?;
+        let request = Request {
             repository,
-            Access::Write,
-            staged.changes.keys(),
-        )
-        .await
-        .map_err(LandError::from)?;
+            organisation: &organisation,
+            who: Who {
+                actor: actor(caller),
+                ..Who::principal(principal)
+            },
+            author: caller.author().to_string(),
+            attempt: match attempt {
+                Some(attempt) => attempt,
+                None => land::new_attempt(landing.timestamp)?,
+            },
+            draft: Some(draft),
+            undoes: None,
+        };
+        let id = draft_id(caller, draft);
+        let staged = match self.drafts.get(repository, &id).await {
+            Ok(staged) => staged,
+            Err(error) => {
+                // A landing closes its draft, so one asked about again may have none.
+                let missing = matches!(error, DraftStoreError::NotFound(_));
+                let landed = if missing && attempt.is_some() {
+                    self.landed_before(&request).await?
+                } else {
+                    None
+                };
+                return landed.ok_or_else(|| LandError::from(error).into());
+            }
+        };
+        let writing = Writing {
+            authorisation: &*self.authorisation,
+            directory: &*self.directory,
+            caller,
+            organisation: &organisation,
+            name: &name,
+            repository,
+            principal,
+            asked: Mutex::new(None),
+        };
+        // Of a draft that changes nothing this asks no path, so it is refused for that and not
+        // for want of a permission.
+        let refused = match writing.ask(staged.changes.keys()).await {
+            Err(error) => Some(LandError::from(error)),
+            Ok(_) if staged.changes.is_empty() => Some(LandError::NothingChanged),
+            Ok(_) => None,
+        };
+        if let Some(error) = refused {
+            // What landed before is no less so for what the caller may no longer do, nor for the
+            // draft opened under the name since.
+            let landed = if attempt.is_some() {
+                self.landed_before(&request).await?
+            } else {
+                None
+            };
+            return landed.ok_or_else(|| error.into());
+        }
         let landing = if landing.message.is_empty() {
             Landing {
                 message: staged.description.clone(),
@@ -1139,12 +1354,20 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
         } else {
             landing
         };
-        let timestamp = landing.timestamp;
-        let instance = staged.instance;
-        let version = staged.version;
-        // The gate covers the attempts at the swap alone (ADR 0039). The draft was read before it,
+        // A large file is read whole for the digest of the edits, before the gate, so that no
+        // other landing waits for it.
+        let whole = WholeFiles::default();
+        for change in staged.changes.values() {
+            if let Change::File(file) = change {
+                whole
+                    .sha256(&*self.objects, repository, *file)
+                    .await
+                    .map_err(LandError::from)?;
+            }
+        }
+        // The gate covers the attempts at the move alone (ADR 0039). The draft was read before it,
         // so removing the draft after it orders nothing a landing reads.
-        let landed = {
+        let recorded = {
             let arrival = self.gates.reach(repository);
             let reached = Instant::now();
             let one_at_a_time = arrival
@@ -1165,33 +1388,51 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
                     repository,
                 ),
                 repository,
+                writing,
             };
-            let landed = land_judged(
-                &*self.objects,
-                &*self.log,
-                &*self.derived,
-                &*self.commits,
-                repository,
-                &caller.author(),
-                staged,
-                landing,
+            let ports = LandingPorts {
+                objects: &*self.objects,
+                log: &*self.log,
+                derived: &*self.derived,
+                commits: &*self.commits,
+                landings: &*self.landings,
+            };
+            let recorded = land::land(
+                ports,
+                &request,
+                &staged,
+                &landing,
                 self.attempts,
+                &whole,
                 &judge,
             )
             .await;
+            let recorded = match recorded {
+                Err(LandError::Conflicts(conflicts)) => {
+                    Err(judge.named_to_the_caller(conflicts).await?)
+                }
+                recorded => recorded,
+            };
             drop(one_at_a_time);
             observability::landing_gate_held(passed.elapsed());
-            landed?
+            recorded?
         };
-        // A record committed after the draft was read moves its version: the draft and its
-        // instance stay open for the next landing, and the landing is answered as it landed.
-        // Before `after_landing`, whose failure returns early: the instance is closed either way.
+        let landed = land::landed(&recorded, request.attempt)?;
+        // The version that landed, which is not the one read above where the attempt landed before
+        // and more was recorded since. A record committed after the draft was read moves its
+        // version: the draft and its instance stay open for the next landing, and the landing is
+        // answered as it landed. Before `after_landing`, whose failure returns early: the instance
+        // is closed either way.
+        let version = recorded
+            .work
+            .draft
+            .map_or(staged.version, |draft| draft.version.get());
         match close(
             &*self.drafts,
             &*self.cache_refs,
             repository,
-            &draft,
-            instance,
+            &id,
+            staged.instance,
             version,
         )
         .await
@@ -1201,10 +1442,10 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             Err(CloseError::CacheRefs(error)) => return Err(LandError::from(error).into()),
         }
         self.after_landing
-            .after_landing(repository, landed, timestamp)
+            .after_landing(repository, landed.changeset, landing.timestamp)
             .await
             .map_err(|error| LandError::ChecksNotQueued {
-                landed,
+                landed: landed.changeset,
                 cause: error.to_string(),
             })?;
         Ok(landed)

@@ -25,8 +25,9 @@ adapter-s3 = { path = "../adapter-s3" }
 api-spec = { path = "../api-spec" }
 app = { path = "../app" }
 axum = { workspace = true, features = ["http1", "tokio"] }
+ledger = { path = "../ledger" }
 test-support = { path = "../test-support" }
-tokio = { workspace = true, features = ["macros", "net", "process", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt"] }
 
 [lints]
 workspace = true

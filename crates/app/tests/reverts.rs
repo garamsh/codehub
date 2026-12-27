@@ -103,3 +103,8 @@ async fn a_revert_that_fails_after_its_reservation_is_recorded_as_failed() {
 async fn a_second_failing_blocking_check_does_not_try_a_failed_revert_again() {
     reverts::a_second_failing_blocking_check_does_not_try_a_failed_revert_again::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_revert_records_what_it_undoes_and_that_no_one_permitted_it() {
+    reverts::a_revert_records_what_it_undoes_and_that_no_one_permitted_it::<Harness>().await;
+}

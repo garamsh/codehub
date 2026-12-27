@@ -15,8 +15,11 @@ use crate::cache::Cache;
 use crate::cli::Open;
 use crate::content::{Remote, Store, identify_file, receive_file, receive_link};
 use crate::failure::Failure;
+use crate::state::RepositoryRef;
 use crate::view::{Entry, Phase, Rules, View, file_path, link_bytes, on_disk, target_path};
-use crate::wire::{ChangedPath, DiffContent, Kind, ListedFile, Plan, Snapshot, SnapshotChange};
+use crate::wire::{
+    ChangedPath, DiffContent, Kind, ListedFile, Plan, Snapshot, SnapshotChange, Workspace,
+};
 
 /// What laying a path out came to.
 #[derive(Debug)]
@@ -460,12 +463,37 @@ pub(super) async fn land(
         .await?;
     view.phase = Phase::Closed;
     view.save()?;
+    tell_left_open(&api, &view.repository, &view.draft, Some(view.instance)).await;
     if json {
         print_json(out, &landed)
     } else {
         writeln!(out, "{}", landed.changeset)?;
         Ok(())
     }
+}
+
+/// Tells of the workspace `draft` where it is open after its landing, as the opening `instance`
+/// where that is known: what was recorded into it while it landed is not on `main`. The landing
+/// stands whether or not this can be asked.
+pub(super) async fn tell_left_open(
+    api: &Api<'_>,
+    repository: &RepositoryRef,
+    draft: &str,
+    instance: Option<u64>,
+) {
+    if let Ok(Some(workspace)) = api.find_workspace(repository, draft).await
+        && holds_more(&workspace, instance)
+    {
+        eprintln!(
+            "ch: the workspace {draft} is still open with changes recorded after what landed; land it again to land them"
+        );
+    }
+}
+
+/// Whether `workspace`, open after the landing of the opening `instance`, or of one not known,
+/// holds what did not land with it.
+fn holds_more(workspace: &Workspace, instance: Option<u64>) -> bool {
+    !workspace.changes.is_empty() && instance.is_none_or(|instance| instance == workspace.instance)
 }
 
 /// Closes the workspace of `view` without landing it, and the view with it. What the view holds
@@ -493,6 +521,34 @@ mod tests {
     use crate::command::address;
     use crate::view::Filesystem;
     use crate::wire::{TransferGrant, TransferMethod};
+
+    #[test]
+    fn a_workspace_open_after_its_landing_holds_more_where_it_is_the_same_opening() {
+        let workspace = |instance, changes: usize| Workspace {
+            instance,
+            version: 1,
+            base: None,
+            description: String::new(),
+            recorded_at: 0,
+            expires_at: None,
+            changes: (0..changes)
+                .map(|_| ChangedPath {
+                    path: "a".to_owned(),
+                    status: crate::wire::Status::Added,
+                    kind: Kind::Regular,
+                    chunked: false,
+                    content: None,
+                    download: None,
+                    chunks: Vec::new(),
+                })
+                .collect(),
+            actor: None,
+        };
+        assert!(holds_more(&workspace(3, 1), Some(3)));
+        assert!(holds_more(&workspace(3, 1), None));
+        assert!(!holds_more(&workspace(4, 1), Some(3)));
+        assert!(!holds_more(&workspace(3, 0), Some(3)));
+    }
 
     #[tokio::test]
     async fn lays_a_cached_file_out_without_a_download_and_edits_leave_the_object() {

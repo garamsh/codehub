@@ -140,6 +140,45 @@ async fn stages_lands_reads_and_lists_the_history_of_a_file() {
     assert_eq!(file.content_type, PROBLEM);
 }
 
+/// A landing answers its position, its change's version and its attempt; asked again with the
+/// attempt it answers the same, and another workspace is refused that attempt.
+#[tokio::test]
+async fn answers_a_landing_asked_again_with_its_attempt() {
+    const ATTEMPT: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    api.stage(&ada, "acme", "x", "a.txt", "one\n").await;
+    api.stage(&ada, "acme", "y", "b.txt", "one\n").await;
+    let land = async |draft: &str, attempt: &str| {
+        let uri = format!("/v1/orgs/acme/repos/app/drafts/{draft}/land");
+        let body = json!({"message": "land", "attempt": attempt});
+        api.post(&uri, &ada, body).await
+    };
+
+    let landed = land("x", ATTEMPT).await;
+    assert_eq!(landed.status, StatusCode::OK);
+    assert_eq!(landed.body["position"], 1);
+    assert_eq!(landed.body["version"], 1);
+    assert!(landed.body["change"].is_u64());
+    assert_eq!(landed.body["attempt"], ATTEMPT);
+    let again = land("x", ATTEMPT).await;
+    assert_eq!((again.status, again.body), (StatusCode::OK, landed.body));
+
+    let reused = land("y", ATTEMPT).await;
+    assert_eq!(reused.status, StatusCode::CONFLICT);
+    assert_eq!(reused.body.get("answer"), None);
+    let malformed = land("y", "1").await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+    // The control: without an attempt the server makes one.
+    let own = api.land(&ada, "acme", "y").await;
+    assert_eq!(
+        (own.status, own.body["position"].as_u64()),
+        (StatusCode::OK, Some(2))
+    );
+    assert_ne!(own.body["attempt"], ATTEMPT);
+}
+
 #[tokio::test]
 async fn names_the_path_of_a_conflicting_landing() {
     let api = Api::new();
@@ -159,6 +198,7 @@ async fn names_the_path_of_a_conflicting_landing() {
     assert_eq!(conflict.content_type, PROBLEM);
     // Only the conflicting path is named, not every path of the draft.
     assert_eq!(conflict.body["paths"], json!(["a.txt"]));
+    assert_eq!(conflict.body["answer"], "conflict");
 
     // The control: a draft on a path `main` did not change lands.
     api.stage(&ada, "acme", "z", "c.txt", "fresh\n").await;
