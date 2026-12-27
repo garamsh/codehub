@@ -22,6 +22,7 @@ pub mod identity_tokens;
 pub mod job_api;
 pub mod job_queue;
 pub mod landing;
+pub mod landings;
 pub mod large_files;
 pub mod ledger;
 pub mod listing;
@@ -114,6 +115,8 @@ use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceCon
 use chunking::ChunkList;
 
 use self::runner_deployment::LEASE;
+use ::ledger::port::driven::landings::Landings;
+use ::ledger::port::driven::ledger::Ledger;
 
 /// The URL the deployment's npm registries are reached at.
 pub const NPM_URL: &str = "https://codehub.test";
@@ -189,6 +192,10 @@ pub trait Deployment: Sized + Send + Sync {
     fn derived(&self) -> &Arc<Self::Derived>;
     /// The commits.
     fn commits(&self) -> &Arc<Self::Commits>;
+    /// The landings, which move the log's `main`.
+    fn landings(&self) -> Arc<dyn Landings>;
+    /// The ledger they are recorded in.
+    fn ledger(&self) -> Arc<dyn Ledger>;
     /// The draft store.
     fn drafts(&self) -> &Arc<Self::Drafts>;
     /// The repository directory.

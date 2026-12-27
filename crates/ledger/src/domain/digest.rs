@@ -48,6 +48,9 @@ pub enum CommitName {
     Sha1([u8; 20]),
     /// `git-sha256:<64 hex>`.
     Sha256([u8; 32]),
+    /// `sha256:<64 hex>`, the address a commit has in the store of today, kept in the ledger alone
+    /// and shown nowhere. F8 (issue #497) gives every commit its Git name and removes this.
+    Stored([u8; 32]),
 }
 
 impl CommitName {
@@ -66,6 +69,8 @@ impl FromStr for CommitName {
             hex(rest).map(Self::Sha1)
         } else if let Some(rest) = text.strip_prefix("git-sha256:") {
             hex(rest).map(Self::Sha256)
+        } else if let Some(rest) = text.strip_prefix("sha256:") {
+            hex(rest).map(Self::Stored)
         } else {
             Err(FieldError::NotAName)
         }
@@ -81,6 +86,10 @@ impl fmt::Display for CommitName {
             }
             Self::Sha256(bytes) => {
                 formatter.write_str("git-sha256:")?;
+                write_hex(bytes, formatter)
+            }
+            Self::Stored(bytes) => {
+                formatter.write_str("sha256:")?;
                 write_hex(bytes, formatter)
             }
         }
@@ -133,11 +142,49 @@ macro_rules! digest {
     };
 }
 
-digest!(
-    /// The digest of a commit's folder, `digest-v1:<64 hex>` (ADR 0112).
-    ContentDigest,
-    "digest-v1"
-);
+/// The digest of a commit's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ContentDigest {
+    /// `digest-v1:<64 hex>` (ADR 0112).
+    V1([u8; 32]),
+    /// `sha256:<64 hex>`, the address the folder has in the store of today, as
+    /// [`CommitName::Stored`]; F8 (issue #497) removes this.
+    Stored([u8; 32]),
+}
+
+impl ContentDigest {
+    /// The digest as a value.
+    #[must_use]
+    pub fn value(&self) -> Value {
+        Value::Text(self.to_string())
+    }
+}
+
+impl FromStr for ContentDigest {
+    type Err = FieldError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if let Some(rest) = text.strip_prefix("digest-v1:") {
+            hex(rest).map(Self::V1)
+        } else if let Some(rest) = text.strip_prefix("sha256:") {
+            hex(rest).map(Self::Stored)
+        } else {
+            Err(FieldError::NotAName)
+        }
+    }
+}
+
+impl fmt::Display for ContentDigest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (format, bytes) = match self {
+            Self::V1(bytes) => ("digest-v1:", bytes),
+            Self::Stored(bytes) => ("sha256:", bytes),
+        };
+        formatter.write_str(format)?;
+        write_hex(bytes, formatter)
+    }
+}
+
 digest!(
     /// The digest of what a version changes against its first parent, `edits-v1:<64 hex>`.
     EditsDigest,

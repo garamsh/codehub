@@ -19,6 +19,8 @@ pub enum Fault {
     /// At the first message from the server that holds these bytes, which the client never gets.
     /// The server has sent it only after it ran the statement and committed.
     Reply(&'static [u8]),
+    /// Like `Reply`, but in place of the message the client gets one that is not of the protocol.
+    Garbled(&'static [u8]),
     /// Like `Request`, but the server gets the message, and the connection stays open until
     /// [`Proxy::release`], so the test can see the server run the statement first.
     HeldRequest(&'static [u8]),
@@ -32,6 +34,8 @@ enum Hit {
     Missed,
     /// The connection is closed at once, the message not forwarded.
     Closed,
+    /// Another message is forwarded in its place.
+    Garbled,
     /// The message is forwarded where the fault says so, and the connection is closed on release.
     Held {
         forward: bool,
@@ -51,6 +55,9 @@ struct Shared {
 
 /// The message the pool sends alone to ask whether a connection it hands out still lives: `Sync`.
 const PING: &[u8] = b"S\0\0\0\x04";
+
+/// A message of a type PostgreSQL has not.
+const UNREADABLE: &[u8] = b"\x01\0\0\0\x04";
 
 /// One connection's round trips: a message of the client that follows an answer begins one.
 struct Trips {
@@ -192,6 +199,12 @@ async fn pump(
         match fires(&shared.armed, message, request) {
             Hit::Missed => {}
             Hit::Closed => return,
+            Hit::Garbled => {
+                if to.write_all(UNREADABLE).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             Hit::Held { forward } => {
                 if forward && to.write_all(message).await.is_err() {
                     return;
@@ -213,6 +226,7 @@ fn fires(armed: &Mutex<Option<Fault>>, message: &[u8], request: bool) -> Hit {
     let hit = match *fault {
         Some(Fault::Request(bytes)) if request && contains(message, bytes) => Hit::Closed,
         Some(Fault::Reply(bytes)) if !request && contains(message, bytes) => Hit::Closed,
+        Some(Fault::Garbled(bytes)) if !request && contains(message, bytes) => Hit::Garbled,
         Some(Fault::HeldRequest(bytes)) if request && contains(message, bytes) => {
             Hit::Held { forward: true }
         }

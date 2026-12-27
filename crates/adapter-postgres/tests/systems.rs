@@ -74,17 +74,35 @@ const TABLES: [(&str, &str); 45] = [
     ("workspace_cache_refs", "checks"),
 ];
 
-/// The crossings that exist now: the module, the table it names, and the slice that removes the
+/// The crossings that exist now: the module, or the function in a system's schema by the schema
+/// and its name, the table it names, and the slice that removes the
 /// crossing. #497 holds the one migration that moves every table into its system's schema, and
 /// with it the joins across them, the purge that deletes from every system's tables at once, and
 /// the commits and folders the store writes, which are the store's from then on (ADR 0113);
-/// #509 ends the owed-checks row the landing writes in its own transaction (ADR 0076).
-const CROSSINGS: [(&str, &str, &str); 40] = [
+/// #509 ends the owed-checks row the landing writes in its own transaction (ADR 0076); #516 gives
+/// the ledger a copy of the permissions, which until then a landing reads where they are.
+const CROSSINGS: [(&str, &str, &str); 63] = [
     ("checks/backlog.rs", "directory_outbox", "#497"),
     ("checks/backlog.rs", "repositories", "#497"),
     ("checks/job_queue.rs", "repositories", "#497"),
     ("checks/runs.rs", "repositories", "#497"),
     ("ledger/changeset_log.rs", "owed_checks", "#509"),
+    ("ledger/land", "grants", "#516"),
+    ("ledger/land", "members", "#516"),
+    ("ledger/land", "organisations", "#516"),
+    ("ledger/land", "owed_checks", "#509"),
+    ("ledger/land", "repositories", "#516"),
+    ("ledger/land", "team_grants", "#516"),
+    ("ledger/land", "team_members", "#516"),
+    ("ledger/landings.rs", "grants", "#516"),
+    ("ledger/landings.rs", "members", "#516"),
+    (
+        "ledger/landings.rs",
+        "organisation.permission_numbers",
+        "#516",
+    ),
+    ("ledger/landings.rs", "team_grants", "#516"),
+    ("ledger/landings.rs", "team_members", "#516"),
     (
         "organisation/backup_schedule.rs",
         "repository_collections",
@@ -120,6 +138,25 @@ const CROSSINGS: [(&str, &str, &str); 40] = [
     ("organisation/directory_purge.rs", "folder_refs", "#497"),
     ("organisation/directory_purge.rs", "job_secrets", "#497"),
     ("organisation/directory_purge.rs", "jobs", "#497"),
+    ("organisation/directory_purge.rs", "ledger.attempts", "#497"),
+    ("organisation/directory_purge.rs", "ledger.bodies", "#497"),
+    ("organisation/directory_purge.rs", "ledger.changes", "#497"),
+    ("organisation/directory_purge.rs", "ledger.edits", "#497"),
+    (
+        "organisation/directory_purge.rs",
+        "ledger.move_filled",
+        "#497",
+    ),
+    ("organisation/directory_purge.rs", "ledger.moves", "#497"),
+    ("organisation/directory_purge.rs", "ledger.refs", "#497"),
+    ("organisation/directory_purge.rs", "ledger.removals", "#497"),
+    ("organisation/directory_purge.rs", "ledger.sessions", "#497"),
+    (
+        "organisation/directory_purge.rs",
+        "ledger.statements",
+        "#497",
+    ),
+    ("organisation/directory_purge.rs", "ledger.versions", "#497"),
     ("organisation/directory_purge.rs", "npm_dist_tags", "#497"),
     ("organisation/directory_purge.rs", "npm_packages", "#497"),
     ("organisation/directory_purge.rs", "npm_versions", "#497"),
@@ -355,6 +392,48 @@ fn sources() -> Vec<(String, String)> {
     sources
 }
 
+/// Every function a migration makes in a system's schema, each by the schema and its name, with the
+/// body the last migration to make it gave it, comments left out.
+#[cfg(test)]
+fn functions(migrations: &[String]) -> Vec<(String, String)> {
+    let mut functions = BTreeMap::new();
+    for migration in migrations {
+        let text: Vec<&str> = migration
+            .lines()
+            .map(|line| line.split_once("--").map_or(line, |(sql, _)| sql))
+            .collect();
+        let text = text.join("\n").to_lowercase();
+        for made in text.split("create function ").skip(1) {
+            let name = made.split('(').next().unwrap_or_default();
+            let Some((schema, name)) = name.split_once('.') else {
+                continue;
+            };
+            let body = made.split("$$").nth(1).unwrap_or_default();
+            if SYSTEMS.contains(&schema) {
+                functions.insert(
+                    format!("{schema}/{}", name.trim()),
+                    format!("r#\"{body}\"#"),
+                );
+            }
+        }
+    }
+    functions.into_iter().collect()
+}
+
+/// The text of every migration, oldest first.
+#[cfg(test)]
+fn migrations() -> Vec<String> {
+    let mut paths: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect()
+}
+
 /// One module, for the cases below.
 #[cfg(test)]
 fn one(file: &str, source: &str) -> Vec<(String, String)> {
@@ -363,7 +442,9 @@ fn one(file: &str, source: &str) -> Vec<(String, String)> {
 
 #[test]
 fn the_systems_sql_crosses_only_where_listed() {
-    let found = crossings(&sources());
+    let mut all = sources();
+    all.extend(functions(&migrations()));
+    let found = crossings(&all);
     let (unlisted, gone) = against_list(&found, &CROSSINGS);
     assert!(
         unlisted.is_empty(),
@@ -459,6 +540,25 @@ fn sql_naming_the_schema_of_another_system_is_caught() {
             file: "index/derived_data.rs".to_owned(),
             table: "ledger.moves".to_owned(),
             system: "ledger".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_function_of_a_system_naming_a_table_of_another_is_caught() {
+    let made = |body: &str| {
+        format!("create function ledger.land(landing jsonb) language plpgsql as $$ {body} $$;")
+    };
+    let found = crossings(&functions(&[
+        made("select 1 from drafts;"),
+        made("-- from runs\n select 1 from grants;"),
+    ]));
+    assert_eq!(
+        found.into_iter().collect::<Vec<_>>(),
+        [Crossing {
+            file: "ledger/land".to_owned(),
+            table: "grants".to_owned(),
+            system: "organisation".to_owned(),
         }]
     );
 }

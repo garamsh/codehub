@@ -10,9 +10,9 @@ use adapter_postgres::{
     Database, PostgresAuthorisationDecision, PostgresCacheRefs, PostgresChangesetLog,
     PostgresCheckPlanning, PostgresCollectionMarks, PostgresCommits, PostgresContentHolds,
     PostgresDerivedData, PostgresDirectoryOutbox, PostgresDraftStore, PostgresJobQueue,
-    PostgresJobSecrets, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresReleaseRefs, PostgresRepositoryDirectory,
-    PostgresRunnerRegistry,
+    PostgresJobSecrets, PostgresLedger, PostgresMembership, PostgresOwedChecks,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresReleaseRefs,
+    PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_toml::TomlCheckDefinitions;
 use app::domain::checks::check::CheckDefinition;
@@ -21,6 +21,8 @@ use app::domain::organisation::name::{OrganisationName, RepositoryName};
 use app::domain::organisation::repository::RepositoryId;
 use app::port::driven::checks::check_definitions::CheckFileError;
 use app::port::driven::organisation::directory_changes::{ChangeKind, RepositoryChange};
+use ledger::port::driven::landings::Landings;
+use ledger::port::driven::ledger::Ledger;
 use sqlx::{Connection, PgConnection};
 use test_support::TestDatabase;
 use test_support::contract::Deployment;
@@ -79,6 +81,8 @@ pub struct Harness {
     pub changes: Arc<()>,
     /// The delivery that follows a repository's creation: none.
     pub delivery: Arc<()>,
+    /// The ledger, and its landings.
+    pub ledger: Arc<PostgresLedger>,
     database: TestDatabase,
 }
 
@@ -126,6 +130,7 @@ impl Harness {
             tarballs: Arc::new(MemoryPackageTarballs::default()),
             changes: Arc::new(()),
             delivery: Arc::new(()),
+            ledger: Arc::new(PostgresLedger::new(&database)),
             database: test_database,
         }
     }
@@ -182,6 +187,14 @@ impl Deployment for Harness {
 
     fn commits(&self) -> &Arc<PostgresCommits> {
         &self.commits
+    }
+
+    fn landings(&self) -> Arc<dyn Landings> {
+        self.ledger.clone()
+    }
+
+    fn ledger(&self) -> Arc<dyn Ledger> {
+        self.ledger.clone()
     }
 
     fn drafts(&self) -> &Arc<PostgresDraftStore> {

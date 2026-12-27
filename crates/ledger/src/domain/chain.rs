@@ -53,7 +53,7 @@ mod tests {
     fn commit(byte: u8) -> Commit {
         Commit {
             name: CommitName::Sha1([byte; 20]),
-            digest: crate::domain::digest::ContentDigest::from_bytes([byte; 32]),
+            digest: crate::domain::digest::ContentDigest::V1([byte; 32]),
         }
     }
 

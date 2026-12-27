@@ -46,6 +46,29 @@ async fn refuses_a_request_without_a_token() {
     assert_eq!(status, StatusCode::CREATED);
 }
 
+/// The permissions of a deleted organisation change again only once it is restored.
+#[tokio::test]
+async fn answers_404_for_a_change_of_a_deleted_organisations_permissions() {
+    let database = TestDatabase::new().await;
+    let server = Server::start(&database);
+    let alice = Client::new(&server.base, Some(token("alice").await));
+    alice.create_repository("acme", "app").await;
+    let make_team = || alice.send(Method::PUT, "/v1/orgs/acme/teams/crew", None);
+
+    let (status, _) = alice.send(Method::DELETE, "/v1/orgs/acme", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, problem) = make_team().await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+    assert_eq!(problem["detail"], "no organisation acme");
+
+    let (status, _) = alice
+        .send(Method::POST, "/v1/orgs/acme/undelete", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, problem) = make_team().await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{problem}");
+}
+
 #[tokio::test]
 async fn exits_zero_on_sigterm() {
     let database = TestDatabase::new().await;

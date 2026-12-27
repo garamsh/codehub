@@ -215,7 +215,7 @@ fn now() -> i64 {
 /// only in the queue it is [`MemoryRepositoryDirectory::cancelling`].
 #[derive(Default)]
 pub struct MemoryRepositoryDirectory {
-    directory: Arc<Mutex<Directory>>,
+    pub(crate) directory: Arc<Mutex<Directory>>,
     cancellation: Option<Cancellation>,
 }
 

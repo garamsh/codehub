@@ -5,6 +5,11 @@ use std::collections::BTreeSet;
 use super::canonical::{Object, Value};
 use super::field::{Id, List, Spelled, Text, Time, Unlisted};
 
+/// The principal of what codehub does by itself: a revert it makes, and a move it records for what
+/// moved a ref without one. It is the same in every installation and no principal of any: nothing
+/// issues it, and the database refuses a principal with it (ADR 0128).
+pub const CODEHUB: Id = Id::CODEHUB;
+
 /// The bot that acted, by the issuer and subject of its token (ADR 0101). Actors are in order of
 /// the issuer's bytes, then the subject's.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
