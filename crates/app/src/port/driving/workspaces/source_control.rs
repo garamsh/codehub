@@ -295,7 +295,8 @@ pub trait SourceControl: Send + Sync {
         version: u64,
     ) -> Result<(), SourceControlError>;
 
-    /// The file at `path` in `main`: its kind and a grant to download its content.
+    /// The file at `path` as of the changeset `at`, or in `main` where `at` is `None`: its kind
+    /// and a grant to download its content.
     ///
     /// # Errors
     ///
@@ -305,6 +306,7 @@ pub trait SourceControl: Send + Sync {
         &self,
         caller: &Caller,
         repository: RepositoryId,
+        at: Option<Address>,
         path: &Path,
     ) -> Result<FileContent, SourceControlError>;
 
@@ -1083,7 +1085,7 @@ impl From<EncodeError> for LandError {
 /// Why a file could not be read.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ReadFileError {
-    /// `main` holds no file at the path.
+    /// The changeset read, `main`'s unless another was named, holds no file at the path.
     NotFound(Path),
     /// The object store failed.
     Objects(ObjectStoreError),
@@ -1096,7 +1098,7 @@ pub enum ReadFileError {
 impl fmt::Display for ReadFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound(path) => write!(f, "main holds no file {path}"),
+            Self::NotFound(path) => write!(f, "there is no file {path}"),
             Self::Objects(error) => write!(f, "{error}"),
             Self::Log(error) => write!(f, "{error}"),
             Self::Derived(error) => write!(f, "{error}"),

@@ -293,6 +293,7 @@ async fn api(
             file["chunked"] = json!(true);
             axum::Json(file).into_response()
         }
+        "/v1/orgs/o/repos/r/cached" => ([("cache-control", "max-age=60")], "{}").into_response(),
         _ => (
             StatusCode::OK,
             [
@@ -938,6 +939,11 @@ async fn forwards_the_token_and_the_named_headers_and_hands_back_only_the_named_
     for absent in ["set-cookie", "www-authenticate", "x-other"] {
         assert!(answer.headers().get(absent).is_none(), "{absent}");
     }
+    assert_eq!(header(&answer, "cache-control"), "no-store");
+    let cached = harness
+        .get("/web/api/orgs/o/repos/r/cached", Some(&cookie))
+        .await;
+    assert_eq!(header(&cached, "cache-control"), "max-age=60");
     let forwarded = &locked(&harness.api.received)[received];
     assert_eq!(forwarded.method, Method::PATCH);
     assert_eq!(forwarded.body.as_ref(), b"{\"name\":\"r\"}");
@@ -1078,6 +1084,17 @@ async fn hands_on_a_files_content_as_plain_text_up_to_two_mebibytes() {
     assert_eq!(header(&small, "x-content-type-options"), "nosniff");
     assert_eq!(header(&small, "cache-control"), "private, no-store");
     assert_eq!(small.text().await.unwrap(), "<b>hello</b>\n");
+    let dated = harness
+        .get(
+            "/web/content/orgs/o/repos/r/files/small.txt?at=4b825dc6",
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(dated.status(), StatusCode::OK);
+    assert_eq!(
+        locked(&harness.api.received).last().unwrap().uri,
+        "/v1/orgs/o/repos/r/files/small.txt?at=4b825dc6"
+    );
     for path in ["large.txt", "chunked.bin"] {
         let answer = harness
             .get(

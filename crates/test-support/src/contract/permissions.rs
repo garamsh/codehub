@@ -347,7 +347,10 @@ pub async fn every_principal_reads_a_public_repository_and_writes_none_of_it<H: 
     let not_found = SourceControlError::Access(AccessError::RepositoryNotFound(repo.id));
     // Control: a principal that is no member reads nothing of a private repository.
     assert_eq!(
-        source_control.read_file(&eve, repo.id, &path).await.err(),
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .err(),
         Some(not_found.clone())
     );
 
@@ -356,7 +359,12 @@ pub async fn every_principal_reads_a_public_repository_and_writes_none_of_it<H: 
         .await
         .unwrap();
 
-    assert!(source_control.read_file(&eve, repo.id, &path).await.is_ok());
+    assert!(
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .is_ok()
+    );
     assert_eq!(
         harness
             .repositories()
@@ -384,7 +392,10 @@ pub async fn every_principal_reads_a_public_repository_and_writes_none_of_it<H: 
         .await
         .unwrap();
     assert_eq!(
-        source_control.read_file(&eve, repo.id, &path).await.err(),
+        source_control
+            .read_file(&eve, repo.id, None, &path)
+            .await
+            .err(),
         Some(not_found)
     );
 }

@@ -1,4 +1,4 @@
-//! Reading a file at `main`: its kind and a grant to download its content.
+//! Reading a file at `main` or at a changeset: its kind and a grant to download its content.
 
 use crate::domain::organisation::repository::RepositoryId;
 use crate::domain::store::address::Address;
@@ -11,25 +11,32 @@ use crate::port::driven::store::object_store::{Holder, ObjectStore};
 use crate::port::driving::workspaces::source_control::{FileContent, ReadFileError};
 use crate::use_case::store::stored_file::chunk_downloads;
 
-/// The file at `path` in `repository`'s `main`.
+/// The file at `path` as of the changeset `at`, or in `repository`'s `main` where `at` is `None`.
 ///
 /// # Errors
 ///
-/// [`ReadFileError::NotFound`] where `main` is unset or holds no file at `path`, and otherwise
-/// the failure of a port.
+/// [`ReadFileError::NotFound`] where the changeset, or an unset `main`, holds no file at `path`,
+/// [`ReadFileError::Log`] with
+/// [`ChangesetLogError::NotFound`](crate::port::driven::ledger::changeset_log::ChangesetLogError::NotFound) where `repository` has no changeset
+/// `at`, and otherwise the failure of a port.
 pub async fn read_file(
     objects: &dyn ObjectStore,
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,
     repository: RepositoryId,
+    at: Option<Address>,
     path: &Path,
 ) -> Result<FileContent, ReadFileError> {
     let not_found = || ReadFileError::NotFound(path.clone());
-    let main = log
-        .read_ref(repository, Ref::Main)
-        .await?
-        .ok_or_else(not_found)?;
-    let root = derived.root(repository, main).await?;
+    let at = match at {
+        // Asked of the log first: it names a changeset the repository has not.
+        Some(at) => log.get(repository, at).await.map(|_| at)?,
+        None => log
+            .read_ref(repository, Ref::Main)
+            .await?
+            .ok_or_else(not_found)?,
+    };
+    let root = derived.root(repository, at).await?;
     let file = file_at(derived, repository, Some(root), path)
         .await?
         .ok_or_else(not_found)?;

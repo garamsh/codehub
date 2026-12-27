@@ -774,7 +774,8 @@ async fn forward(State(web): State<Arc<Web>>, request: Request) -> Response {
     }
 }
 
-/// The API's `answer`, with its status, body and the headers handed back, and no other.
+/// The API's `answer`, with its status, body and the headers handed back, and no other. One
+/// without `Cache-Control` is marked `no-store`, since it may hold a signed download URL.
 async fn handed_back(answer: reqwest::Response) -> Response {
     let status = answer.status();
     let mut headers = HeaderMap::new();
@@ -783,6 +784,9 @@ async fn handed_back(answer: reqwest::Response) -> Response {
             headers.append(name, value.clone());
         }
     }
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     match answer.bytes().await {
         Ok(body) => (status, headers, body).into_response(),
         Err(error) => {
