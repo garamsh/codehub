@@ -81,6 +81,7 @@ A follower that was stopped finds a broken check file in every changeset that la
 - **Such a job says of itself that it is one**: it failed and has no key, which a check that was queued has. A name cannot say it, since a check may be given any name, and no column is added for it.
 - **A changeset is reverted only for a folder its first parent could read or did not have.** One that landed on a fault is not reverted for it; one that breaks another folder is reverted for that one.
 - **Such a changeset runs no check of its own.** The revert's changeset holds what it changed and is planned as any landing's, so its checks run there; where the revert lands nothing, none runs until a landing on `main` can be read again.
+- **The revert's changeset is not itself reverted**, as no automatic revert is (ADR 0035). Where a landing that was stacked on the fault broke a check, the check shows as failed there and nothing reverts it until ADR 0118's confirmed cause is built (issue #510).
 
 **What this supersedes:** nothing. ADR 0076's entry, superseded by ADR 0114 and ADR 0118, is still written for the one version said above.
 
