@@ -66,6 +66,8 @@ async fn all_members(
             .unwrap();
         assert!(found.entries.len() as u64 <= limit);
         listed.extend(found.entries);
+        // A cursor that does not move on would page for ever.
+        assert!(listed.len() <= 100, "{listed:?}");
         after = found.next;
         if after.is_none() {
             return listed;
@@ -267,6 +269,7 @@ pub async fn an_admin_reads_who_holds_grants_in_a_repository<H: Deployment>() {
                 .unwrap();
             assert!(found.entries.len() as u64 <= limit);
             listed.extend(found.entries);
+            assert!(listed.len() <= expected.len(), "{listed:?}");
             after = found.next;
             if after.is_none() {
                 break;
