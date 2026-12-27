@@ -11,6 +11,10 @@ default-filter = "not package(e2e)"
 # than there are cores.
 test-threads = 8
 
+# The report `make test-count` reads the number of tests run from.
+[profile.default.junit]
+path = "junit.xml"
+
 # The e2e package alone: `make e2e`, `make e2e-garam` and `make test-pg-modes`.
 [profile.e2e]
 default-filter = "package(e2e)"

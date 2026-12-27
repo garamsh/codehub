@@ -20,7 +20,7 @@ Local checks and CI checks are the same checks, invoked by the same names. CI re
 This section states which names exist and what each owes, not the commands behind them.
 
 - **One name per task.** Each of lint, format, test, and build has exactly one name that a human and CI both invoke, once the project has a command for it. What implements that name — a task runner, a script, a package manifest entry — is the project's choice; the name is the contract, so it arrives with the command and not ahead of it.
-- **One name for the whole set.** A single name runs those names in order, so "run the checks" is one command locally and one step in CI.
+- **One name for the whole set.** A single name runs those names in order, so "run the checks" is one command locally. A pipeline runs it in one step, or divides it into jobs that run at once; a divided pipeline fails itself where a name of the set ran in no job.
 - **A change shows that the whole set ran before it landed.** Once the project has a pipeline, every change that can land on the default branch carries, on the change itself, the record of a run of the whole set against it made before it lands, and what made that run: a pipeline run whose result is attached to the change, or a run outside the pipeline recorded there by whoever made it. A pipeline run that starts only after the change has landed, or only for changes bound for another branch, is no such record for it.
 - **CI calls the names, not the commands behind them.** A pipeline that spells out the underlying tool invocations has created a second set of commands, and the two drift.
 - **An entry point reports what it did.** A suite that skipped every test, a generator that found no input, a check that read only tracked files — each exits zero and reads exactly like the run that did the work. The output has to tell those apart: a count of what was covered, or a failure when the count is zero. A count taken over a set chosen for convenience is as honest as one taken over everything the task is meant to cover, and the two read the same, so the output names beside the count how the set it counted was selected.
@@ -108,7 +108,7 @@ Replace `<lint-cmd>` and the rest with the project's actual commands (`npm run l
 - **Existing components**: search the GitHub Marketplace before writing inline `run:` blocks.
 - **Advisories**: for every third-party action, check the GitHub Advisory Database (`github.com/advisories?query=type%3Areviewed+ecosystem%3Aactions`) for the candidate version.
 - **Toolchain setup**: use the official setup action for the project's language; take its version and inputs from its own docs.
-- **Checks**: run `make ci` — the target, not the commands inside it.
+- **Checks**: run `make ci`, or in jobs that run at once the targets it runs — the targets, not the commands inside them.
 - **Artifacts**: use the artifact action.
 - **Permissions**: `permissions: read-all` at the workflow top; `write` granted per job.
 - **Secrets**: repo or environment secrets, OIDC for cloud deploys, `::add-mask::VALUE` for values derived from secrets.

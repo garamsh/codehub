@@ -57,7 +57,9 @@ How the server is run in production: what bounds a process under load, what it r
 
 ### The checks of a change
 
-- **Three workflows check a change:** `ci` (`make ci`), `images` (`make images`) and `garam-e2e` (`make e2e-garam`), each on a pull request and on a push to `main` or a `goal/**` branch; a new run of a pull request cancels the one before it.
+- **Three workflows check a change:** `ci` (the targets of `make ci`), `images` (`make images`) and `garam-e2e` (`make e2e-garam`), each on a pull request and on a push to `main` or a `goal/**` branch; a new run of a pull request cancels the one before it.
+- **`ci` is jobs that run at once:** `lint`, the two shards of `test`, `e2e` and `loadtest`, each building what it needs and naming the Makefile targets it runs. The last job, also named `ci`, is the check a merge looks at: it fails unless every job succeeded, every target `make ci` runs was run by one of them, and the shards ran as many tests as nextest lists without a partition.
+- **The jobs share one cache of the Rust dependencies,** which `lint` alone saves, on `main` alone; `garam-e2e` restores it too.
 - **A draft pull request runs none of them:** each job is skipped, and marking the pull request ready runs them. GitHub reports a skipped job as successful and does not merge a draft.
 - **`ci` runs on every pull request that is ready.** `images` and `garam-e2e` do not start for one that changes only paths their run does not read, which each workflow lists under `paths-ignore`; a path not listed runs them, and a push is not filtered.
 - **Neither `images` nor `garam-e2e` can be a required status check as they stand:** GitHub leaves the check of a workflow skipped by a path filter pending, which would block the merge.
