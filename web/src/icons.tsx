@@ -21,6 +21,14 @@ const PATHS = {
 	history: (
 		<path d="M4 12a8 8 0 1 0 2.500-5.800L4 8.500M4 4v4.500h4.500M12 8v4.500l3 2" />
 	),
+	changes: (
+		<>
+			<circle cx="6" cy="6" r="2.200" />
+			<circle cx="6" cy="18" r="2.200" />
+			<circle cx="18" cy="18" r="2.200" />
+			<path d="M6 8.200v7.600M11 6h4a3 3 0 0 1 3 3v6.800M13.500 3.500L11 6l2.500 2.500" />
+		</>
+	),
 	chevronRight: <path d="M9 6l6 6-6 6" />,
 	copy: <path d="M9 9h11v11H9zM5 15H4V4h11v1" />,
 	check: <path d="M5 12l5 5 9-10" />,

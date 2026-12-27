@@ -3,12 +3,14 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { Api } from "./api";
 import { ViewerContext } from "./author";
 import { ChangeScreen } from "./change-screen";
+import { ChangesScreen } from "./changes-screen";
 import { organisations, ownIdentity } from "./data";
 import { FilesScreen } from "./files-screen";
 import { HistoryScreen } from "./history-screen";
 import { HomeScreen } from "./home-screen";
 import type { Position } from "./navigation";
 import { Problem } from "./problem";
+import { ProposalScreen } from "./proposal-screen";
 import { RepoScreen } from "./repo-screen";
 import { parseRoute, type Route, screenKey, screenTitle } from "./route";
 import {
@@ -39,6 +41,8 @@ export interface Place {
 	hash: string;
 	/** Replaces the address's `#…`, adding no history entry. */
 	mark(hash: string): void;
+	/** Replaces the address's query, adding no history entry. */
+	replace(query: string): void;
 	/** Leaves the app for `url`. */
 	assign(url: string): void;
 	/** Opens a screen of the app at `url`, as a link to it does. */
@@ -293,6 +297,30 @@ function Screen({
 					path={route.path}
 					at={route.at}
 					cursor={route.cursor}
+					now={now}
+				/>
+			);
+		case "changes":
+			return (
+				<ChangesScreen
+					api={api}
+					org={route.org}
+					repo={route.repo}
+					merged={route.merged}
+					cursor={route.cursor}
+					query={place.query}
+					replace={place.replace}
+					now={now}
+				/>
+			);
+		case "proposal":
+			return (
+				<ProposalScreen
+					api={api}
+					org={route.org}
+					repo={route.repo}
+					name={route.name}
+					file={route.file}
 					now={now}
 				/>
 			);

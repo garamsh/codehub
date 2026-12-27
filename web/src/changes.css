@@ -1,0 +1,111 @@
+/* The open and landed changes, after changes-1920-dark of the branch design/web-ui. */
+
+.changes-screen {
+	width: min(1280px, 100% - 32px);
+	margin: 28px auto 36px;
+}
+
+.find-change {
+	height: 34px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 14px;
+	padding: 0 10px;
+	border: 1px solid var(--border);
+	border-radius: 7px;
+	color: var(--muted-foreground);
+	font-size: 14px;
+}
+
+.find-change:focus-within {
+	outline: 2px solid var(--ring);
+}
+
+.find-change input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: var(--foreground);
+	font: inherit;
+}
+
+.list-head {
+	min-height: 48px;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 18px;
+	border-bottom: 1px solid var(--border);
+	font-size: 14px;
+	color: var(--muted-foreground);
+}
+
+.list-head nav,
+.list-head .order {
+	display: flex;
+	gap: 18px;
+}
+
+.list-head a[aria-current="page"] {
+	color: var(--foreground);
+	font-weight: 550;
+}
+
+.list-head select {
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+}
+
+.list-head select option {
+	background: var(--card);
+	color: var(--foreground);
+}
+
+.changes-screen h2 {
+	margin: 32px 0 10px;
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 400;
+	color: var(--muted-foreground);
+}
+
+.changes-screen .changes .counts {
+	width: 104px;
+	flex: none;
+	justify-content: flex-end;
+	font-size: 13px;
+	white-space: nowrap;
+}
+
+.changes .conflicts {
+	font-size: 13px;
+	color: var(--danger);
+	white-space: nowrap;
+}
+
+.changes .conflicts.unknown {
+	color: var(--muted-foreground);
+}
+
+.changes-screen .more {
+	display: flex;
+	width: fit-content;
+	margin: 16px auto 0;
+}
+
+@media (max-width: 640px) {
+	.changes-screen .changes li {
+		flex-wrap: wrap;
+		padding-block: 8px;
+	}
+
+	.changes-screen .changes .about {
+		flex-basis: calc(100% - 40px);
+	}
+}

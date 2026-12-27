@@ -31,6 +31,12 @@ if (root) {
 							"",
 							location.pathname + location.search + hash,
 						),
+					replace: (query) =>
+						history.replaceState(
+							history.state,
+							"",
+							location.pathname + query + location.hash,
+						),
 					assign: (url) => location.assign(url),
 					go: screens.go,
 					moves: screens.moves,

@@ -71,7 +71,7 @@ export function FilesScreen({
 	const found = loaded.kind === "ready" ? loaded.value : null;
 	return (
 		<>
-			<RepoTabs org={org} repo={repo} />
+			<RepoTabs api={api} org={org} repo={repo} />
 			{found?.kind === "file" && (
 				<main className="file-screen">
 					<FileTree

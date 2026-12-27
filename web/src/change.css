@@ -1,9 +1,7 @@
 /* One changeset, in the shape of change-1920-dark of the branch design/web-ui. The code's
    colours are those of file.css. */
 
-/* The drawing's green is too light for text on the light theme. */
 .changeset {
-	--added: oklch(0.48 0.13 150);
 	display: flex;
 	flex-direction: column;
 	height: calc(100vh - 106px);
@@ -37,27 +35,8 @@
 	color: var(--foreground);
 }
 
-.changeset .counts {
-	display: flex;
-	gap: 6px;
-}
-
 .changeset .about .counts {
 	gap: 8px;
-}
-
-@media (prefers-color-scheme: dark) {
-	.changeset {
-		--added: var(--ok);
-	}
-}
-
-.changeset .added {
-	color: var(--added);
-}
-
-.changeset .removed {
-	color: var(--danger);
 }
 
 .changeset .parts {
@@ -231,9 +210,46 @@
 	color: var(--muted-foreground);
 }
 
-.changeset aside p {
+.changeset aside p,
+.changeset aside li {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+
+.changeset aside section {
+	margin-bottom: 28px;
+}
+
+.changeset aside ul {
+	list-style: none;
+	padding: 0;
+}
+
+.planned li {
+	min-height: 34px;
+	display: flex;
+	align-items: center;
+	gap: 9px;
+}
+
+.planned .ring {
+	width: 12px;
+	height: 12px;
+	flex: none;
+	border: 1.5px solid var(--muted-foreground);
+	border-radius: 50%;
+}
+
+.planned small {
+	margin-left: auto;
+	font-size: 13px;
+	color: var(--muted-foreground);
+}
+
+.changeset aside .planned + p {
+	margin-top: 6px;
+	font-size: 13px;
+	line-height: 20px;
 }
 
 @media (max-width: 900px) {
