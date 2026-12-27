@@ -466,12 +466,15 @@ impl Api {
 
     /// Lands `token`'s draft `draft`.
     pub async fn land(&self, token: &str, org: &str, draft: &str) -> Reply {
-        self.post(
-            &format!("/v1/orgs/{org}/repos/app/drafts/{draft}/land"),
-            token,
-            json!({"message": "land"}),
-        )
-        .await
+        let landed = self
+            .post(
+                &format!("/v1/orgs/{org}/repos/app/drafts/{draft}/land"),
+                token,
+                json!({"message": "land"}),
+            )
+            .await;
+        self.stores.follow().await;
+        landed
     }
 
     /// The text of a check file that defines `checks`, each a blocking check with a name and the

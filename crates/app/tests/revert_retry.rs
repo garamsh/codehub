@@ -93,6 +93,7 @@ async fn report(
             planning: harness.planning.clone(),
             definitions: harness.definitions.clone(),
             owed: harness.owed.clone(),
+            positions: harness.positions.clone(),
         },
         LandingAttempts::new(NonZeroU32::new(attempts).unwrap()),
     ));

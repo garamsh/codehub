@@ -87,6 +87,7 @@ async fn run_all<H: RunnerDeployment>(harness: &H, bot: &Caller, failing: &[&str
             .report(bot, claimed.job.id, result, Produced::default(), now)
             .await
             .unwrap();
+        harness.follow().await;
     }
 }
 
@@ -1056,11 +1057,12 @@ pub async fn a_file_made_executable_runs_its_checks_again<H: RunnerDeployment>()
         timestamp: 0,
     };
     let made = harness
-        .checked_source_control()
+        .source_control()
         .land(&ada, repo.id, &chmod, landing, None)
         .await
         .unwrap()
         .changeset;
+    harness.follow().await;
     let after = jobs(&harness, &ada, &repo, made, 1).await;
     assert_eq!(job_of(&after, "lib:unit").state, JobState::Queued);
     run_all(&harness, &bot, &[], 2).await;
@@ -2346,6 +2348,7 @@ pub async fn a_claim_reads_only_the_trees_its_inputs_reach<H: RunnerDeployment>(
             planning: harness.planning().clone(),
             definitions: harness.definitions().clone(),
             owed: harness.owed().clone(),
+            positions: harness.positions().clone(),
         },
         LandingAttempts::default(),
     ));

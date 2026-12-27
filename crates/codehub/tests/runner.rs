@@ -113,18 +113,26 @@ impl World {
             .unwrap();
     }
 
-    /// The checks of `changeset`'s first check, as the API reports it.
+    /// The first check of `changeset` as the API reports it, once the server has planned the
+    /// checks of the changeset.
     async fn check(&self, changeset: &str) -> Value {
-        let (status, body) = self
-            .alice
-            .send(
-                Method::GET,
-                &format!("/v1/orgs/acme/repos/app/changesets/{changeset}/checks"),
-                None,
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        body["checks"][0].clone()
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let (status, body) = self
+                .alice
+                .send(
+                    Method::GET,
+                    &format!("/v1/orgs/acme/repos/app/changesets/{changeset}/checks"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            if body["planned"] == true {
+                return body["checks"][0].clone();
+            }
+            assert!(Instant::now() < until, "{changeset} was not planned");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 }
 

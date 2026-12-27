@@ -42,7 +42,7 @@ fn result(outcome: Outcome, output: &[u8]) -> JobResult {
 
 /// Makes `name` a member of `acme` holding `access` on each of `prefixes` of its repository
 /// `app`, as `admin` grants it, and returns its caller.
-async fn member<H: RunnerDeployment>(
+pub(super) async fn member<H: RunnerDeployment>(
     harness: &H,
     admin: &Caller,
     name: &str,

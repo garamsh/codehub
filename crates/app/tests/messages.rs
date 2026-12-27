@@ -25,7 +25,7 @@ use app::domain::store::tree::DeriveError;
 use app::domain::workspaces::draft::{DraftId, Instance};
 use app::port::driving::checks::revert::{QueueChecksError, RevertError};
 use app::port::driving::workspaces::source_control::LandError;
-use app::use_case::workspaces::source_control::AfterLandingError;
+use app::use_case::checks::post_land_checks::PlanningError;
 
 #[cfg(test)]
 fn path(text: &str) -> Path {
@@ -297,13 +297,13 @@ fn a_tree_error_names_the_path_or_the_tree() {
 }
 
 #[test]
-fn an_error_after_a_landing_is_its_cause_and_says_what_its_cause_says() {
-    let queue = AfterLandingError::Queue(QueueChecksError::NoRepository(RepositoryId::new(3)));
+fn an_error_of_planning_is_its_cause_and_says_what_its_cause_says() {
+    let queue = PlanningError::Queue(QueueChecksError::NoRepository(RepositoryId::new(3)));
     assert_eq!(queue.to_string(), "no repository 3");
     assert_eq!(queue.source().unwrap().to_string(), "no repository 3");
 
     let cause = RevertError::Land(LandError::BaseNotOnMain);
-    let revert = AfterLandingError::Revert(cause.clone());
+    let revert = PlanningError::Revert(cause.clone());
     assert_eq!(revert.to_string(), cause.to_string());
     assert_eq!(revert.source().unwrap().to_string(), cause.to_string());
 }

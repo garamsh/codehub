@@ -62,6 +62,7 @@ async fn report_with_main_failing<H: RunnerDeployment>(
             planning: harness.planning().clone(),
             definitions: harness.definitions().clone(),
             owed: harness.owed().clone(),
+            positions: harness.positions().clone(),
         },
         LandingAttempts::default(),
     ));
@@ -176,6 +177,7 @@ async fn report<H: RunnerDeployment>(
         .report(bot, claimed.id, result, Produced::default(), now)
         .await
         .unwrap();
+    harness.follow().await;
     claimed
 }
 

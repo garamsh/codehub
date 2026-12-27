@@ -100,7 +100,7 @@ const SPANNING: [(&str, &[&str]); 8] = [
 /// crossing. #497 moves folders and their reading into the store as Git objects, and what a landing
 /// computes from them with it, #471 seals a proposal there, #509 has checks follow `main` by
 /// position, #513 writes history and blame after the landing, and #615 removes the rest.
-const CROSSINGS: [(&str, &str, &str); 51] = [
+const CROSSINGS: [(&str, &str, &str); 50] = [
     ("domain/store/derivation.rs", "index", "#497"),
     ("domain/store/derivation.rs", "ledger", "#497"),
     ("domain/store/tree.rs", "ledger", "#497"),
@@ -117,17 +117,16 @@ const CROSSINGS: [(&str, &str, &str); 51] = [
     ),
     ("port/driving/workspaces/source_control.rs", "index", "#615"),
     ("use_case/checks/cache_refs.rs", "index", "#509"),
+    ("use_case/checks/check_follower.rs", "ledger", "#497"),
     ("use_case/checks/first_parent.rs", "index", "#509"),
     ("use_case/checks/jobs.rs", "index", "#497"),
     ("use_case/checks/jobs.rs", "store", "#615"),
     ("use_case/checks/last_green.rs", "index", "#509"),
     ("use_case/checks/mod.rs", "index", "#497"),
-    ("use_case/checks/owed_checks_relay.rs", "ledger", "#509"),
     ("use_case/checks/plan.rs", "index", "#497"),
     ("use_case/checks/plan.rs", "ledger", "#497"),
     ("use_case/checks/post_land_checks.rs", "index", "#509"),
     ("use_case/checks/post_land_checks.rs", "ledger", "#509"),
-    ("use_case/checks/post_land_checks.rs", "workspaces", "#509"),
     ("use_case/checks/run_jobs.rs", "index", "#497"),
     ("use_case/checks/run_jobs.rs", "store", "#615"),
     ("use_case/checks/runs.rs", "index", "#497"),

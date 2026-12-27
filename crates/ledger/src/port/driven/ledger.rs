@@ -240,6 +240,18 @@ pub trait Ledger: Send + Sync {
         after: Count,
     ) -> Result<Vec<Recorded<MoveRecord>>, LedgerError>;
 
+    /// The move of a ref at `position`, none where it has none there.
+    ///
+    /// # Errors
+    ///
+    /// [`LedgerError::Backend`].
+    async fn move_at(
+        &self,
+        repository: Count,
+        reference: &Text,
+        position: Count,
+    ) -> Result<Option<Recorded<MoveRecord>>, LedgerError>;
+
     /// A work session, none where it is not recorded.
     ///
     /// # Errors

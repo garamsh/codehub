@@ -7,8 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::future::join;
-use tokio::sync::Notify;
-use tokio::time::timeout;
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft, scoped_bot};
 use app::domain::ledger::changeset::Changeset;
@@ -27,9 +25,7 @@ use app::port::driving::organisation::AccessError;
 use app::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
 use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
 use app::use_case::ledger::landing_attempts::LandingAttempts;
-use app::use_case::workspaces::source_control::{
-    AfterLanding, AfterLandingError, SourceControlAdapters, SourceControlService,
-};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use ledger::domain::digest::CommitName;
 use ledger::domain::field::Count;
 use ledger::domain::landing::{Grounds, Landing as Recording};
@@ -634,87 +630,6 @@ fn service_over<H: Deployment>(harness: &H, log: Arc<dyn ChangesetLog>) -> Sourc
         },
         MAX_UPLOAD_SIZE,
     )
-}
-
-/// How long a step that must not wait on another landing may take.
-const STEP_BOUND: Duration = Duration::from_secs(30);
-
-/// Runs after each landing; the first does not finish until it is released.
-struct BlocksFirstAfterLanding {
-    blocked: AtomicBool,
-    entered: Notify,
-    release: Notify,
-}
-
-impl AfterLanding for BlocksFirstAfterLanding {
-    async fn after_landing(
-        &self,
-        _repository: RepositoryId,
-        _landed: Address,
-        _timestamp: i64,
-    ) -> Result<(), AfterLandingError> {
-        if !self.blocked.swap(true, Ordering::SeqCst) {
-            self.entered.notify_one();
-            self.release.notified().await;
-        }
-        Ok(())
-    }
-}
-
-/// A landing waiting at the gate is not held behind another landing's `after_landing`.
-pub async fn a_landing_waiting_at_the_gate_is_not_held_behind_anothers_after_landing<
-    H: Deployment,
->() {
-    let harness = H::start().await;
-    let ada = harness.caller("ada").await;
-    let repo = harness.repository(&ada, "acme").await;
-    let (left, right) = (draft("left"), draft("right"));
-    repo.stage(&ada, &left, &[("a", "a1\n")]).await;
-    repo.stage(&ada, &right, &[("b", "b1\n")]).await;
-    let after = Arc::new(BlocksFirstAfterLanding {
-        blocked: AtomicBool::new(false),
-        entered: Notify::new(),
-        release: Notify::new(),
-    });
-    let service =
-        Arc::new(service_over(&harness, harness.log().clone()).with_after_landing(after.clone()));
-    let landing = |draft: &DraftName| Landing {
-        message: draft.to_string(),
-        timestamp: 0,
-    };
-
-    let first = tokio::spawn({
-        let (service, ada, left, landing, id) = (
-            service.clone(),
-            ada.clone(),
-            left.clone(),
-            landing(&left),
-            repo.id,
-        );
-        async move { service.land(&ada, id, &left, landing, None).await }
-    });
-    timeout(STEP_BOUND, after.entered.notified()).await.unwrap();
-    // The first landing has swapped `main` and waits in `after_landing`.
-    let second = timeout(
-        STEP_BOUND,
-        service.land(&ada, repo.id, &right, landing(&right), None),
-    )
-    .await
-    .expect("the second landing waited for the first's after_landing")
-    .unwrap();
-    after.release.notify_one();
-    let first = first.await.unwrap().unwrap();
-
-    assert_eq!(repo.main().await, Some(second.changeset));
-    assert_eq!(
-        harness
-            .log()
-            .get(repo.id, second.changeset)
-            .await
-            .unwrap()
-            .parents,
-        [first.changeset]
-    );
 }
 
 /// A changeset log that counts the chain reads and the single-changeset reads it is asked for.

@@ -19,6 +19,7 @@ mod workspaces;
 pub use checks::backlog::PostgresBacklog;
 pub use checks::cache_refs::PostgresCacheRefs;
 pub use checks::check_planning::PostgresCheckPlanning;
+pub use checks::check_positions::PostgresCheckPositions;
 pub use checks::job_queue::PostgresJobQueue;
 pub use checks::job_secrets::PostgresJobSecrets;
 pub use checks::owed_checks::PostgresOwedChecks;

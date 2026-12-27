@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use adapter_memory::{
     MemoryAuthorisationDecision, MemoryCacheRefs, MemoryChangesetLog, MemoryCheckDefinitions,
-    MemoryCheckPlanning, MemoryCollectionMarks, MemoryCommits, MemoryContentHolds,
-    MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox, MemoryDraftStore,
-    MemoryIdentityVerification, MemoryJobQueue, MemoryJobSecrets, MemoryLandings, MemoryLedger,
-    MemoryMembership, MemoryObjectStore, MemoryOwedChecks, MemoryPackageIndex,
+    MemoryCheckPlanning, MemoryCheckPositions, MemoryCollectionMarks, MemoryCommits,
+    MemoryContentHolds, MemoryDerivedData, MemoryDirectoryChanges, MemoryDirectoryOutbox,
+    MemoryDraftStore, MemoryIdentityVerification, MemoryJobQueue, MemoryJobSecrets, MemoryLandings,
+    MemoryLedger, MemoryMembership, MemoryObjectStore, MemoryOwedChecks, MemoryPackageIndex,
     MemoryPackageTarballs, MemoryPrincipalDirectory, MemoryReleaseRefs, MemoryRepositoryDirectory,
     MemoryRunnerRegistry,
 };
@@ -114,6 +114,8 @@ pub struct MemoryDeployment<K: Definitions> {
     pub registry: Arc<MemoryRunnerRegistry>,
     /// The job queue.
     pub queue: Arc<MemoryJobQueue>,
+    /// The positions checks are planned to, over the log's `main`s.
+    pub positions: Arc<MemoryCheckPositions>,
     /// The check planning, over the queue's jobs.
     pub planning: Arc<MemoryCheckPlanning>,
     /// The cache refs.
@@ -154,6 +156,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
         Self {
             objects: Arc::default(),
             owed: Arc::new(log.owed_checks()),
+            positions: Arc::new(MemoryCheckPositions::new(Arc::clone(&log))),
             commits: Arc::new(MemoryCommits::new(
                 Arc::clone(&log),
                 Arc::clone(&derived),
@@ -190,6 +193,7 @@ impl<K: Definitions> Default for MemoryDeployment<K> {
 impl<K: Definitions> Deployment for MemoryDeployment<K> {
     type Log = MemoryChangesetLog;
     type Owed = MemoryOwedChecks;
+    type Positions = MemoryCheckPositions;
     type Derived = MemoryDerivedData;
     type Commits = MemoryCommits;
     type Drafts = MemoryDraftStore;
@@ -305,6 +309,10 @@ impl<K: Definitions> Deployment for MemoryDeployment<K> {
 
     fn queue(&self) -> &Arc<MemoryJobQueue> {
         &self.queue
+    }
+
+    fn positions(&self) -> &Arc<MemoryCheckPositions> {
+        &self.positions
     }
 
     fn planning(&self) -> &Arc<MemoryCheckPlanning> {

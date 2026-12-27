@@ -26,10 +26,11 @@ const SYSTEMS: [&str; 7] = [
 /// The system of each table in the schema `public`, which the tables leave in the one migration
 /// that replaces the storage format (ADR 0114, "Keeping the boundary on one database"). A table in
 /// a system's own schema, such as `ledger.moves`, belongs to that system.
-const TABLES: [(&str, &str); 45] = [
+const TABLES: [(&str, &str); 46] = [
     ("blames", "index"),
     ("cache_refs", "checks"),
     ("changeset_skips", "index"),
+    ("check_positions", "checks"),
     ("changesets", "ledger"),
     ("chunked_files", "store"),
     ("collection_marks", "store"),
@@ -81,9 +82,11 @@ const TABLES: [(&str, &str); 45] = [
 /// the commits and folders the store writes, which are the store's from then on (ADR 0113);
 /// #509 ends the owed-checks row the landing writes in its own transaction (ADR 0076); #516 gives
 /// the ledger a copy of the permissions, which until then a landing reads where they are.
-const CROSSINGS: [(&str, &str, &str); 63] = [
+const CROSSINGS: [(&str, &str, &str); 66] = [
     ("checks/backlog.rs", "directory_outbox", "#497"),
     ("checks/backlog.rs", "repositories", "#497"),
+    ("checks/check_positions.rs", "refs", "#497"),
+    ("checks/check_positions.rs", "repositories", "#497"),
     ("checks/job_queue.rs", "repositories", "#497"),
     ("checks/runs.rs", "repositories", "#497"),
     ("ledger/changeset_log.rs", "owed_checks", "#509"),
@@ -112,6 +115,7 @@ const CROSSINGS: [(&str, &str, &str); 63] = [
     ("organisation/directory_purge.rs", "cache_refs", "#497"),
     ("organisation/directory_purge.rs", "changeset_skips", "#497"),
     ("organisation/directory_purge.rs", "changesets", "#497"),
+    ("organisation/directory_purge.rs", "check_positions", "#497"),
     ("organisation/directory_purge.rs", "chunked_files", "#497"),
     (
         "organisation/directory_purge.rs",

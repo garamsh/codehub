@@ -17,6 +17,7 @@ pub mod checks;
 pub mod collection;
 pub mod commits;
 pub mod deletion;
+pub mod follower;
 pub mod history;
 pub mod identity_tokens;
 pub mod job_api;
@@ -44,6 +45,7 @@ pub mod runners;
 pub mod runs;
 pub mod scoping;
 pub mod secrets;
+pub mod statements;
 pub mod uploads;
 pub mod workspace;
 
@@ -73,6 +75,7 @@ use app::domain::workspaces::draft::DraftId;
 use app::port::driven::checks::cache_refs::CacheRefs;
 use app::port::driven::checks::check_definitions::CheckDefinitions;
 use app::port::driven::checks::check_planning::CheckPlanning;
+use app::port::driven::checks::check_positions::CheckPositions;
 use app::port::driven::checks::job_queue::JobQueue;
 use app::port::driven::checks::job_secrets::JobSecrets;
 use app::port::driven::checks::owed_checks::OwedChecks;
@@ -103,7 +106,8 @@ use app::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use app::port::driving::store::upload::Registering;
 use app::port::driving::workspaces::source_control::Landing;
 use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
-use app::use_case::assembly::Assembly;
+use app::use_case::assembly::{Assembly, check_follower};
+use app::use_case::checks::check_follower::Pass;
 use app::use_case::checks::secrets::JobSecretVault;
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::ledger::landing_attempts::LandingAttempts;
@@ -142,6 +146,8 @@ pub trait Deployment: Sized + Send + Sync {
     type Log: ChangesetLog + 'static;
     /// The owed checks.
     type Owed: OwedChecks + 'static;
+    /// The positions checks are planned to.
+    type Positions: CheckPositions + 'static;
     /// The derived data.
     type Derived: DerivedData + 'static;
     /// The commits, which the log and the derived data read.
@@ -192,6 +198,8 @@ pub trait Deployment: Sized + Send + Sync {
     fn log(&self) -> &Arc<Self::Log>;
     /// The owed checks, over the entries the log's swaps of `main` write.
     fn owed(&self) -> &Arc<Self::Owed>;
+    /// The positions checks are planned to, over the log's `main`s.
+    fn positions(&self) -> &Arc<Self::Positions>;
     /// The derived data.
     fn derived(&self) -> &Arc<Self::Derived>;
     /// The commits.
@@ -273,6 +281,25 @@ pub trait Deployment: Sized + Send + Sync {
         kind: ChangeKind,
     ) -> impl Future<Output = RepositoryChange> + Send;
 
+    /// Plans the checks of everything that has arrived on a `main`, as the check follower of a
+    /// worker does (ADR 0118), with 0 as the time of any revert it leads to. A repository whose
+    /// planning fails is left claimed, and its failure is in the test's output.
+    fn follow(&self) -> impl Future<Output = ()> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let assembly = self.assembly();
+            let follower = check_follower(
+                assembly.post_land_checks_adapters(),
+                assembly.marks.clone(),
+                assembly.attempts,
+                Arc::new(At(0)),
+            );
+            while matches!(follower.pass().await, Pass::Planned | Pass::Failed) {}
+        }
+    }
+
     /// The driving ports over this deployment's adapters, assembled as the application ships
     /// them, with members administered by codehub, uploads up to [`MAX_UPLOAD_SIZE`] bytes, the
     /// lease [`LEASE`] and the SPIFFE IDs [`SPIFFE_GRANTS`] grants.
@@ -284,6 +311,7 @@ pub trait Deployment: Sized + Send + Sync {
             marks: self.marks().clone(),
             log: self.log().clone(),
             owed: self.owed().clone(),
+            positions: self.positions().clone(),
             derived: self.derived().clone(),
             commits: self.commits().clone(),
             landings: self.landings(),

@@ -11,7 +11,7 @@ use app::domain::organisation::principal::Caller;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::port::driven::ledger::changeset_log::Ref;
-use app::port::driving::checks::{Plan, PlanOutcome, RunReason};
+use app::port::driving::checks::{ChangesetChecks, Plan, PlanOutcome, RunReason};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -77,6 +77,7 @@ pub struct ListedBody {
 
 #[derive(Serialize)]
 pub struct ChecksBody {
+    planned: bool,
     checks: Vec<ListedBody>,
 }
 
@@ -195,11 +196,12 @@ pub async fn list(
 ) -> Result<Json<ChecksBody>, Problem> {
     let repository = find(&ports, &caller, &organisation, &repository).await?;
     let changeset: Address = parse("address", &changeset)?;
-    let jobs = ports
+    let ChangesetChecks { planned, jobs } = ports
         .checks
-        .jobs_of(&caller, repository, changeset, now())
+        .checks_of(&caller, repository, changeset, now())
         .await?;
     Ok(Json(ChecksBody {
+        planned,
         checks: jobs.into_iter().map(Into::into).collect(),
     }))
 }

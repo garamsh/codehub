@@ -1,11 +1,11 @@
 //! The checks a landing owes: an entry for each changeset landed on `main` whose checks are not
 //! known to be queued (ADR 0076).
 //!
-//! The changeset log writes an entry in the swap that lands the changeset. This port is how the
-//! entries are taken: an entry is claimed under a lease, so that no row lock is held while its
-//! checks are queued, and deleted once they are. Every operation that depends on time takes it in
-//! seconds since 1970-01-01T00:00:00Z.
+//! The changeset log and a landing write an entry as `main` moves. Planning follows positions
+//! (ADR 0129) and reads an entry only to know where to begin in a repository that has no
+//! position; the entries are written for one more version, whose previous one still claims them.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::domain::organisation::repository::RepositoryId;
@@ -23,18 +23,12 @@ pub struct OwedCheck {
 /// Holds the entries.
 #[async_trait::async_trait]
 pub trait OwedChecks: Send + Sync {
-    /// Claims for `lease` seconds from `now` the oldest entry written at `written_before` or
-    /// earlier that is under no unexpired lease. `None` where there is none.
+    /// The changesets of `repository` that have an entry.
     ///
     /// # Errors
     ///
-    /// [`OwedChecksError::Backend`] where the entries fail; nothing is then claimed.
-    async fn claim(
-        &self,
-        now: i64,
-        written_before: i64,
-        lease: i64,
-    ) -> Result<Option<OwedCheck>, OwedChecksError>;
+    /// [`OwedChecksError::Backend`] where the entries fail.
+    async fn of(&self, repository: RepositoryId) -> Result<BTreeSet<Address>, OwedChecksError>;
 
     /// Deletes the entry of `owed`, whose checks are queued. Deleting an entry that is not there
     /// is not an error.
