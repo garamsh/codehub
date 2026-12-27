@@ -3,6 +3,7 @@ import type { Api } from "./api";
 import { AuthorName } from "./author-name";
 import {
 	type By,
+	type Changeset,
 	changeset,
 	type Ref,
 	type Repo,
@@ -10,6 +11,8 @@ import {
 } from "./data";
 import { Face } from "./face";
 import { Icon } from "./icons";
+import { checksHref } from "./route";
+import { Dot, statusOf } from "./status";
 import { useLoad } from "./use-load";
 
 /** How many of the newest changes name the people and bots shown. */
@@ -57,9 +60,13 @@ export function RepoInfo({
 			.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0))
 			.slice(0, RELEASES);
 	});
-	const recent = useLoad(`recent:${org}/${repo.name}`, async () =>
-		people(await recentChangesets(api, org, repo.name, RECENT)),
+	const recent = useLoad(
+		`recent:${org}/${repo.name}`,
+		() => recentChangesets(api, org, repo.name, RECENT),
+		(changes) => changes.some((each) => each.checks.state === "running"),
 	);
+	const changes = recent.kind === "ready" ? recent.value : [];
+	const by = people(changes);
 	return (
 		<div className="info">
 			<section>
@@ -72,6 +79,7 @@ export function RepoInfo({
 					</div>
 				)}
 			</section>
+			<Checked org={org} repo={repo.name} changes={changes} now={now} />
 			{dated.kind === "ready" && dated.value.length > 0 && (
 				<section>
 					<h2>최근 판</h2>
@@ -86,15 +94,15 @@ export function RepoInfo({
 					))}
 				</section>
 			)}
-			{recent.kind === "ready" && recent.value.length > 0 && (
+			{by.length > 0 && (
 				<section>
 					<h2>함께하는 사람과 봇</h2>
 					<ul className="faces">
-						{recent.value.map((by) => (
-							<li key={by.actor?.subject ?? by.author}>
-								<Face by={by} />
+						{by.map((each) => (
+							<li key={each.actor?.subject ?? each.author}>
+								<Face by={each} />
 								<span className="visually-hidden">
-									<AuthorName by={by} />
+									<AuthorName by={each} />
 								</span>
 							</li>
 						))}
@@ -102,5 +110,53 @@ export function RepoInfo({
 				</section>
 			)}
 		</div>
+	);
+}
+
+/** Where the checks of `main` stand: what the newest change whose checks ended came to, and
+ * how many are running. */
+export function Checked({
+	org,
+	repo,
+	changes,
+	now,
+}: {
+	org: string;
+	repo: string;
+	changes: Changeset[];
+	now: number;
+}) {
+	const ended = changes.find(
+		(each) => each.checks.state !== "running" && statusOf(each.checks),
+	);
+	const status = ended && statusOf(ended.checks);
+	const running = changes.filter((each) => each.checks.state === "running");
+	const first = running[0];
+	if (!status && !first) {
+		return null;
+	}
+	return (
+		<section>
+			<h2>검사</h2>
+			{ended && status && (
+				<a className="line" href={checksHref(org, repo, { change: ended.id })}>
+					<span className="mark">
+						<Dot tone={status.tone} />
+					</span>
+					main {status.label}
+					{ended.timestamp !== null && (
+						<small>{ago(ended.timestamp, now)}</small>
+					)}
+				</a>
+			)}
+			{first && (
+				<a className="line" href={checksHref(org, repo, { change: first.id })}>
+					<span className="mark">
+						<Dot tone="go" />
+					</span>
+					{running.length}개 검사 중
+				</a>
+			)}
+		</section>
 	);
 }

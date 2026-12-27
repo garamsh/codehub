@@ -629,3 +629,40 @@ test("passes the accessibility check on checks and overflows at no width", async
 		}
 	}
 });
+
+test("shows beside the list what waits in the repositories in view", async ({
+	page,
+}) => {
+	await answerApi(page);
+	const asked = new Set<string>();
+	page.on("request", (request) => {
+		const found = /\/repos\/([^/]+)\/refs$/.exec(request.url());
+		if (found?.[1]) {
+			asked.add(found[1]);
+		}
+	});
+	// Low enough that the last repositories are out of view.
+	await page.setViewportSize({ width: 1920, height: 400 });
+	await open(page, `/${ORG}`);
+	const main = page.getByRole("main");
+	await expect(
+		main.getByRole("region", { name: "확인할 변경" }).getByRole("link"),
+	).toHaveCount(3);
+	await expect(main.getByRole("region", { name: "최근 검사" })).toContainText(
+		"통과",
+	);
+	await page.waitForLoadState("networkidle");
+	expect([...asked]).toContain("garam");
+	expect([...asked]).not.toContain("aurora");
+	await main.locator(".repo-row").last().scrollIntoViewIfNeeded();
+	await expect.poll(() => asked.has("aurora")).toBe(true);
+});
+
+test("says beside a repository where its checks stand, and leads to them", async ({
+	page,
+}) => {
+	await answerApi(page);
+	await open(page, `/${ORG}/codehub`);
+	await page.getByRole("link", { name: /main 통과/ }).press("Enter");
+	await expect(page).toHaveURL(/\/codehub\/checks\?change=sha256/);
+});
