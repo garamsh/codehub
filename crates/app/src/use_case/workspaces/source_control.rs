@@ -18,7 +18,7 @@ use tracing::Instrument;
 
 use crate::domain::checks::check::CheckScope;
 use crate::domain::index::browsing::{ChangesetInfo, ChangesetPage, FolderEntry};
-use crate::domain::ledger::changeset::Change;
+use crate::domain::ledger::changeset::{Change, Changeset};
 use crate::domain::ledger::proposal::ProposalName;
 use crate::domain::ledger::release::{ReleaseName, ReleaseRef};
 use crate::domain::organisation::name::{DraftName, OrganisationName, RepositoryName};
@@ -53,22 +53,23 @@ use crate::port::driving::store::file_refusal::DEFAULT_MAX_FILE_SIZE;
 use crate::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
 use crate::port::driving::workspaces::source_control::{
     ChangesetDiff, DiscardError, FileBlame, FileContent, FileDiff, LandError, Landed, Landing,
-    LineCounts, ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathDiff,
-    ProposalError, Refs, ReleaseChange, ReleaseError, SourceControl, SourceControlError, Version,
-    Walk, Workspace, WorkspaceError,
+    LineCounts, ListFilesError, ListedFile, MAX_DIFF_BYTES, MAX_DIFF_FILES, PathConflict, PathDiff,
+    ProposalError, ProposalPage, ProposalSummary, Refs, ReleaseChange, ReleaseError, SourceControl,
+    SourceControlError, Version, Walk, Workspace, WorkspaceError,
 };
 use crate::use_case::checks::tree_checks::{definitions_by_folder, tree_files};
 use crate::use_case::checks::visibility::Reader;
+use crate::use_case::discarding_objects::DiscardingObjects;
 use crate::use_case::environment::Pause;
 use crate::use_case::index::blame::file_blame;
 use crate::use_case::index::browsing::{
-    Readable, changed_files, changeset_info, changesets, folder as folder_entries,
+    ChangedFile, Readable, changed_files, changeset_info, changesets, folder as folder_entries,
 };
 use crate::use_case::index::history::history;
 use crate::use_case::index::list_files::files_under;
 use crate::use_case::index::read_file::read_file;
 use crate::use_case::ledger::land::{
-    self, Allowed, LandingJudge, LandingPorts, Request, WholeFiles,
+    self, Allowed, LandingJudge, LandingPorts, Request, WholeFiles, derive_trees_knowing, rebase,
 };
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::ledger::landing_gates::LandingGates;
@@ -816,6 +817,88 @@ impl<P> SourceControlService<P> {
 }
 
 impl<P> SourceControlService<P> {
+    /// The paths among `changes`, which `reader` may read, that landing them on `main` as it is
+    /// now would refuse as conflicting. A file both sides changed is merged to find it, and the
+    /// merge is not stored.
+    async fn conflicts_with(
+        &self,
+        reader: &Reader<'_>,
+        repository: RepositoryId,
+        base: Option<Address>,
+        main: Option<Address>,
+        changes: BTreeMap<Path, Change>,
+    ) -> Result<Vec<Path>, SourceControlError> {
+        let objects = DiscardingObjects::over(Arc::clone(&self.objects));
+        let rebased = rebase(
+            &objects,
+            &*self.log,
+            &*self.derived,
+            repository,
+            base,
+            main,
+            changes,
+        )
+        .await;
+        let found = match rebased {
+            Ok(rebased) => {
+                self.path_conflicts(repository, main, rebased.changes)
+                    .await?
+            }
+            Err(LandError::Conflicts(conflicts)) => conflicts,
+            Err(error) => return Err(error.into()),
+        };
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let shown = reader.conflicts(found).await?;
+        Ok(
+            if let LandError::Conflicts(shown) | LandError::UnreadableConflicts(shown) = shown {
+                shown.into_keys().collect()
+            } else {
+                Vec::new()
+            },
+        )
+    }
+
+    /// Every place where `changes` leave a file where `main` has a folder, or the reverse. These
+    /// are found only as the trees are derived, one at a time in name order, so the changes at and
+    /// under each one found are dropped and the rest derived again. What is found under a path the
+    /// caller may read therefore never depends on what else `main` holds (ADR 0112). Each round
+    /// drops a change, so there are no more rounds than changes.
+    async fn path_conflicts(
+        &self,
+        repository: RepositoryId,
+        main: Option<Address>,
+        changes: BTreeMap<Path, Change>,
+    ) -> Result<BTreeMap<Path, PathConflict>, SourceControlError> {
+        let mut landing = Changeset {
+            parents: main.into_iter().collect(),
+            author: String::new(),
+            timestamp: 0,
+            message: String::new(),
+            changes,
+        };
+        let mut known = BTreeMap::new();
+        let mut found = BTreeMap::new();
+        loop {
+            match derive_trees_knowing(&*self.derived, repository, &landing, &mut known).await {
+                Ok(_) => return Ok(found),
+                Err(LandError::Conflicts(conflicts)) => {
+                    let left = landing.changes.len();
+                    for path in conflicts.keys() {
+                        let under = Prefix::from(path.clone());
+                        landing.changes.retain(|changed, _| !under.covers(changed));
+                    }
+                    found.extend(conflicts);
+                    if landing.changes.len() == left {
+                        return Ok(found);
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
     /// The organisation of `repository` and its name there, where `caller` may read it.
     async fn names(
         &self,
@@ -1063,6 +1146,72 @@ fn draft_id(caller: &Caller, draft: &DraftName) -> DraftId {
         principal: caller.principal().id(),
         name: draft.clone(),
     }
+}
+
+/// The files the changeset `id` differs from `base` in, or from nothing, that the reader may read,
+/// in path order; `path` alone where given.
+async fn readable_changes(
+    derived: &dyn DerivedData,
+    readable: &Readable<'_>,
+    repository: RepositoryId,
+    base: Option<Address>,
+    id: Address,
+    path: Option<&Path>,
+) -> Result<Vec<ChangedFile>, SourceControlError> {
+    let before = match base {
+        Some(base) => Some(derived.root(repository, base).await?),
+        None => None,
+    };
+    let after = derived.root(repository, id).await?;
+    let mut files = changed_files(derived, repository, before, after).await?;
+    files.retain(|file| path.is_none_or(|path| file.path == *path));
+    let readable_paths = readable
+        .filter(files.iter().map(|file| file.path.clone()).collect())
+        .await?;
+    files.retain(|file| readable_paths.binary_search(&file.path).is_ok());
+    Ok(files)
+}
+
+/// What each of `files` is to a difference.
+fn changed_of(files: &[ChangedFile]) -> Vec<Changed<'_>> {
+    files
+        .iter()
+        .filter_map(|file| {
+            let change = file.after.map_or(Change::Deletion, Change::File);
+            Some(Changed {
+                path: &file.path,
+                status: ChangeStatus::of(file.before, change)?,
+                before: file.before,
+                change,
+            })
+        })
+        .collect()
+}
+
+/// The lines `changed` adds and removes, a file that is not text counting none; `None` beyond
+/// [`MAX_DIFF_FILES`] files, whose content is not read.
+async fn line_totals(
+    objects: &dyn ObjectStore,
+    repository: RepositoryId,
+    changed: &[Changed<'_>],
+) -> Result<Option<LineCounts>, SourceControlError> {
+    if changed.len() > MAX_DIFF_FILES {
+        return Ok(None);
+    }
+    let mut total = LineCounts {
+        added: 0,
+        removed: 0,
+    };
+    // One file at a time, so no more than one file's content is held at once.
+    for one in changed {
+        for one in diffs(objects, repository, std::slice::from_ref(one)).await? {
+            if let Some(lines) = LineCounts::of(&one.diff) {
+                total.added += lines.added;
+                total.removed += lines.removed;
+            }
+        }
+    }
+    Ok(Some(total))
 }
 
 #[async_trait::async_trait]
@@ -1798,29 +1947,8 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             Some(base) => Some(base),
             None => self.log.get(repository, id).await?.parents.first().copied(),
         };
-        let before = match base {
-            Some(base) => Some(self.derived.root(repository, base).await?),
-            None => None,
-        };
-        let after = self.derived.root(repository, id).await?;
-        let mut files = changed_files(&*self.derived, repository, before, after).await?;
-        files.retain(|file| path.is_none_or(|path| file.path == *path));
-        let readable_paths = readable
-            .filter(files.iter().map(|file| file.path.clone()).collect())
-            .await?;
-        files.retain(|file| readable_paths.binary_search(&file.path).is_ok());
-        let changed: Vec<Changed<'_>> = files
-            .iter()
-            .filter_map(|file| {
-                let change = file.after.map_or(Change::Deletion, Change::File);
-                Some(Changed {
-                    path: &file.path,
-                    status: ChangeStatus::of(file.before, change)?,
-                    before: file.before,
-                    change,
-                })
-            })
-            .collect();
+        let files = readable_changes(&*self.derived, &readable, repository, base, id, path).await?;
+        let changed = changed_of(&files);
         // More files than are answered whole: no content is read, so the answer costs what the
         // list of them does.
         if path.is_none() && changed.len() > MAX_DIFF_FILES {
@@ -1863,6 +1991,78 @@ impl<P: AfterLanding> SourceControl for SourceControlService<P> {
             }
         }
         Ok(ChangesetDiff { base, files })
+    }
+
+    async fn proposals(
+        &self,
+        caller: &Caller,
+        repository: RepositoryId,
+        after: Option<&ProposalName>,
+        limit: usize,
+    ) -> Result<ProposalPage, SourceControlError> {
+        let (organisation, name) = self.names(caller, repository).await?;
+        let readable = Readable::of(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        )
+        .await?;
+        // Every reader of the repository is listed every proposal, so which of them a page holds
+        // says nothing of what it may not read.
+        let mut refs = self.log.proposal_refs(repository).await?.into_iter();
+        let listed: Vec<_> = refs
+            .by_ref()
+            .filter(|(name, _)| after.is_none_or(|after| name > after))
+            .take(limit)
+            .collect();
+        let next = match (refs.next(), listed.last()) {
+            (Some(_), Some((last, _))) => Some(last.clone()),
+            (Some(_), None) | (None, _) => None,
+        };
+        let main = self.log.read_ref(repository, Ref::Main).await?;
+        let reader = Reader::new(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        );
+        let mut proposals = Vec::with_capacity(listed.len());
+        for (name, id) in listed {
+            let info: ChangesetInfo =
+                changeset_info::<SourceControlError>(&*self.log, &readable, repository, id).await?;
+            let base = info.parents.first().copied();
+            let files =
+                readable_changes(&*self.derived, &readable, repository, base, id, None).await?;
+            let changed = changed_of(&files);
+            // Only the changes the caller may read are tried, so what the proposal does
+            // elsewhere is neither named nor counted as a conflict (ADR 0112).
+            // Trying more files than a diff answers for costs more than a reader of the list
+            // may ask of the server.
+            let conflicts = if changed.len() > MAX_DIFF_FILES {
+                None
+            } else {
+                let tried = changed
+                    .iter()
+                    .map(|one| (one.path.clone(), one.change))
+                    .collect();
+                Some(
+                    self.conflicts_with(&reader, repository, base, main, tried)
+                        .await?,
+                )
+            };
+            proposals.push(ProposalSummary {
+                conflicts,
+                name,
+                changeset: id,
+                about: info.about,
+                files: changed.len(),
+                lines: line_totals(&*self.objects, repository, &changed).await?,
+            });
+        }
+        Ok(ProposalPage { proposals, next })
     }
 
     async fn refs(

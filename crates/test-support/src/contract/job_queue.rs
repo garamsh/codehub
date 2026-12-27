@@ -2,6 +2,7 @@
 //! time, leased, given back and held back, and ended with its result, which the planning then
 //! reads.
 
+use app::domain::checks::job::JobTimes;
 use app::domain::checks::job::{
     Heartbeat, JobResult, JobState, Outcome, Resolution, empty_output_tree, release_wait,
 };
@@ -39,10 +40,15 @@ pub async fn a_queued_job_is_claimed_leased_given_back_and_ended<H: RunnerDeploy
     let unit_key = key(&unit);
     let planning = harness.planning();
     let ids = planning.queue(vec![unit]).await.unwrap();
+    let waiting = planning.of_changeset(repository, landed).await.unwrap();
+    assert_eq!(waiting[0].times, JobTimes::default());
     planning
         .resolve(ids[0], Resolution::Queue { key: unit_key })
         .await
         .unwrap();
+    let queued = planning.of_changeset(repository, landed).await.unwrap()[0].times;
+    assert!(queued.queued_at.is_some(), "{queued:?}");
+    assert_eq!((queued.started_at, queued.ended_at), (None, None));
     let held = registered(&harness).await;
     let queue = harness.queue();
     let statement = RunnerStatement::default();
@@ -54,6 +60,13 @@ pub async fn a_queued_job_is_claimed_leased_given_back_and_ended<H: RunnerDeploy
         .unwrap()
         .unwrap();
     assert_eq!(claimed.id, ids[0]);
+    assert!(
+        claimed.times.started_at >= queued.queued_at,
+        "{:?}",
+        claimed.times
+    );
+    assert_eq!(claimed.times.queued_at, queued.queued_at);
+    assert_eq!(claimed.times.ended_at, None);
     assert!(matches!(
         claimed.state,
         JobState::Running { lease_expires_at, .. } if lease_expires_at == LEASE
@@ -72,6 +85,9 @@ pub async fn a_queued_job_is_claimed_leased_given_back_and_ended<H: RunnerDeploy
     ));
 
     queue.release(claimed.id, &held, 10).await.unwrap();
+    let given_back = planning.of_changeset(repository, landed).await.unwrap()[0].times;
+    assert!(given_back.queued_at >= queued.queued_at, "{given_back:?}");
+    assert_eq!((given_back.started_at, given_back.ended_at), (None, None));
     let back = 10 + release_wait(1);
     assert_eq!(
         queue.claim(&held, &statement, back - 1, LEASE, token).await,
@@ -100,6 +116,12 @@ pub async fn a_queued_job_is_claimed_leased_given_back_and_ended<H: RunnerDeploy
         .await
         .unwrap();
     assert_eq!(ended.state, JobState::Passed);
+    assert_eq!(ended.times.started_at, again.times.started_at);
+    assert!(
+        ended.times.ended_at >= ended.times.started_at && ended.times.started_at.is_some(),
+        "{:?}",
+        ended.times
+    );
     assert_eq!(
         queue.running(again.id, &held).await,
         Err(JobQueueError::NotFound(again.id))

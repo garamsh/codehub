@@ -7,7 +7,7 @@ use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::port::driven::checks::check_planning::{CheckPlanning, CheckPlanningError};
 
-use crate::job_queue::{Jobs, MemoryJobQueue};
+use crate::job_queue::{Jobs, MemoryJobQueue, wall_clock};
 use crate::lock;
 
 /// The check planning in memory, over the job records of a [`MemoryJobQueue`]: the jobs it
@@ -53,6 +53,7 @@ impl CheckPlanning for MemoryCheckPlanning {
             Resolution::Queue { key } => {
                 found.state = JobState::Queued;
                 found.key = Some(key);
+                found.times.queued_at = Some(wall_clock());
             }
             Resolution::Cache { key, output_tree } => {
                 found.state = JobState::Cached;
@@ -60,6 +61,9 @@ impl CheckPlanning for MemoryCheckPlanning {
                 found.output_tree = Some(output_tree);
             }
             Resolution::Skip => found.state = JobState::Skipped,
+        }
+        if found.state.is_finished() {
+            found.times.ended_at = Some(wall_clock());
         }
         Ok(true)
     }

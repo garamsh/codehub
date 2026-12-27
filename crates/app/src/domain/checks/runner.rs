@@ -129,7 +129,7 @@ impl Registration {
 mod tests {
     use super::*;
     use crate::domain::checks::check::{CheckDefinition, Command, Timeout};
-    use crate::domain::checks::job::JobState;
+    use crate::domain::checks::job::{JobState, JobTimes};
     use crate::domain::checks::pool::{Isolation, PoolId, PoolKinds, PoolRepositories, PoolRules};
     use crate::domain::checks::run::NewRun;
     use crate::domain::store::address::Address;
@@ -155,6 +155,7 @@ mod tests {
             exit_code: None,
             output: Vec::new(),
             revert: None,
+            times: JobTimes::default(),
         }
     }
 

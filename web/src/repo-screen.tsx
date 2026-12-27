@@ -18,6 +18,7 @@ import { Problem } from "./problem";
 import { Readme } from "./readme";
 import { RepoInfo } from "./repo-info";
 import { RepoTabs } from "./repo-tabs";
+import { changeHref } from "./route";
 import { Search } from "./search";
 import type { Fetch } from "./session";
 import { Dot, statusOf } from "./status";
@@ -150,7 +151,9 @@ function Files({
 				<div className="last-change">
 					{head.author !== null && <Face by={head} />}
 					<AuthorName by={head} />
-					<span className="message">{head.message?.split("\n")[0]}</span>
+					<a className="message" href={changeHref(org, repo, head.id)}>
+						{head.message?.split("\n")[0]}
+					</a>
 					{status && <Dot tone={status.tone} hidden={status.label} />}
 					{head.timestamp !== null && <small>{ago(head.timestamp, now)}</small>}
 				</div>

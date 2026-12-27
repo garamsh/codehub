@@ -1,8 +1,11 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import type { Api } from "./api";
-import { organisations } from "./data";
+import { ViewerContext } from "./author";
+import { ChangeScreen } from "./change-screen";
+import { organisations, ownIdentity } from "./data";
 import { FilesScreen } from "./files-screen";
+import { HistoryScreen } from "./history-screen";
 import { HomeScreen } from "./home-screen";
 import type { Position } from "./navigation";
 import { Problem } from "./problem";
@@ -185,10 +188,16 @@ function Screens({
 	);
 	const org =
 		"org" in route ? route.org : first.kind === "ready" ? first.value : null;
+	const own = useLoad("viewer", () => ownIdentity(api));
+	const viewer = useMemo(
+		() =>
+			own.kind === "ready" ? { author: own.value, name: session.name } : null,
+		[own, session.name],
+	);
 	const title = screenTitle(route, org);
 	useEffect(() => place.title(title), [place, title]);
 	return (
-		<>
+		<ViewerContext value={viewer}>
 			<TopBar
 				session={session}
 				route={route}
@@ -206,7 +215,7 @@ function Screens({
 				fetch={content}
 				place={place}
 			/>
-		</>
+		</ViewerContext>
 	);
 }
 
@@ -272,6 +281,29 @@ function Screen({
 					repo={route.repo}
 					path={route.path}
 					at={route.at}
+					now={now}
+				/>
+			);
+		case "history":
+			return (
+				<HistoryScreen
+					api={api}
+					org={route.org}
+					repo={route.repo}
+					path={route.path}
+					at={route.at}
+					cursor={route.cursor}
+					now={now}
+				/>
+			);
+		case "change":
+			return (
+				<ChangeScreen
+					api={api}
+					org={route.org}
+					repo={route.repo}
+					id={route.id}
+					file={route.file}
 					now={now}
 				/>
 			);

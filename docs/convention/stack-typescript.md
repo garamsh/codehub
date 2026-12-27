@@ -45,7 +45,8 @@
 ## Testing
 
 - **Unit**: Vitest in Node, files `*.test.ts` or `*.test.tsx` beside the module they test under `web/src`. A component is rendered with `react-dom/server`'s `renderToStaticMarkup` and asserted on its markup; behaviour that needs events is a browser test.
-- **E2E**: Playwright with Chromium, files `*.spec.ts` under `web/e2e`, run by a test of the repository's `e2e` package that starts the built server against the check services and runs `npm run e2e` (`e2e/tests/web.rs`).
+- **E2E**: Playwright with Chromium, files `*.spec.ts` under `web/e2e` that sign in at Dex and take the built server's answers, run by a test of the repository's `e2e` package that starts that server against the check services and runs `npm run e2e` (`e2e/tests/web.rs`).
+- **Integration**: the `web/e2e` file that answers `/web/api/` and `/web/content/` with test data (`screens.spec.ts`) is an integration test, run by the same command.
 - A test reads a setting from the environment through one function that fails naming the variable and the command that sets it.
 
 ## Verification commands

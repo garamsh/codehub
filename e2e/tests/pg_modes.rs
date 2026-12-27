@@ -134,6 +134,16 @@ async fn pg_modes_pooler_serves_landings_and_reads_through_a_transaction_pooler(
     assert_eq!(readyz(&server).await, 200);
 }
 
+/// This process's clock as the ledger writes a time.
+#[cfg(test)]
+fn now() -> Time {
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    Time::from_unix_micros(i64::try_from(micros).unwrap()).unwrap()
+}
+
 /// Opens a change in the ledger of the writable host of the failover URL, over a pool of its own,
 /// and reads every takeover after it.
 #[cfg(test)]
@@ -143,17 +153,13 @@ async fn open_change() -> (Recorded<ChangeRecord>, Vec<Recorded<TakeoverRecord>>
         .unwrap();
     let ledger = PostgresLedger::new(&database);
     let principal: Id = "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap();
-    let micros = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_micros();
     let change = ledger
         .open_change(
             None,
             NewChange {
                 header: Header {
                     repository: Count::ONE,
-                    at: Time::from_unix_micros(i64::try_from(micros).unwrap()).unwrap(),
+                    at: now(),
                     who: Who::principal(principal),
                 },
                 owner: principal,
@@ -231,17 +237,23 @@ async fn pg_modes_failover_keeps_every_acknowledged_landing_and_recovers_without
         })
         .await;
 
-        // The ledger's first write on the promoted standby is in a new term, which a takeover
-        // record raised from the one before.
+        // The ledger's first write on the promoted standby is in a new term, which one takeover
+        // record raised from the one before. A landing of the load may be that first write, so
+        // the record's time is the database's clock or this test's, by who wrote first; either way
+        // it is taken before this change is committed.
         let (after, takeovers) = open_change().await;
+        let committed = now();
         let raised = before.record.term.next().unwrap();
         assert_eq!(after.record.term, raised);
-        let takeover = takeovers.last().unwrap();
-        assert_eq!(
-            (takeover.record.term, takeover.record.before),
-            (raised, before.record.term)
-        );
-        assert_eq!(takeover.record.given.at, after.record.given.header.at);
+        let [takeover] = takeovers
+            .iter()
+            .filter(|takeover| takeover.record.term == raised)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("not one takeover raised the term to {raised:?}: {takeovers:?}");
+        };
+        assert_eq!(takeover.record.before, before.record.term);
+        assert!(takeover.record.given.at <= committed);
         let before = acknowledged.load(Ordering::Relaxed);
         until("landings after the promotion", async || {
             acknowledged.load(Ordering::Relaxed) >= before + 3
