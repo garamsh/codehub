@@ -1,0 +1,69 @@
+name: replay
+
+# One batch of the replay of issue #515 inside one job, with no credential of anything outside it:
+# codehub, its services, one host runner and the replay tool (replay/ci/batch.sh). The checks of
+# each replayed landing run on the runner, on this machine.
+on:
+  # While it is being made: a few commits, to see whether the four checks run inside codehub.
+  push:
+    branches: [replay-515-run]
+
+permissions:
+  contents: read
+
+jobs:
+  batch:
+    # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned
+    # label is published.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Record runner image
+        run: |
+          echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+          nproc
+          free -h
+      # The `test` check's build alone takes 15 GiB, beside codehub's own build and the images.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The tools the checks need of the runner's machine, as ci.yml installs them.
+      # Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM.
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-nextest
+      # Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      # Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+      - name: Build codehub and the replay
+        run: |
+          cargo build --locked --release -p codehub -p codehub-runner -p job-agent -p ch -p replay
+          mkdir -p "$RUNNER_TEMP/bin"
+          for program in codehub codehub-runner job-agent ch replay; do
+            cp "target/release/$program" "$RUNNER_TEMP/bin/"
+          done
+      - name: Replay
+        timeout-minutes: 290
+        run: |
+          REPLAY_TO=$(git rev-parse origin/main)
+          REPLAY_FROM=$(git rev-parse origin/main~2)
+          export REPLAY_TO REPLAY_FROM
+          REPLAY_BIN="$RUNNER_TEMP/bin" REPLAY_WORK="$RUNNER_TEMP/replay" \
+            REPLAY_RESULTS="$RUNNER_TEMP/results" REPLAY_BLOCKING=false replay/ci/batch.sh
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: replay-batch
+          path: ${{ runner.temp }}/results
