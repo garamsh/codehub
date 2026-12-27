@@ -24,7 +24,7 @@ What makes anything generated is that regenerating it changes nothing. What nobo
 | `code-comments.md` | When and how to comment code |
 | `runtime-safety.md` | Types, trust boundaries, error handling, schema compatibility across versions |
 | `testing.md` | Test layers, mocking, placement |
-| `ci.md` | Local/CI parity, pipeline authoring, security |
+| `ci.md` | Local/CI parity, what runs before and after a merge, pipeline authoring, security |
 | `git.md` | Branches, commits, PR titles, merging |
 | `style.md` | Naming and pattern consistency in code |
 | `simplicity.md` | Whether to add or to change the shape; when an abstraction earns its place |

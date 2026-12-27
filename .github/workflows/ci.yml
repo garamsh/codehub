@@ -1,11 +1,13 @@
 # `make ci` divided into jobs that run at once, each building what it needs; the Makefile holds the
-# recipes. The last job, `ci`, is the check a merge looks at: it fails unless every job succeeded,
-# every target of `make ci` ran in one of them and the test shards ran as many tests as nextest lists.
+# recipes. A pull request owes the checks `make checks-selected` names, the whole set or those of
+# what it changed; a push owes the whole set. The last job, `ci`, is the check a merge looks at: it
+# fails where a job failed or was cancelled, where a target this run owes ran in none, or where the
+# test shards ran fewer or more tests than nextest lists.
 name: ci
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main, "goal/**"]
 
@@ -16,9 +18,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/checks-selected.yml
+
   lint:
-    # A draft pull request takes no runner: each job is skipped until the pull request is marked ready.
-    if: &ready github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: select
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: &runner ubuntu-24.04
     outputs:
@@ -62,18 +66,21 @@ jobs:
       - name: Run checks
         id: checks
         env:
-          TARGETS: lint format web helm-check
+          TARGETS: ${{ needs.select.outputs.lint }}
         run: &run-targets |
+          # TARGETS is several target names, split on purpose.
+          # shellcheck disable=SC2086
           make $TARGETS
           echo "ran=$TARGETS" >> "$GITHUB_OUTPUT"
 
   test:
-    if: *ready
+    needs: select
+    if: needs.select.outputs.tests == 'true'
     runs-on: *runner
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: ${{ fromJSON(needs.select.outputs.shards) }}
     outputs:
       ran: ${{ steps.checks.outputs.ran }}
       listed: ${{ steps.count.outputs.listed }}
@@ -91,19 +98,22 @@ jobs:
       - name: Run checks
         id: checks
         env:
-          SHARD: ${{ matrix.shard }}/2
+          SHARD: ${{ matrix.shard }}/${{ needs.select.outputs.total }}
+          PACKAGES: ${{ needs.select.outputs.packages }}
           TARGETS: test
         run: *run-targets
       - name: Count the tests run
         id: count
         env:
           NUMBER: ${{ matrix.shard }}
+          PACKAGES: ${{ needs.select.outputs.packages }}
         run: |
           echo "count_$NUMBER=$(make -s test-count)" >> "$GITHUB_OUTPUT"
           if test "$NUMBER" = 1; then echo "listed=$(make -s test-listed)" >> "$GITHUB_OUTPUT"; fi
 
   e2e:
-    if: *ready
+    needs: select
+    if: needs.select.outputs.set == 'whole'
     runs-on: *runner
     outputs:
       ran: ${{ steps.checks.outputs.ran }}
@@ -121,7 +131,8 @@ jobs:
         run: *run-targets
 
   loadtest:
-    if: *ready
+    needs: select
+    if: needs.select.outputs.set == 'whole'
     runs-on: *runner
     outputs:
       ran: ${{ steps.checks.outputs.ran }}
@@ -130,30 +141,40 @@ jobs:
       - *checkout
       - *nextest
       - *rust-cache
-      - *prepare
+      # The load harness runs binaries alone, so the test binaries are not built here.
+      - name: Build and start the services
+        run: make -j2 services bins
       - name: Run checks
         id: checks
         env:
-          TARGETS: loadtest-smoke without-garam
+          LOADTEST_BUILD: bins
+          TARGETS: loadtest-smoke
         run: *run-targets
 
   ci:
-    needs: [lint, test, e2e, loadtest]
-    # Runs whatever became of the jobs it needs, so that a failed, cancelled or skipped one fails it.
+    needs: [select, lint, test, e2e, loadtest]
+    # Runs whatever became of the jobs it needs, so that a failed or cancelled one fails it.
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: *runner
     steps:
       - *record-image
       - *checkout
-      - name: Every job succeeded
+      # A job this run does not owe is skipped; one it owes and that was skipped fails the next step.
+      - name: No job failed or was cancelled
         env:
+          SELECTED: ${{ needs.select.result }}
+          SET: ${{ needs.select.outputs.set }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do test "$result" = success; done
-      - name: Nothing of make ci was left out
+          echo "the $SET set; select, lint, test, e2e, loadtest: $RESULTS"
+          test "$SELECTED" = success
+          for result in $RESULTS; do test "$result" = success || test "$result" = skipped; done
+      - name: Nothing this run owes was left out
         env:
+          NEEDED: ${{ needs.select.outputs.needed }}
           RAN: ${{ join(needs.*.outputs.ran, ' ') }}
           COUNTS: ${{ needs.test.outputs.count_1 }} ${{ needs.test.outputs.count_2 }}
           LISTED: ${{ needs.test.outputs.listed }}
-        run: make -k ci-covered shards-add-up
+        run: |
+          test -n "$NEEDED"
+          make -k ci-covered shards-add-up CI_TARGETS="$NEEDED"

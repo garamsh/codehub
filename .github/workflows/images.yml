@@ -1,32 +1,12 @@
-# Each image of `make images` is built in a job of its own; the last job, `images`, is the check a
-# merge looks at: it fails unless every job succeeded and every image of the Makefile's IMAGES was
+# Each image of `make images` is built in a job of its own, where the run owes the whole set
+# (`make checks-selected`); the last job, `images`, is the check a merge looks at: it fails unless
+# every job the run owes succeeded and, in the whole set, every image of the Makefile's IMAGES was
 # built by one of them.
 name: images
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    # A pull request that changes only these does not run: `make images` reads none of them.
-    # .dockerignore keeps deploy/, dev/ and .github/ out of the build context, and of those the run
-    # reads deploy/*.Dockerfile and dev/test.env (the Makefile includes it), so neither is here.
-    # A path not listed runs the workflow. A push is not filtered.
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
-      - ".github/CODEOWNERS"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/dependabot.yml"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/garam-e2e.yml"
-      - ".github/workflows/kind-faults.yml"
-      - ".github/workflows/mutants.yml"
-      - ".github/workflows/release.yml"
-      - "deploy/helm/**"
-      - "dev/cerbos/**"
-      - "dev/dex/**"
-      - "dev/garam/**"
-      - "dev/keycloak/**"
-      - "dev/pg-modes/**"
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main, "goal/**"]
 
@@ -37,9 +17,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/checks-selected.yml
+
   image:
-    # A draft pull request takes no runner: each job is skipped until the pull request is marked ready.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Runs where the run owes the whole set: every push, and a pull request that changes what
+    # `make checks-selected` puts in it. A draft pull request takes no runner.
+    needs: select
+    if: needs.select.outputs.set == 'whole'
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: &runner ubuntu-24.04
     strategy:
@@ -67,20 +52,29 @@ jobs:
           echo "$IMAGE=$IMAGE" >> "$GITHUB_OUTPUT"
 
   images:
-    needs: [image]
-    # Runs whatever became of the jobs it needs, so that a failed, cancelled or skipped one fails it.
+    needs: [select, image]
+    # Runs whatever became of the jobs it needs, so that a failed or cancelled one fails it.
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: *runner
     steps:
       - *record-image
       - *checkout
-      - name: Every job succeeded
+      # A run that owes less than the whole set skips the image jobs; one that owes it may not.
+      - name: Every job this run owes succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          SELECTED: ${{ needs.select.result }}
+          SET: ${{ needs.select.outputs.set }}
+          BUILT: ${{ needs.image.result }}
         run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do test "$result" = success; done
+          echo "the $SET set; select, image: $SELECTED $BUILT"
+          test "$SELECTED" = success
+          case "$SET" in
+            whole) test "$BUILT" = success ;;
+            changed) test "$BUILT" = skipped ;;
+            *) exit 1 ;;
+          esac
       - name: No image was left out
+        if: needs.select.outputs.set == 'whole'
         env:
           RAN: ${{ needs.image.outputs.server }} ${{ needs.image.outputs.runner }} ${{ needs.image.outputs.ch }}
         run: make images-covered
