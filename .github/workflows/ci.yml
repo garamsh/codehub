@@ -156,4 +156,4 @@ jobs:
           RAN: ${{ join(needs.*.outputs.ran, ' ') }}
           COUNTS: ${{ needs.test.outputs.count_1 }} ${{ needs.test.outputs.count_2 }}
           LISTED: ${{ needs.test.outputs.listed }}
-        run: make ci-covered shards-add-up
+        run: make -k ci-covered shards-add-up
