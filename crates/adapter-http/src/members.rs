@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use app::domain::organisation::principal::{Caller, Identity};
+use app::domain::organisation::listing::Page;
+use app::domain::organisation::principal::{Caller, Identity, PrincipalId};
 use app::port::driven::organisation::membership::{Access, Role};
-use app::port::driving::organisation::members::{ListedHolderKind, ListedTeam};
+use app::port::driving::organisation::members::{ListedHolderKind, ListedMember, ListedTeam};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -364,6 +365,25 @@ pub async fn list_members(
         .members
         .members(&caller, &organisation, query.request()?)
         .await?;
+    Ok(Json(members_body(page)))
+}
+
+pub async fn list_team_members(
+    State(ports): State<Arc<ApiState>>,
+    Authenticated(caller): Authenticated,
+    Params((organisation, team)): Params<(String, String)>,
+    Queried(query): Queried<PageQuery>,
+) -> Result<Json<MembersBody>, Problem> {
+    let organisation = parse("organisation name", &organisation)?;
+    let team = parse("team name", &team)?;
+    let page = ports
+        .members
+        .team_members(&caller, &organisation, &team, query.request()?)
+        .await?;
+    Ok(Json(members_body(page)))
+}
+
+fn members_body(page: Page<ListedMember, PrincipalId>) -> MembersBody {
     let members = page
         .entries
         .into_iter()
@@ -376,10 +396,10 @@ pub async fn list_members(
             identities: identity_bodies(&member.identities),
         })
         .collect();
-    Ok(Json(MembersBody {
+    MembersBody {
         members,
         next: page.next.as_ref().map(cursor),
-    }))
+    }
 }
 
 pub async fn list_teams(

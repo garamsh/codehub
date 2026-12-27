@@ -325,6 +325,12 @@ async fn lists_members_teams_and_grants_to_an_admin() {
         json!({"teams": [{"name": "web", "members": 1}], "next": null})
     );
 
+    let of_team = api.get("/v1/orgs/acme/teams/web/members", &ada).await;
+    assert_eq!(of_team.status, StatusCode::OK, "{}", of_team.body);
+    assert_eq!(of_team.body, json!({"members": [bob_listed], "next": null}));
+    let unknown = api.get("/v1/orgs/acme/teams/ops/members", &ada).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
+
     let grants = "/v1/orgs/acme/repos/app/grants";
     let first = api.get(&format!("{grants}?limit=1"), &ada).await;
     assert_eq!(
@@ -353,7 +359,12 @@ async fn lists_members_teams_and_grants_to_an_admin() {
     let garbled = api.get(&format!("{grants}?cursor=%21"), &ada).await;
     assert_eq!(garbled.status, StatusCode::BAD_REQUEST, "{}", garbled.body);
 
-    for uri in ["/v1/orgs/acme/members", "/v1/orgs/acme/teams", grants] {
+    for uri in [
+        "/v1/orgs/acme/members",
+        "/v1/orgs/acme/teams",
+        "/v1/orgs/acme/teams/web/members",
+        grants,
+    ] {
         let refused = api.get(uri, &bob).await;
         assert_eq!(
             refused.status,

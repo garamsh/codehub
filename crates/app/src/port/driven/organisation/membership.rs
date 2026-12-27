@@ -297,6 +297,20 @@ pub trait Membership: Send + Sync {
         count: usize,
     ) -> Result<Vec<(PrincipalId, Role)>, MembershipError>;
 
+    /// At most `count` members in the team `team` of `organisation` with their roles in the
+    /// organisation, in the order of their ids, starting after `after` where it is given.
+    ///
+    /// # Errors
+    ///
+    /// [`MembershipError::NoSuchTeam`] where `organisation` has no team `team`.
+    async fn team_members_of(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        after: Option<PrincipalId>,
+        count: usize,
+    ) -> Result<Vec<(PrincipalId, Role)>, MembershipError>;
+
     /// At most `count` teams of `organisation` with how many members each holds, in name order,
     /// starting after `after` where it is given.
     ///

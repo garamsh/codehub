@@ -184,7 +184,7 @@ routes! {
     "/v1/orgs/{org}/teams/{team}" =>
         put(members::create_team), delete(members::delete_team);
     "/v1/orgs/{org}/teams/{team}/members" =>
-        put(members::add_team_member), delete(members::remove_team_member);
+        get(members::list_team_members), put(members::add_team_member), delete(members::remove_team_member);
     "/v1/orgs/{org}/repos/{repo}/teams/{team}/grants" =>
         put(members::add_team_grant), delete(members::remove_team_grant);
     "/v1/orgs/{org}/repos/{repo}/public" =>
