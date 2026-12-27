@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::Stop;
+use crate::targets::Absent;
 
 /// One event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,14 @@ pub enum Event {
         changes: Vec<String>,
         /// The earlier commits not landed that change one of those paths.
         held_by: Vec<String>,
+    },
+    /// The targets the checks of a commit's landing could not run, the commit lacking them;
+    /// written before its landing.
+    Absent {
+        /// The commit.
+        commit: String,
+        /// The checks that lacked one.
+        checks: Vec<Absent>,
     },
     /// codehub did not answer, or answered that it could not.
     Unavailable {
@@ -162,7 +171,10 @@ impl Record {
                 Event::Landed { commit, .. } | Event::Refused { commit, .. } => {
                     Some(commit.as_str())
                 }
-                Event::Start { .. } | Event::Unavailable { .. } | Event::Checked { .. } => None,
+                Event::Start { .. }
+                | Event::Absent { .. }
+                | Event::Unavailable { .. }
+                | Event::Checked { .. } => None,
             })
             .collect()
     }

@@ -82,11 +82,16 @@ env -i HOME="$HOME" PATH="$PATH" CI=true LANG=C.UTF-8 \
   >"$REPLAY_RESULTS/runner.log" 2>&1 &
 pids+=("$!")
 
+# Past commits lack some targets the checks call: there each check runs those its commit has.
+sed "s|^command = \"\(.*\)\"$|command = \"\1 CHECK_MAKE='sh .codehub/present.sh'\"|" \
+  .codehub/checks.toml >"$REPLAY_WORK/checks.toml"
+
 status=0
 "$REPLAY_BIN/replay" run --server "$server" --repository replay/codehub \
   --token-file "$REPLAY_WORK/token" --record "$REPLAY_RESULTS/record.jsonl" \
   --clone . --from "$REPLAY_FROM" --to "$REPLAY_TO" --wait-checks \
-  --extra .codehub/checks.toml=.codehub/checks.toml \
+  --extra ".codehub/checks.toml=$REPLAY_WORK/checks.toml" \
+  --extra .codehub/present.sh=replay/ci/present.sh --check-targets .codehub/checks.mk \
   --extra .codehub/checks.mk=.codehub/checks.mk || status=$?
 
 # Each landing's checks as the API holds them, with more of their output than the record keeps.

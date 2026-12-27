@@ -11,6 +11,7 @@ use crate::Stop;
 use crate::codehub::{Caller, Check, Codehub, Listed, Refusal};
 use crate::git::{Change, FileEntry, Repository};
 use crate::record::{CheckRun, Event, Record};
+use crate::targets;
 use crate::token::Token;
 use crate::tree::{blob_name, folder_name};
 
@@ -56,6 +57,8 @@ pub struct Replay {
     /// Files codehub holds besides Git's, seeded with the first commit and left out of every
     /// comparison, by path.
     pub extra: BTreeMap<String, Vec<u8>>,
+    /// The `Makefile` targets each check calls; empty where none are looked for.
+    pub targets: BTreeMap<String, Vec<String>>,
     /// The Git name of the content at each address read from codehub.
     names: HashMap<String, String>,
 }
@@ -109,6 +112,7 @@ impl Replay {
             wait,
             record,
             extra,
+            targets: BTreeMap::new(),
             names: HashMap::new(),
         }
     }
@@ -244,6 +248,7 @@ impl Replay {
                 Event::Start { .. }
                 | Event::Landed { .. }
                 | Event::Refused { .. }
+                | Event::Absent { .. }
                 | Event::Unavailable { .. }
                 | Event::Checked { .. } => {}
             }
@@ -339,6 +344,7 @@ impl Replay {
                 } else {
                     differing(&held, &self.git.files(commit).await?, &self.extra)
                 };
+                self.record_absent(commit).await?;
                 self.record.add(Event::Landed {
                     commit: commit.to_owned(),
                     changeset,
@@ -365,6 +371,25 @@ impl Replay {
                 })
             }
         }
+    }
+
+    /// Records the targets `commit` lacks of those the checks call.
+    async fn record_absent(&mut self, commit: &str) -> Result<(), Stop> {
+        if self.targets.is_empty() {
+            return Ok(());
+        }
+        let Some(entry) = self.git.files(commit).await?.remove("Makefile") else {
+            return Ok(());
+        };
+        let makefile = self.git.blob(&entry.blob).await?;
+        let checks = targets::absent(&String::from_utf8_lossy(&makefile), &self.targets);
+        if checks.is_empty() {
+            return Ok(());
+        }
+        self.record.add(Event::Absent {
+            commit: commit.to_owned(),
+            checks,
+        })
     }
 
     /// The name Git gives the folder codehub should hold after `commit`, the extra paths left
@@ -399,7 +424,10 @@ impl Replay {
                     commit,
                     landed.get(commit.as_str()).copied().unwrap_or_default(),
                 ),
-                Event::Start { .. } | Event::Unavailable { .. } | Event::Checked { .. } => continue,
+                Event::Start { .. }
+                | Event::Absent { .. }
+                | Event::Unavailable { .. }
+                | Event::Checked { .. } => continue,
             };
             if changes.iter().any(|path| paths.contains(path)) {
                 holding.push(commit.clone());

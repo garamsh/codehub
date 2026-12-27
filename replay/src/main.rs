@@ -14,6 +14,7 @@ use replay::git::Repository;
 use replay::github::Github;
 use replay::record::{self, Event, Record};
 use replay::report::report;
+use replay::targets;
 use replay::token::Token;
 
 #[derive(Parser)]
@@ -58,6 +59,10 @@ enum Command {
         /// left out of every comparison.
         #[arg(long)]
         extra: Vec<String>,
+        /// The checks' makefile: the targets it lists per check are looked for in each commit's
+        /// `Makefile`, and those lacking recorded.
+        #[arg(long)]
+        check_targets: Option<PathBuf>,
     },
     /// Prints the comparison table over the records of one or more batches.
     Report {
@@ -146,6 +151,7 @@ async fn run(cli: Cli) -> Result<(), Stop> {
             check_poll,
             check_limit,
             extra,
+            check_targets,
         } => {
             let mut extras = BTreeMap::new();
             for one in extra {
@@ -166,6 +172,9 @@ async fn run(cli: Cli) -> Result<(), Stop> {
                 Record::open(&server.record)?,
                 extras,
             );
+            if let Some(makefile) = check_targets {
+                replay.targets = targets::of_checks(&std::fs::read_to_string(makefile)?);
+            }
             if follow {
                 replay.git.fetch("origin").await?;
             }
@@ -200,7 +209,10 @@ async fn run(cli: Cli) -> Result<(), Stop> {
                     Event::Landed { commit, .. } | Event::Refused { commit, .. } => {
                         Some(commit.as_str())
                     }
-                    Event::Start { .. } | Event::Unavailable { .. } | Event::Checked { .. } => None,
+                    Event::Start { .. }
+                    | Event::Absent { .. }
+                    | Event::Unavailable { .. }
+                    | Event::Checked { .. } => None,
                 })
                 .collect();
             let github = Github {
