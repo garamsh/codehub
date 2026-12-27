@@ -1,0 +1,42 @@
+# The checks of this repository, as codehub runs them (issue #515). Each runs targets of the
+# Makefile through .codehub/checks.mk; together they run what `make ci` runs.
+version = 1
+
+[[check]]
+name = "format"
+command = "make -f .codehub/checks.mk check-format"
+timeout = 3600
+inputs = [
+  "//.codehub/checks.mk", "//Makefile", "//dev/test.env", "//Cargo.toml", "//rust-toolchain.toml",
+  "//crates/**", "//e2e/**", "//loadtest/**", "//replay/**",
+]
+
+[[check]]
+name = "web"
+command = "make -f .codehub/checks.mk check-web"
+timeout = 3600
+inputs = ["//.codehub/checks.mk", "//Makefile", "//dev/test.env", "//web/**"]
+
+[[check]]
+name = "lint"
+command = "make -f .codehub/checks.mk check-lint"
+timeout = 3600
+inputs = [
+  "//.codehub/checks.mk", "//Makefile", "//dev/test.env", "//Cargo.toml", "//Cargo.lock",
+  "//rust-toolchain.toml", "//clippy.toml",
+  "//crates/**", "//e2e/**", "//loadtest/**", "//replay/**",
+]
+caches = ["target"]
+
+[[check]]
+name = "test"
+command = "make -f .codehub/checks.mk check-test"
+timeout = 3600
+inputs = [
+  "//.codehub/checks.mk", "//Makefile", "//dev/test.env", "//Cargo.toml", "//Cargo.lock",
+  "//rust-toolchain.toml", "//clippy.toml",
+  "//crates/**", "//e2e/**", "//loadtest/**", "//replay/**",
+  "//.config/**", "//web/**", "//dev/**", "//compose.yaml", "//deploy/**",
+  "//docs/guide/deployment.md", "//.github/workflows/release.yml",
+]
+caches = ["target"]

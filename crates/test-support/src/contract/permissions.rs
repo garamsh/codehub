@@ -49,7 +49,7 @@ fn prefix(path: &str) -> Prefix {
 }
 
 /// The members port over the harness's adapters.
-fn members<H: Deployment>(harness: &H) -> MembersService {
+pub(crate) fn members<H: Deployment>(harness: &H) -> MembersService {
     MembersService::new(
         MembersAdapters {
             directory: harness.directory().clone(),
@@ -62,7 +62,7 @@ fn members<H: Deployment>(harness: &H) -> MembersService {
 }
 
 /// Makes `member` a member of `acme` with no grant, as `admin`.
-async fn add_member<H: Deployment>(harness: &H, admin: &Caller, member: &Caller) {
+pub(crate) async fn add_member<H: Deployment>(harness: &H, admin: &Caller, member: &Caller) {
     members(harness)
         .add_member(admin, &acme(), member.principal().id(), Role::Member)
         .await
@@ -70,9 +70,44 @@ async fn add_member<H: Deployment>(harness: &H, admin: &Caller, member: &Caller)
 }
 
 /// Gives `member` `access` on the whole of `app`, as `admin`.
-async fn grant<H: Deployment>(harness: &H, admin: &Caller, member: &Caller, access: Access) {
+pub(crate) async fn grant<H: Deployment>(
+    harness: &H,
+    admin: &Caller,
+    member: &Caller,
+    access: Access,
+) {
     members(harness)
         .add_grant(
+            admin,
+            &acme(),
+            member.principal().id(),
+            &"app".parse().unwrap(),
+            Prefix::whole(),
+            access,
+        )
+        .await
+        .unwrap();
+}
+
+/// Takes from `member` `access` on the whole of `app`, as `admin`.
+pub(crate) async fn revoke<H: Deployment>(
+    harness: &H,
+    admin: &Caller,
+    member: &Caller,
+    access: Access,
+) {
+    revoke_through(&members(harness), admin, member, access).await;
+}
+
+/// The same through `members`.
+pub(crate) async fn revoke_through(
+    members: &MembersService,
+    admin: &Caller,
+    member: &Caller,
+    access: Access,
+) {
+    members
+        .remove_grant(
             admin,
             &acme(),
             member.principal().id(),
@@ -682,6 +717,7 @@ pub async fn a_draft_asks_write_alone_where_proposers_do_not_draft<H: Deployment
         log: assembly.log.clone(),
         derived: assembly.derived.clone(),
         commits: assembly.commits.clone(),
+        landings: assembly.landings.clone(),
         drafts: assembly.drafts.clone(),
         cache_refs: assembly.cache_refs.clone(),
         queue: assembly.queue.clone(),

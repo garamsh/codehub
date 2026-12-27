@@ -2,6 +2,7 @@
 //! application enforces the answer and evaluates no policy (ADR 0006, ADR 0021).
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::domain::organisation::name::{OrganisationName, RepositoryName};
 use crate::domain::organisation::principal::Caller;
@@ -183,7 +184,22 @@ pub trait AuthorisationDecision: Send + Sync {
         }
         Ok(decisions)
     }
+
+    /// Whether what is decided for a write is codehub's own roles and grants, which the ledger
+    /// reads itself as it records a landing. Where it is not, it is an outside's: a landing asks
+    /// it, keeps each question with its answer, and lands by none older than a limit
+    /// (ADR 0115, ADR 0117).
+    fn decides_by_grants(&self) -> bool {
+        false
+    }
 }
+
+/// How long an outside's answer is used for moving a ref, from when it was asked, where the
+/// operator sets nothing else (ADR 0117).
+pub const OUTSIDE_LIMIT: Duration = Duration::from_secs(60);
+
+/// The longest an operator may set in place of [`OUTSIDE_LIMIT`] (ADR 0117).
+pub const MAX_OUTSIDE_LIMIT: Duration = Duration::from_mins(5);
 
 /// Why no decision was made.
 #[derive(Clone, PartialEq, Eq, Debug)]

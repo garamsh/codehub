@@ -13,9 +13,13 @@ use app::domain::store::upload::{RegisteredFileId, UploadId};
 use app::domain::workspaces::draft::Precondition;
 use app::port::driven::store::content_holds::Registered;
 use app::port::driven::store::object_store::{Grant, GrantMethod};
+use app::port::driving::organisation::AccessError;
+use app::port::driving::organisation::repositories::RepositoriesError;
 use app::port::driving::store::chunk_download::ChunkDownload;
 use app::port::driving::store::upload::{Acceptance, Registering, Upload, UploadAnswer};
-use app::port::driving::workspaces::source_control::{FileBlame, Landing, Walk};
+use app::port::driving::workspaces::source_control::{
+    FileBlame, LandError, Landing, SourceControlError, Walk,
+};
 use axum::Json;
 use axum::extract::Request;
 use axum::extract::State;
@@ -270,11 +274,37 @@ pub(crate) fn preconditions(bodies: Vec<PreconditionBody>) -> Result<Vec<Precond
 pub struct LandBody {
     /// Absent or empty: the landing takes the workspace's description.
     message: Option<String>,
+    /// The id of the attempt, a UUIDv7; absent where the server is to make one.
+    attempt: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct LandedBody {
     changeset: String,
+    position: u64,
+    change: u64,
+    version: u64,
+    attempt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<LandedWorkspaceBody>,
+}
+
+#[derive(Serialize)]
+struct LandedWorkspaceBody {
+    instance: u64,
+    version: u64,
+}
+
+/// What failed on the way to a landing: `busy` where what the caller may do could not be asked,
+/// since nothing was judged (ADR 0115, "Answers").
+fn not_landed(error: SourceControlError) -> Problem {
+    if let SourceControlError::Access(AccessError::Authorisation(error))
+    | SourceControlError::Land(LandError::Access(AccessError::Authorisation(error))) = &error
+    {
+        Problem::unjudged(error)
+    } else {
+        error.into()
+    }
 }
 
 #[derive(Serialize)]
@@ -477,17 +507,46 @@ pub async fn land(
     Params((organisation, repository, draft)): Params<(String, String, String)>,
     Body(landing): Body<LandBody>,
 ) -> Result<Json<LandedBody>, Problem> {
-    let repository = find(&ports, &caller, &organisation, &repository).await?;
+    let attempt = landing
+        .attempt
+        .map(|attempt| parse("attempt id", &attempt))
+        .transpose()?;
+    let repository = ports
+        .repositories
+        .find_repository(
+            &caller,
+            &parse("organisation name", &organisation)?,
+            &parse("repository name", &repository)?,
+        )
+        .await
+        .map_err(|error| match (error, attempt) {
+            // It may have landed before, which only who may read the repository is told.
+            (RepositoriesError::Access(AccessError::Authorisation(error)), Some(attempt)) => {
+                Problem::from(LandError::Unknown { attempt }).because(&error)
+            }
+            (RepositoriesError::Access(error), _) => not_landed(SourceControlError::Access(error)),
+            (error, _) => error.into(),
+        })?;
     let landing = Landing {
         message: landing.message.unwrap_or_default(),
         timestamp: now(),
     };
-    let changeset = ports
+    let draft = parse("draft name", &draft)?;
+    let landed = ports
         .source_control
-        .land(&caller, repository, &parse("draft name", &draft)?, landing)
-        .await?;
+        .land(&caller, repository, &draft, landing, attempt)
+        .await
+        .map_err(not_landed)?;
     Ok(Json(LandedBody {
-        changeset: changeset.to_string(),
+        changeset: landed.changeset.to_string(),
+        position: landed.position,
+        change: landed.change,
+        version: landed.version,
+        attempt: landed.attempt.to_string(),
+        workspace: landed.workspace.map(|workspace| LandedWorkspaceBody {
+            instance: workspace.instance,
+            version: workspace.version,
+        }),
     }))
 }
 

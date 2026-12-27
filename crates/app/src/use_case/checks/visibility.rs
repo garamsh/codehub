@@ -2,7 +2,7 @@
 //! only where it may read the file that declares it, its output only where it may read the
 //! check's whole scope, and of what is named with them only what it may read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::checks::check::{CheckDefinition, CheckId, CheckScope};
 use crate::domain::checks::job::Job;
@@ -15,6 +15,7 @@ use crate::port::driven::organisation::authorisation_decision::AuthorisationDeci
 use crate::port::driven::organisation::membership::Access;
 use crate::port::driving::checks::{Plan, PlanOutcome, PlannedCheck, RunReason};
 use crate::port::driving::organisation::AccessError;
+use crate::port::driving::workspaces::source_control::{LandError, PathConflict};
 use crate::use_case::organisation::allowed_paths;
 
 /// The path of the file `file` in `folder`, which declares the checks of `folder`.
@@ -124,6 +125,22 @@ impl<'a> Reader<'a> {
         };
         let whole = everything.is_some_and(|everything| everything.is_subset(&paths));
         Ok(Readable { paths, whole })
+    }
+
+    /// The refusal for `conflicts`, naming no path the caller may not read, and saying that there
+    /// is one where there is (ADR 0115, "Answers").
+    pub(crate) async fn conflicts(
+        &self,
+        mut conflicts: BTreeMap<Path, PathConflict>,
+    ) -> Result<LandError, AccessError> {
+        let readable = self.read(conflicts.keys().cloned(), [], None).await?;
+        let all = conflicts.len();
+        conflicts.retain(|path, _| readable.path(path));
+        Ok(if conflicts.len() == all {
+            LandError::Conflicts(conflicts)
+        } else {
+            LandError::UnreadableConflicts(conflicts)
+        })
     }
 }
 

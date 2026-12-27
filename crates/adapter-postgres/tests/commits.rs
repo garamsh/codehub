@@ -1,5 +1,5 @@
 //! The store's commits against PostgreSQL: the shared contract, and what only a connection shows,
-//! the round trips of a landing, a server that stops at each step of it, and a sweep between two.
+//! the round trips of a landing, a server killed at each step of it, and a sweep between two.
 
 #[cfg(test)]
 pub mod common;
@@ -9,29 +9,35 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use adapter_postgres::{Database, PostgresChangesetLog, PostgresCommits, PostgresDerivedData};
-use app::domain::ledger::changeset::Change;
+use adapter_postgres::{
+    Database, PostgresChangesetLog, PostgresCommits, PostgresDerivedData, PostgresLedger,
+};
+use app::domain::organisation::principal::Caller;
 use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::domain::store::ancestry::Skip;
-use app::domain::store::file::{File, FileKind};
 use app::domain::store::tree::Tree;
-use app::domain::workspaces::draft::{Draft, Instance};
-use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, Ref};
+use app::port::driven::ledger::changeset_log::ChangesetLog;
 use app::port::driven::store::collection_marks::CollectionMarks;
 use app::port::driven::store::commits::{Commits, CommitsError, NewCommit};
 use app::port::driven::store::object_store::ObjectStore;
-use app::port::driving::workspaces::source_control::{LandError, Landing};
+use app::port::driving::workspaces::source_control::{
+    LandError, Landed, Landing, SourceControl, SourceControlError,
+};
 use app::use_case::environment::BackgroundEnvironment;
-use app::use_case::ledger::land::land;
-use app::use_case::ledger::landing_attempts::LandingAttempts;
 use app::use_case::organisation::bundle_writing::Unstopped;
 use app::use_case::store::collection::{Collect, CollectionPorts, GRACE};
+use app::use_case::workspaces::source_control::{SourceControlAdapters, SourceControlService};
 use common::Harness;
 use common::proxy::{Fault, Proxy};
+use ledger::domain::chain::breaks;
+use ledger::domain::field::{Count, Id, Text};
+use ledger::domain::landing::MAIN;
+use ledger::domain::record::{MoveRecord, Recorded};
+use ledger::port::driven::ledger::LedgerError;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, PgConnection};
-use test_support::contract::{Deployment, RealTime, commits};
+use test_support::contract::{Deployment, MAX_UPLOAD_SIZE, RealTime, commits, draft};
 use tokio::time::timeout;
 
 #[tokio::test]
@@ -53,14 +59,12 @@ async fn a_landing_names_only_files_no_sweep_has_claimed() {
 #[cfg(test)]
 const BOUND: Duration = Duration::from_secs(30);
 
-/// The adapters a landing writes through, over one connection that goes through a proxy to the
-/// harness's database.
+/// Source control as one server runs it: the adapters a landing writes through over one connection
+/// that goes through a proxy to the harness's database, and the harness's others.
 #[cfg(test)]
 struct Server {
     proxy: Proxy,
-    log: PostgresChangesetLog,
-    derived: PostgresDerivedData,
-    commits: PostgresCommits,
+    source_control: SourceControlService,
 }
 
 #[cfg(test)]
@@ -73,59 +77,77 @@ impl Server {
         let database = Database::connect(&proxy.url(&url, &upstream), 1)
             .await
             .unwrap();
+        let adapters = SourceControlAdapters {
+            objects: harness.objects.clone(),
+            incoming: harness.objects.clone(),
+            holds: harness.holds.clone(),
+            log: Arc::new(PostgresChangesetLog::new(&database)),
+            derived: Arc::new(PostgresDerivedData::new(&database)),
+            commits: Arc::new(PostgresCommits::new(&database)),
+            landings: Arc::new(PostgresLedger::new(&database)),
+            drafts: harness.drafts.clone(),
+            cache_refs: harness.cache_refs.clone(),
+            queue: harness.queue.clone(),
+            releases: harness.releases.clone(),
+            directory: harness.directory.clone(),
+            authorisation: harness.authorisation().clone(),
+            definitions: harness.definitions.clone(),
+        };
         Self {
             proxy,
-            log: PostgresChangesetLog::new(&database),
-            derived: PostgresDerivedData::new(&database),
-            commits: PostgresCommits::new(&database),
+            source_control: SourceControlService::new(adapters, MAX_UPLOAD_SIZE),
         }
     }
 
-    /// Lands a change writing `content` at `path`, made on `base`.
+    /// Lands `ada`'s draft `name` as the attempt `attempt`.
     async fn land(
         &self,
-        harness: &Harness,
+        ada: &Caller,
         repository: RepositoryId,
-        base: Option<Address>,
-        path: &str,
-        content: &str,
-    ) -> Result<Address, LandError> {
-        let content = harness
-            .objects
-            .put(repository, content.as_bytes().to_vec())
-            .await
-            .unwrap();
-        let file = File {
-            chunked: false,
-            kind: FileKind::Regular,
-            content,
-        };
-        let staged = Draft {
-            instance: Instance::new(0),
-            version: 0,
-            base,
-            description: String::new(),
-            recorded_at: 0,
-            changes: BTreeMap::from([(path.parse().unwrap(), Change::File(file))]),
-            actor: None,
-        };
+        name: &str,
+        attempt: Option<Id>,
+    ) -> Result<Landed, LandError> {
         let landing = Landing {
-            message: path.to_owned(),
+            message: name.to_owned(),
             timestamp: 0,
         };
-        land(
-            &*harness.objects,
-            &self.log,
-            &self.derived,
-            &self.commits,
-            repository,
-            "ada",
-            staged,
-            landing,
-            LandingAttempts::default(),
-        )
-        .await
+        let landed = self
+            .source_control
+            .land(ada, repository, &draft(name), landing, attempt)
+            .await;
+        landed.map_err(|error| {
+            if let SourceControlError::Land(error) = error {
+                error
+            } else {
+                panic!("{error}")
+            }
+        })
     }
+
+    /// The round trips its one busiest connection has made, which leaves out the supervisor's
+    /// probe, on a connection of its own.
+    fn round_trips(&self) -> u64 {
+        self.proxy.round_trips().into_iter().max().unwrap_or(0)
+    }
+}
+
+/// An attempt id.
+#[cfg(test)]
+fn attempt() -> Id {
+    "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap()
+}
+
+/// The moves of `main` recorded, in order, whose digests hold.
+#[cfg(test)]
+async fn moves(harness: &Harness, repository: RepositoryId) -> Vec<Recorded<MoveRecord>> {
+    let of = Count::new(repository.value()).unwrap();
+    let moves = harness
+        .ledger()
+        .moves(of, &Text::from(MAIN), Count::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(breaks(&moves), Vec::new());
+    moves
 }
 
 /// How many rows each table a landing's commit is written to holds.
@@ -145,112 +167,138 @@ async fn rows(harness: &Harness) -> Vec<i64> {
 async fn a_landing_whose_folders_are_in_memory_takes_three_round_trips() {
     let harness = Harness::new().await;
     let ada = harness.caller("ada").await;
-    let repository = harness.repository(&ada, "acme").await.id;
+    let repo = harness.repository(&ada, "acme").await;
     let server = Server::over(&harness).await;
-    let base = server
-        .land(&harness, repository, None, "a/b/one", "1\n")
-        .await
-        .unwrap();
-    let ahead = server
-        .land(&harness, repository, Some(base), "a/c/two", "2\n")
-        .await
-        .unwrap();
-    // The statement of a swap is new each time, and is prepared in a round trip of its own.
-    let statement_prepared = 1;
+    for (name, path) in [("one", "a/b/one"), ("two", "a/c/two")] {
+        repo.stage(&ada, &draft(name), &[(path, "1\n")]).await;
+        if name == "one" {
+            server.land(&ada, repo.id, name, None).await.unwrap();
+        }
+    }
+    // Opened before `two` lands, so what `main` changed since is looked for.
+    for (name, path) in [("three", "a/b/three"), ("four", "a/c/four")] {
+        repo.stage(&ada, &draft(name), &[(path, "3\n")]).await;
+    }
+    let ahead = server.land(&ada, repo.id, "two", None).await.unwrap();
 
-    let before = server.proxy.round_trips();
-    let landed = server
-        .land(&harness, repository, Some(base), "a/b/three", "3\n")
-        .await
-        .unwrap();
-    let after = server.proxy.round_trips();
+    let before = server.round_trips();
+    let landed = server.land(&ada, repo.id, "three", None).await.unwrap();
+    let after = server.round_trips();
 
-    // The supervisor's probe, on a connection of its own, makes at most one a second.
-    let made = after
-        .iter()
-        .zip(before.iter().chain(std::iter::repeat(&0)))
-        .map(|(after, before)| after - before)
-        .max();
-    assert_eq!(made, Some(3 + statement_prepared));
-    let landed = harness.log.get(repository, landed).await.unwrap();
-    assert_eq!(landed.parents, [ahead]);
+    assert_eq!(after - before, 3);
+    let landed = harness.log.get(repo.id, landed.changeset).await.unwrap();
+    assert_eq!(landed.parents, [ahead.changeset]);
 
     // Control: a server that holds no folder reads them, and lands the same way.
     let cold = Server::over(&harness).await;
-    let before = cold.proxy.round_trips().iter().sum::<u64>();
-    cold.land(&harness, repository, Some(base), "a/c/four", "4\n")
-        .await
-        .unwrap();
-    assert!(cold.proxy.round_trips().iter().sum::<u64>() - before > 6);
+    let before = cold.round_trips();
+    cold.land(&ada, repo.id, "four", None).await.unwrap();
+    assert!(cold.round_trips() - before > 6);
 }
+
+/// What `ledger.land` says of a landing it made: the word as a value, with its length before it,
+/// which no name of a column has.
+#[cfg(test)]
+const LANDED: &[u8] = b"\0\0\0\x06landed";
+
+/// The row the write of a commit answers: of two columns, no file refused and when the hold ends.
+#[cfg(test)]
+const WRITTEN: &[u8] = b"\0\x02\xff\xff\xff\xff\0\0\0\x08";
 
 #[tokio::test]
 async fn a_landing_cut_off_while_it_writes_its_commit_writes_it_once_and_lands() {
     // The connection fails before the server gets the statement, and after it has committed.
     for fault in [
         Fault::Request(b"insert into changeset_skips"),
-        Fault::Reply(b"SELECT 1\0"),
+        Fault::Reply(WRITTEN),
     ] {
         let harness = Harness::new().await;
         let ada = harness.caller("ada").await;
-        let repository = harness.repository(&ada, "acme").await.id;
+        let repo = harness.repository(&ada, "acme").await;
+        repo.stage(&ada, &draft("a"), &[("a", "1\n")]).await;
         let server = Server::over(&harness).await;
 
         server.proxy.arm(fault);
-        let landed = server.land(&harness, repository, None, "a", "1\n").await;
+        let landed = server.land(&ada, repo.id, "a", None).await;
 
         assert!(server.proxy.spent(), "the connection was failed");
         assert_eq!(rows(&harness).await, [1, 1, 1]);
-        let main = harness.log.read_ref(repository, Ref::Main).await.unwrap();
-        assert_eq!(main, Some(landed.unwrap()));
+        assert_eq!(repo.main().await, Some(landed.unwrap().changeset));
     }
 }
 
-/// A server that wrote the commit of a landing, and stopped before `main` moved to it.
+/// A server that wrote the commit of the draft `a`, and stopped before `main` moved to it.
 #[cfg(test)]
-async fn stopped_before_the_swap(harness: &Harness, repository: RepositoryId) -> Server {
+async fn stopped_before_the_move(harness: &Harness, ada: &Caller, repository: RepositoryId) {
     let server = Server::over(harness).await;
-    server.proxy.arm(Fault::Request(b"insert into owed_checks"));
-    let cut_off = server.land(harness, repository, None, "a", "1\n").await;
+    server.proxy.kill_at(Fault::Request(b"ledger.land"));
+    let cut_off = server.land(ada, repository, "a", Some(attempt())).await;
     assert!(server.proxy.spent(), "the connection was failed");
     assert!(
-        matches!(cut_off, Err(LandError::Log(ChangesetLogError::Backend(_)))),
+        matches!(
+            cut_off,
+            Err(LandError::Unknown { .. } | LandError::Ledger(LedgerError::Backend(_)))
+        ),
         "{cut_off:?}"
     );
-    server
+}
+
+/// A server killed at any step of a landing leaves the whole of it or none, and the same landing
+/// asked again with its id, of another server, lands once and says what it did.
+#[tokio::test]
+async fn a_server_killed_at_any_step_leaves_a_landing_whole_or_not_at_all() {
+    // Whether the landing is there once the server is gone, none where either is right: the
+    // statement reached the database as the connection broke.
+    let steps = [
+        (Fault::Request(b"clock_timestamp()"), Some(false)),
+        (Fault::Request(b"insert into changeset_skips"), Some(false)),
+        (Fault::Reply(WRITTEN), Some(false)),
+        (Fault::Request(b"ledger.land"), Some(false)),
+        (Fault::HeldRequest(b"ledger.land"), None),
+        (Fault::Reply(LANDED), Some(true)),
+    ];
+    for (step, (fault, there)) in steps.into_iter().enumerate() {
+        let harness = Harness::new().await;
+        let ada = harness.caller("ada").await;
+        let repo = harness.repository(&ada, "acme").await;
+        repo.stage(&ada, &draft("a"), &[("a", "1\n")]).await;
+        let server = Server::over(&harness).await;
+        server.proxy.release();
+        server.proxy.kill_at(fault);
+        let cut_off = server.land(&ada, repo.id, "a", Some(attempt())).await;
+        assert!(server.proxy.spent(), "step {step}: the server was killed");
+        assert!(cut_off.is_err(), "step {step}: {cut_off:?}");
+
+        let main = repo.main().await;
+        let recorded = moves(&harness, repo.id).await;
+        assert_eq!(main.is_some(), !recorded.is_empty(), "step {step}");
+        if let Some(there) = there {
+            assert_eq!(main.is_some(), there, "step {step}");
+        }
+
+        let landed = Server::over(&harness)
+            .await
+            .land(&ada, repo.id, "a", Some(attempt()))
+            .await
+            .unwrap();
+        assert_eq!(landed.position, 1, "step {step}");
+        assert_eq!(landed.attempt, attempt());
+        if main.is_some() {
+            assert_eq!(main, Some(landed.changeset), "step {step}");
+        }
+        assert_eq!(repo.main().await, Some(landed.changeset), "step {step}");
+        assert_eq!(moves(&harness, repo.id).await.len(), 1, "step {step}");
+        assert_eq!(rows(&harness).await, [1, 1, 1], "step {step}: one commit");
+    }
 }
 
 #[tokio::test]
-async fn a_server_that_stops_between_the_store_and_the_swap_leaves_main_and_the_landing_succeeds() {
+async fn a_sweep_between_the_store_and_the_move_removes_nothing_the_landing_names() {
     let harness = Harness::new().await;
     let ada = harness.caller("ada").await;
-    let repository = harness.repository(&ada, "acme").await.id;
-    stopped_before_the_swap(&harness, repository).await;
-    assert_eq!(
-        harness.log.read_ref(repository, Ref::Main).await,
-        Ok(None),
-        "main is where it was"
-    );
-    assert_eq!(rows(&harness).await, [1, 1, 1]);
-
-    let server = Server::over(&harness).await;
-    let landed = server
-        .land(&harness, repository, None, "a", "1\n")
-        .await
-        .unwrap();
-
-    assert_eq!(
-        harness.log.read_ref(repository, Ref::Main).await,
-        Ok(Some(landed))
-    );
-    assert_eq!(rows(&harness).await, [1, 1, 1], "the same commit");
-}
-
-#[tokio::test]
-async fn a_sweep_between_the_store_and_the_swap_removes_nothing_the_landing_names() {
-    let harness = Harness::new().await;
-    let ada = harness.caller("ada").await;
-    let repository = harness.repository(&ada, "acme").await.id;
+    let repo = harness.repository(&ada, "acme").await;
+    let repository = repo.id;
+    repo.stage(&ada, &draft("a"), &[("a", "1\n")]).await;
     let (named, unnamed) = (Address::of(b"1\n"), Address::of(b"unnamed"));
     let put = harness.objects.put(repository, b"unnamed".to_vec()).await;
     assert_eq!(put, Ok(unnamed));
@@ -262,7 +310,7 @@ async fn a_sweep_between_the_store_and_the_swap_removes_nothing_the_landing_name
         .mark(repository, &[named, unnamed], now - grace)
         .await
         .unwrap();
-    let server = stopped_before_the_swap(&harness, repository).await;
+    stopped_before_the_move(&harness, &ada, repository).await;
 
     let ports = CollectionPorts {
         objects: harness.objects.clone(),
@@ -285,11 +333,9 @@ async fn a_sweep_between_the_store_and_the_swap_removes_nothing_the_landing_name
     // Control: the sweeps deleted what nothing names.
     assert_eq!(harness.objects.exists(repository, unnamed).await, Ok(false));
     assert_eq!(harness.objects.exists(repository, named).await, Ok(true));
-    let landed = server.land(&harness, repository, None, "a", "1\n").await;
-    assert_eq!(
-        harness.log.read_ref(repository, Ref::Main).await,
-        Ok(Some(landed.unwrap()))
-    );
+    let server = Server::over(&harness).await;
+    let landed = server.land(&ada, repository, "a", None).await;
+    assert_eq!(repo.main().await, Some(landed.unwrap().changeset));
 }
 
 #[tokio::test]

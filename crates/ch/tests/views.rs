@@ -741,7 +741,10 @@ async fn lands_a_view_of_the_readable_files_without_deleting_the_rest() {
     assert!(!view.join("secret").exists());
     // A deletion of `secret/b` would be listed here, and `bob` could not write it.
     assert_eq!(ok_at(&bob, view.path(), &["status"]).await, "");
-    ok_at(&bob, view.path(), &["land", "-m", "nothing"]).await;
+    let nothing = at(&bob, view.path(), &["land", "-m", "nothing"]).await;
+    assert_eq!(nothing.code, Some(4), "{}", nothing.stderr);
+    assert_eq!(nothing.stderr, "ch: the draft changes nothing\n");
+    assert!(nothing.stdout.is_empty());
 
     assert_eq!(ada.ok(&["read", "secret/b"]).await, "b\n");
 }

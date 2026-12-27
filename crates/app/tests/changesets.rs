@@ -422,6 +422,7 @@ async fn calls_with(bulk: usize) -> [usize; 4] {
                 calls: Arc::clone(&calls),
             }),
             commits: assembly.commits,
+            landings: assembly.landings,
             derived: Arc::new(Counted {
                 inner: derived,
                 calls: Arc::clone(&calls),
@@ -606,6 +607,7 @@ async fn asked_with(bulk: usize, refuse_bulk: bool) -> ([Asked; 3], Vec<String>)
             holds: assembly.holds,
             log: assembly.log,
             commits: assembly.commits,
+            landings: assembly.landings,
             derived: assembly.derived,
             drafts: assembly.drafts,
             cache_refs: assembly.cache_refs,

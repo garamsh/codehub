@@ -285,8 +285,9 @@ pub async fn land<H: RunnerDeployment>(
     };
     repo.harness
         .checked_source_control()
-        .land(caller, repo.id, &draft, landing)
+        .land(caller, repo.id, &draft, landing, None)
         .await
+        .map(|landed| landed.changeset)
 }
 
 /// Lands a changeset that defines `specs` as the repository's checks, teaching the definitions

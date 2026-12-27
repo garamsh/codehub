@@ -3,6 +3,7 @@
 //! later part of the storage change that ADR brings adds its own scenarios here.
 
 use crate::contract::draft;
+use crate::contract::permissions::{members, revoke_through};
 use crate::contract::runner_deployment::{
     RunnerDeployment, Spec, check, definitions, land, land_checks_in, organisation, runner, text,
 };
@@ -10,6 +11,7 @@ use crate::contract::runner_deployment::{
 use app::domain::checks::check::Command;
 use app::domain::checks::job::{Job, JobResult, Outcome, Produced};
 use app::domain::checks::revert::Revert;
+use app::domain::ledger::merge::FileConflict;
 use app::domain::organisation::principal::Caller;
 use app::domain::store::address::Address;
 use app::domain::store::path::{Path, Prefix};
@@ -17,10 +19,10 @@ use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileEr
 use app::port::driven::organisation::authorisation_decision::Action;
 use app::port::driven::organisation::membership::{Access, Role};
 use app::port::driving::checks::jobs::Jobs;
-use app::port::driving::checks::{Checks, PlanOutcome, PlannedCheck};
+use app::port::driving::checks::{Checks, ChecksError, PlanError, PlanOutcome, PlannedCheck};
 use app::port::driving::organisation::AccessError;
 use app::port::driving::organisation::members::Members;
-use app::port::driving::workspaces::source_control::{LandError, SourceControlError};
+use app::port::driving::workspaces::source_control::{LandError, PathConflict, SourceControlError};
 use app::use_case::organisation::administration::Administration;
 use app::use_case::organisation::members::{MembersAdapters, MembersService};
 
@@ -227,6 +229,58 @@ pub async fn a_partial_readers_plan_names_only_what_it_may_read<H: RunnerDeploym
             ),
             ("b:secret".to_owned(), vec!["**".to_owned()]),
         ]
+    );
+}
+
+/// A plan of a draft that conflicts is refused as its landing is: naming the paths its maker may
+/// read, and saying that there are others.
+pub async fn a_plans_conflict_names_no_path_its_maker_may_not_read<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let both = |content| [("a/f", content), ("b/f", content)];
+    land(&repo, &ada, "base", &both("1\n")).await.unwrap();
+    let rae = member(&harness, &ada, "rae", &[("", Access::Write)]).await;
+    let work = draft("work");
+    repo.stage(&rae, &work, &both("rae\n")).await;
+    repo.stage(&ada, &work, &both("late\n")).await;
+    land(&repo, &ada, "first", &both("ada\n")).await.unwrap();
+    // Taken away since it staged: it reads `a` alone.
+    let members = members(&harness);
+    revoke_through(&members, &ada, &rae, Access::Write).await;
+    members
+        .add_grant(
+            &ada,
+            &organisation("acme"),
+            rae.principal().id(),
+            &"app".parse().unwrap(),
+            Prefix::from("a".parse::<Path>().unwrap()),
+            Access::Read,
+        )
+        .await
+        .unwrap();
+    let conflict = |path: &str| {
+        (
+            path.parse().unwrap(),
+            PathConflict::File(FileConflict::Lines),
+        )
+    };
+
+    let raes = harness.checks().plan(&rae, repo.id, &work).await;
+    let adas = harness.checks().plan(&ada, repo.id, &work).await;
+
+    assert_eq!(
+        raes,
+        Err(ChecksError::Plan(PlanError::Rebase(
+            LandError::UnreadableConflicts([conflict("a/f")].into())
+        )))
+    );
+    // The control: who may read both is told both.
+    assert_eq!(
+        adas,
+        Err(ChecksError::Plan(PlanError::Rebase(LandError::Conflicts(
+            [conflict("a/f"), conflict("b/f")].into()
+        ))))
     );
 }
 

@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ledger::port::driven::landings::Landings;
+
 use crate::domain::organisation::deletion::Retention;
 use crate::domain::organisation::spiffe::SpiffeGrants;
 use crate::port::driven::checks::cache_refs::CacheRefs;
@@ -35,7 +37,7 @@ use crate::use_case::checks::runners::{RunnersAdapters, RunnersService};
 use crate::use_case::checks::runs::{RunsAdapters, RunsService};
 use crate::use_case::checks::secrets::{JobSecretVault, SecretsAdapters, SecretsService};
 use crate::use_case::checks::{ChecksAdapters, ChecksService};
-use crate::use_case::environment::BackgroundEnvironment;
+use crate::use_case::environment::{BackgroundEnvironment, Pause};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::organisation::administration::Administration;
 use crate::use_case::organisation::authentication::AuthenticationService;
@@ -68,6 +70,8 @@ pub struct Assembly {
     pub derived: Arc<dyn DerivedData>,
     /// Stores each commit with its folders, for `log` and `derived` to read.
     pub commits: Arc<dyn Commits>,
+    /// Records each landing and moves `main` with it.
+    pub landings: Arc<dyn Landings>,
     /// Stores drafts.
     pub drafts: Arc<dyn DraftStore>,
     /// Keeps organisations and repositories.
@@ -106,6 +110,10 @@ pub struct Assembly {
     pub max_file_size: u64,
     /// How many times a landing or a revert that lost the compare-and-swap on `main` is tried.
     pub attempts: LandingAttempts,
+    /// How long an outside's answer is used for a landing, from when it was asked (ADR 0117).
+    pub outside_limit: Duration,
+    /// How the wait for an outside's answers is ended at that limit.
+    pub pause: Pause,
     /// How long a claim or a heartbeat holds a job, in seconds.
     pub lease: i64,
     /// How long a workspace is held without a record before it expires; `None` where expiry is
@@ -217,6 +225,7 @@ impl Assembly {
                 log: Arc::clone(&self.log),
                 derived: Arc::clone(&self.derived),
                 commits: Arc::clone(&self.commits),
+                landings: Arc::clone(&self.landings),
                 drafts: Arc::clone(&self.drafts),
                 cache_refs: Arc::clone(&self.cache_refs),
                 queue: Arc::clone(&self.queue),
@@ -229,6 +238,7 @@ impl Assembly {
         )
         .with_collection_marks(Arc::clone(&self.marks))
         .with_landing_attempts(self.attempts)
+        .with_outside_limit(self.outside_limit, self.pause)
         .with_max_file_size(self.max_file_size)
         .with_idle_expiry(self.idle_expiry)
         .with_proposers_drafting(self.administration == Administration::BuiltIn)
@@ -249,6 +259,7 @@ impl Assembly {
             objects: self.kept_objects(),
             derived: Arc::clone(&self.derived),
             commits: Arc::clone(&self.commits),
+            landings: Arc::clone(&self.landings),
             log: Arc::clone(&self.log),
             directory: Arc::clone(&self.directory),
             queue: Arc::clone(&self.queue),

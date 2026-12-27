@@ -77,9 +77,10 @@ async fn landed_without_queuing(harness: &Harness, repo: &Repo<'_, Harness>) -> 
     };
     harness
         .source_control()
-        .land(&ada, repo.id, &name, landing)
+        .land(&ada, repo.id, &name, landing, None)
         .await
         .unwrap()
+        .changeset
 }
 
 #[tokio::test]

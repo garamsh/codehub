@@ -185,7 +185,7 @@ pub async fn a_check_in_a_folder_whose_name_is_not_utf_8_is_refused_a_token<H: R
     };
     harness
         .checked_source_control()
-        .land(&ada, repo.id, &work, landing)
+        .land(&ada, repo.id, &work, landing, None)
         .await
         .unwrap();
     let bot = runner(&harness, &ada, &organisation("acme"), "bot", &[]).await;
