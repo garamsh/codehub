@@ -1,4 +1,10 @@
-/* Sizes measured on the drawing home-1920-dark.html of the branch design/web-ui. */
+/* Sizes and colours are the drawings' of the branch design/web-ui, at 1920×1080. */
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
 
 body {
 	margin: 0;
@@ -9,16 +15,276 @@ body {
 	-webkit-font-smoothing: antialiased;
 }
 
+h1,
+h2,
+p,
+pre,
+ul {
+	margin: 0;
+}
+
+ul {
+	padding: 0;
+	list-style: none;
+}
+
+a {
+	color: inherit;
+	text-decoration: none;
+}
+
+button,
+input {
+	font: inherit;
+	color: inherit;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+[tabindex]:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+
+.icon {
+	flex: none;
+	opacity: 0.85;
+}
+
+.muted {
+	color: var(--muted-foreground);
+}
+
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.box {
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--card);
+}
+
+.empty {
+	padding: 24px 20px;
+	color: var(--muted-foreground);
+}
+
+.empty pre {
+	margin-top: 10px;
+	color: var(--foreground);
+}
+
+.button {
+	height: 32px;
+	padding: 0 12px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.button.primary {
+	background: var(--foreground);
+	color: var(--background);
+	border-color: transparent;
+	font-weight: 500;
+}
+
+/* A bare name's circle and a bot's head, cropped from the kit's 1024px canvas: the 720px
+   square at (152, 40). */
+.face {
+	position: relative;
+	flex: none;
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+	overflow: hidden;
+	display: grid;
+	place-items: center;
+	background: #7c5cc4;
+	color: #fff;
+	font-size: 12px;
+}
+
+.face.bot {
+	background: none;
+	border-radius: 0;
+}
+
+.face.bot img {
+	position: absolute;
+	width: 142.22%;
+	height: 142.22%;
+	left: -21.11%;
+	top: -5.56%;
+	max-width: none;
+}
+
+@media (prefers-color-scheme: dark) {
+	.face.bot img {
+		filter: drop-shadow(0 0 1px var(--muted-foreground));
+	}
+}
+
+.author {
+	position: relative;
+	font-weight: 550;
+	min-width: 0;
+	white-space: nowrap;
+}
+
+.author .short {
+	display: block;
+	max-width: 16em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.author .full {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.author:focus-visible .full {
+	clip-path: none;
+	width: max-content;
+	max-width: min(520px, 80vw);
+	height: auto;
+	left: 0;
+	top: 100%;
+	z-index: 3;
+	padding: 6px 10px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	font-weight: 400;
+	background: var(--popover);
+	color: var(--popover-foreground);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+
+.dot {
+	display: inline-block;
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+.dot.ok {
+	background: var(--ok);
+}
+
+.dot.bad {
+	background: var(--danger);
+}
+
+.dot.go {
+	width: 12px;
+	height: 12px;
+	border: 2px solid var(--brand);
+	border-right-color: transparent;
+}
+
+.popover {
+	position: relative;
+}
+
+.menu {
+	position: absolute;
+	top: calc(100% + 4px);
+	right: 0;
+	z-index: 2;
+	min-width: 200px;
+	max-width: min(520px, calc(100vw - 24px));
+	max-height: 60vh;
+	overflow: auto;
+	padding: 6px;
+	background: var(--popover);
+	color: var(--popover-foreground);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	font-size: 14px;
+	font-weight: 400;
+	text-align: left;
+}
+
+.menu a,
+.menu > button {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 36px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	text-align: left;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+
+.menu a:hover,
+.menu > button:hover {
+	background: var(--accent);
+}
+
+.menu .name,
+.menu .none {
+	padding: 8px 10px;
+	color: var(--muted-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.command {
+	padding: 6px 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	align-items: flex-end;
+}
+
+.command pre {
+	align-self: stretch;
+	overflow: auto;
+	font-size: 13px;
+}
+
+.command .button {
+	color: var(--popover-foreground);
+}
+
 .top-bar {
+	position: relative;
 	height: 60px;
 	display: flex;
 	align-items: center;
 	gap: 12px;
 	padding: 0 24px;
 	background: var(--sidebar);
-	border-bottom: 1px solid var(--border);
 	font-size: 15px;
-	box-sizing: border-box;
+}
+
+.top-bar.lined {
+	border-bottom: 1px solid var(--border);
 }
 
 .top-bar .mark {
@@ -32,8 +298,96 @@ body {
 	flex: none;
 }
 
-.top-bar .organisation {
+.top-bar .crumb,
+.top-bar .slash {
+	color: var(--muted-foreground);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.top-bar .crumb.current {
+	color: var(--foreground);
 	font-weight: 600;
+}
+
+.top-bar .switch {
+	border: 0;
+	background: none;
+	padding: 4px 0;
+	display: flex;
+	cursor: pointer;
+}
+
+.top-bar .switch + .menu {
+	left: 0;
+	right: auto;
+}
+
+.find .field {
+	border: 1px solid var(--border);
+	height: 32px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 10px;
+	border-radius: 7px;
+	background: none;
+	color: var(--muted-foreground);
+	font-size: 14px;
+}
+
+.find input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	padding: 0;
+	background: none;
+	outline: none;
+}
+
+.find input::placeholder {
+	color: var(--muted-foreground);
+	opacity: 1;
+}
+
+.find input::-webkit-search-cancel-button {
+	display: none;
+}
+
+.find .field:focus-within {
+	outline: 2px solid var(--ring);
+}
+
+.find {
+	position: relative;
+}
+
+.find .results {
+	left: 0;
+	right: 0;
+}
+
+.top-find {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	width: 520px;
+}
+
+.top-find .field {
+	height: 36px;
+	padding: 0 11px;
+	gap: 9px;
+	border-radius: 8px;
+	background: var(--background);
+}
+
+.top-find kbd {
+	font: 12px / 18px var(--font-sans);
+	border: 1px solid var(--border);
+	border-radius: 4px;
+	padding: 0 6px;
 }
 
 .top-bar .end {
@@ -52,11 +406,9 @@ body {
 	gap: 7px;
 	color: var(--sidebar-foreground);
 	font-size: 14px;
-	text-decoration: none;
 }
 
 .top-bar .person {
-	position: relative;
 	margin-left: 8px;
 }
 
@@ -67,58 +419,92 @@ body {
 	border-radius: 50%;
 	background: var(--accent);
 	color: var(--accent-foreground);
-	font: 12px var(--font-sans);
+	font-size: 12px;
 	display: grid;
 	place-items: center;
 	cursor: pointer;
 }
 
-.top-bar a:focus-visible,
-.top-bar button:focus-visible {
-	outline: 2px solid var(--ring);
-	outline-offset: 2px;
+.tabs {
+	height: 46px;
+	display: flex;
+	gap: 2px;
+	padding: 0 12px;
+	background: var(--sidebar);
+	border-bottom: 1px solid var(--border);
 }
 
-.top-bar .menu {
-	position: absolute;
-	top: 40px;
-	right: 0;
-	min-width: 200px;
-	padding: 6px;
-	background: var(--popover);
-	color: var(--popover-foreground);
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	font-size: 14px;
-	z-index: 1;
-}
-
-.top-bar .menu .name {
-	padding: 8px 10px;
+.tabs a {
+	height: 46px;
+	padding: 0 12px;
+	border-top: 2px solid transparent;
+	border-bottom: 2px solid transparent;
+	display: flex;
+	align-items: center;
+	gap: 7px;
 	color: var(--muted-foreground);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
-.top-bar .menu button {
-	width: 100%;
-	height: 36px;
-	padding: 0 10px;
-	border: 0;
-	border-radius: 8px;
-	background: none;
-	color: inherit;
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
-}
-
-.top-bar .menu button:hover {
-	background: var(--accent);
+.tabs a[aria-current="page"] {
+	color: var(--foreground);
+	border-bottom-color: var(--foreground);
 }
 
 .notice {
 	padding: 36px 32px;
 	font-size: 15px;
+}
+
+.notice h1 {
+	font-size: inherit;
+	font-weight: 400;
+}
+
+/* The search box leaves the middle of the bar where the sides would run into it. */
+@media (max-width: 1100px) {
+	.top-find {
+		position: relative;
+		left: 0;
+		transform: none;
+		flex: 1;
+		width: auto;
+		min-width: 0;
+	}
+
+	.top-bar .end {
+		margin-left: 0;
+	}
+}
+
+@media (max-width: 600px) {
+	.top-bar {
+		padding: 0 12px;
+		gap: 8px;
+	}
+
+	.top-bar .crumb:not(.current),
+	.top-bar .slash,
+	.top-bar .garam span,
+	.top-find kbd {
+		display: none;
+	}
+
+	.top-bar .crumb.current {
+		max-width: 30vw;
+	}
+
+	.top-bar .garam {
+		padding: 0 4px;
+	}
+
+	.top-bar .person {
+		margin-left: 0;
+	}
+
+	.top-find .results {
+		position: fixed;
+		top: 56px;
+		left: 12px;
+		right: 12px;
+	}
 }
