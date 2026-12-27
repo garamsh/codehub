@@ -478,11 +478,12 @@ async fn supervise(
             pool.set_connect_options(found.clone());
             current = found;
         }
-        shared.cache.clear();
         *shared
             .switched
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        // Last, so that whoever begins after the clearing is lent no connection made before.
+        shared.cache.clear();
         probe = Some(connection);
     }
 }
@@ -672,7 +673,9 @@ mod tests {
         let (test, database) = supervised(Duration::from_millis(100)).await;
         let old = backend_of(&database).await;
         let (repository, commit) = (RepositoryId::new(1), Address::of(b"commit"));
-        database.cache().put_root(repository, commit, commit);
+        database
+            .cache()
+            .put_root(database.cache().era(), repository, commit, commit);
         assert_eq!(database.cache().root(repository, commit), Some(commit));
 
         end_the_probe(&test.url(), old).await;

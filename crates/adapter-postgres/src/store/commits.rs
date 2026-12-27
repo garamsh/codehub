@@ -94,6 +94,8 @@ impl Commits for PostgresCommits {
             .map(|jump| i64::try_from(jump.depth).map_err(backend))
             .transpose()?;
         let (adds, digests, encodings) = (&adds, &digests, &encodings);
+        let cache = self.database.cache();
+        let era = cache.era();
         // Each part writes what is a function of the commit, so a write whose outcome is unknown
         // is sent again.
         let (refused, until) = retry::idempotent(|| async move {
@@ -130,12 +132,11 @@ impl Commits for PostgresCommits {
                 conversion::address(address).map_err(backend)?,
             ));
         }
-        let cache = self.database.cache();
         for (address, encoding) in addresses.into_iter().zip(encodings) {
-            cache.put_folder(repository, address, Arc::from(encoding.as_slice()));
+            cache.put_folder(era, repository, address, Arc::from(encoding.as_slice()));
         }
-        cache.put_root(repository, id, commit.root);
-        cache.put_skip(repository, id, commit.skip);
+        cache.put_root(era, repository, id, commit.root);
+        cache.put_skip(era, repository, id, commit.skip);
         Ok(until)
     }
 }

@@ -77,25 +77,38 @@ impl Generations {
     }
 }
 
-/// The values, at most 64 MiB of them.
+/// Between which two clearings a value was read or written.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) struct Era(u64);
+
+/// The values, at most 64 MiB of them, and the era they are of.
 #[derive(Default)]
 pub(crate) struct StoreCache {
-    generations: Mutex<Generations>,
+    kept: Mutex<(Era, Generations)>,
 }
 
 impl StoreCache {
-    fn lock(&self) -> MutexGuard<'_, Generations> {
-        self.generations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, (Era, Generations)> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The era now, which whoever keeps a value asks for before reading or writing it in the
+    /// database.
+    pub(crate) fn era(&self) -> Era {
+        self.lock().0
     }
 
     fn get(&self, kind: Kind, repository: RepositoryId, address: Address) -> Option<Value> {
-        self.lock().get((kind, repository, address))
+        self.lock().1.get((kind, repository, address))
     }
 
-    fn put(&self, kind: Kind, repository: RepositoryId, address: Address, value: Value) {
-        self.lock().insert((kind, repository, address), value);
+    /// Keeps `value`, unless the cache was cleared after `era`: the value may then be one that
+    /// only the primary before has.
+    fn put(&self, era: Era, key: Key, value: Value) {
+        let mut kept = self.lock();
+        if kept.0 == era {
+            kept.1.insert(key, value);
+        }
     }
 
     /// The encoding of the folder at `address`.
@@ -109,11 +122,16 @@ impl StoreCache {
     /// Keeps `encoding`, the folder at `address`, which is stored.
     pub(crate) fn put_folder(
         &self,
+        era: Era,
         repository: RepositoryId,
         address: Address,
         encoding: Arc<[u8]>,
     ) {
-        self.put(Kind::Folder, repository, address, Value::Folder(encoding));
+        self.put(
+            era,
+            (Kind::Folder, repository, address),
+            Value::Folder(encoding),
+        );
     }
 
     /// The root of the commit `id`.
@@ -125,8 +143,8 @@ impl StoreCache {
     }
 
     /// Keeps `root`, the root of the commit `id`, which is stored.
-    pub(crate) fn put_root(&self, repository: RepositoryId, id: Address, root: Address) {
-        self.put(Kind::Root, repository, id, Value::Root(root));
+    pub(crate) fn put_root(&self, era: Era, repository: RepositoryId, id: Address, root: Address) {
+        self.put(era, (Kind::Root, repository, id), Value::Root(root));
     }
 
     /// The skip list entry of the commit `id`.
@@ -138,14 +156,16 @@ impl StoreCache {
     }
 
     /// Keeps `skip`, the skip list entry of the commit `id`, which is stored.
-    pub(crate) fn put_skip(&self, repository: RepositoryId, id: Address, skip: Skip) {
-        self.put(Kind::Skip, repository, id, Value::Skip(skip));
+    pub(crate) fn put_skip(&self, era: Era, repository: RepositoryId, id: Address, skip: Skip) {
+        self.put(era, (Kind::Skip, repository, id), Value::Skip(skip));
     }
 
-    /// Drops every value: a new primary may lack what the one before it had acknowledged, and what
+    /// Drops every value and begins the next era: a new primary may lack what the one before it had acknowledged, and what
     /// is kept here is taken to be stored.
     pub(crate) fn clear(&self) {
-        *self.lock() = Generations::default();
+        let mut kept = self.lock();
+        kept.0 = Era(kept.0.0.wrapping_add(1));
+        kept.1 = Generations::default();
     }
 }
 
@@ -166,7 +186,7 @@ mod tests {
     #[test]
     fn a_value_is_found_under_its_own_kind_and_repository_alone() {
         let cache = StoreCache::default();
-        cache.put_root(REPOSITORY, at(1), at(2));
+        cache.put_root(cache.era(), REPOSITORY, at(1), at(2));
 
         assert_eq!(cache.root(REPOSITORY, at(1)), Some(at(2)));
         assert_eq!(cache.skip(REPOSITORY, at(1)), None);
@@ -179,7 +199,7 @@ mod tests {
         let cache = StoreCache::default();
         let size = GENERATION / 8;
         for n in 0..40 {
-            cache.put_folder(REPOSITORY, at(n), folder(size));
+            cache.put_folder(cache.era(), REPOSITORY, at(n), folder(size));
             assert!(cache.folder(REPOSITORY, at(0)).is_some(), "after {n}");
         }
 
@@ -193,8 +213,8 @@ mod tests {
     #[test]
     fn a_folder_larger_than_a_generation_is_not_kept_and_drops_nothing() {
         let cache = StoreCache::default();
-        cache.put_folder(REPOSITORY, at(1), folder(1));
-        cache.put_folder(REPOSITORY, at(2), folder(GENERATION));
+        cache.put_folder(cache.era(), REPOSITORY, at(1), folder(1));
+        cache.put_folder(cache.era(), REPOSITORY, at(2), folder(GENERATION));
 
         assert!(cache.folder(REPOSITORY, at(1)).is_some());
         assert_eq!(cache.folder(REPOSITORY, at(2)), None);
@@ -203,12 +223,25 @@ mod tests {
     #[test]
     fn a_cleared_cache_holds_nothing() {
         let cache = StoreCache::default();
-        cache.put_folder(REPOSITORY, at(1), folder(1));
-        cache.put_skip(REPOSITORY, at(1), Skip::ROOT);
+        cache.put_folder(cache.era(), REPOSITORY, at(1), folder(1));
+        cache.put_skip(cache.era(), REPOSITORY, at(1), Skip::ROOT);
 
         cache.clear();
 
         assert_eq!(cache.folder(REPOSITORY, at(1)), None);
         assert_eq!(cache.skip(REPOSITORY, at(1)), None);
+    }
+
+    #[test]
+    fn a_value_read_before_a_clearing_is_not_kept_after_it() {
+        let cache = StoreCache::default();
+        let before = cache.era();
+
+        cache.clear();
+        cache.put_root(before, REPOSITORY, at(1), at(2));
+        cache.put_root(cache.era(), REPOSITORY, at(3), at(4));
+
+        assert_eq!(cache.root(REPOSITORY, at(1)), None);
+        assert_eq!(cache.root(REPOSITORY, at(3)), Some(at(4)));
     }
 }

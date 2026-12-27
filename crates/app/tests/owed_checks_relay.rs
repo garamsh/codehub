@@ -8,12 +8,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::domain::store::address::Address;
-use app::port::driven::checks::check_definitions::CheckDefinitions;
+use app::port::driven::checks::check_definitions::{CheckDefinitions, CheckFileError};
 use app::port::driven::checks::check_planning::CheckPlanning;
-use app::port::driven::checks::owed_checks::OwedCheck;
+use app::port::driven::checks::owed_checks::{OwedCheck, OwedChecks};
+use app::port::driven::store::collection_marks::CollectionMarks;
+use app::port::driven::store::object_store::ObjectStore;
 use app::port::driving::workspaces::source_control::{Landing, SourceControl};
+use app::use_case::assembly;
 use app::use_case::checks::owed_checks_relay::{OwedChecksRelay, Pass};
-use app::use_case::checks::post_land_checks::PostLandChecks;
+use app::use_case::checks::post_land_checks::{PostLandChecks, PostLandChecksAdapters};
 use app::use_case::environment::BackgroundEnvironment;
 use app::use_case::ledger::landing_attempts::LandingAttempts;
 use common::Harness;
@@ -48,8 +51,9 @@ impl BackgroundEnvironment for Ahead {
 
 #[cfg(test)]
 fn relay(harness: &Harness, ahead: i64) -> OwedChecksRelay<Ahead> {
-    OwedChecksRelay::new(
+    assembly::owed_checks_relay(
         harness.assembly().post_land_checks_adapters(),
+        harness.marks().clone(),
         LandingAttempts::default(),
         Arc::new(Ahead(ahead)),
         GRACE,
@@ -138,4 +142,57 @@ async fn an_entry_the_landing_deleted_is_not_queued_again() {
     land_checks(&repo, &ada, "checks", &[check("unit")]).await;
 
     assert_eq!(relay(&harness, 600).pass().await, Pass::Idle);
+}
+
+/// The relay is given the store as it is, as the `worker` gives it, and what its reverts merge is
+/// kept: a file a sweep is deleting is not merged into `main`.
+#[tokio::test]
+async fn a_revert_that_merges_a_file_into_one_a_sweep_has_claimed_is_refused() {
+    let harness = Harness::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let landed = async |name: &str, files: &[(&str, &str)]| {
+        let name = draft(name);
+        repo.stage(&ada, &name, files).await;
+        repo.land(&ada, &name, "plain").await.unwrap()
+    };
+    let broken = "not a check file";
+    harness.teach(
+        broken,
+        Err(CheckFileError::Syntax {
+            line: 1,
+            description: broken.to_owned(),
+        }),
+    );
+    let file = harness.definitions().file().to_string();
+    let base = landed("base", &[("a", "1\n2\n3\n4\n5\n6\n7\n8\n")]).await;
+    let bad = landed("bad", &[(&file, broken), ("a", "x\n2\n3\n4\n5\n6\n7\n8\n")]).await;
+    let last = landed("last", &[("a", "x\n2\n3\n4\n5\n6\n7\ny\n")]).await;
+    for changeset in [base, last] {
+        let owed = OwedCheck {
+            repository: repo.id,
+            changeset,
+        };
+        harness.owed().delete(owed).await.unwrap();
+    }
+    let merged = Address::of(b"1\n2\n3\n4\n5\n6\n7\ny\n");
+    harness.marks().mark(repo.id, &[merged], 0).await.unwrap();
+    let claimed = harness.marks().claim(repo.id, &[merged]).await.unwrap();
+    assert_eq!(claimed, [merged]);
+    let relay = assembly::owed_checks_relay(
+        PostLandChecksAdapters {
+            objects: harness.objects().clone(),
+            ..harness.assembly().post_land_checks_adapters()
+        },
+        harness.marks().clone(),
+        LandingAttempts::default(),
+        Arc::new(Ahead(120)),
+        GRACE,
+    );
+
+    assert_eq!(relay.pass().await, Pass::Failed);
+
+    assert_eq!(repo.main().await, Some(last), "{bad} was reverted");
+    let stored = harness.objects().exists(repo.id, merged).await.unwrap();
+    assert!(!stored);
 }

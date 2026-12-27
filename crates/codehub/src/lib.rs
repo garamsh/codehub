@@ -49,10 +49,11 @@ use app::port::driven::organisation::identity_verification::{IdentityError, Iden
 use app::port::driven::organisation::ownership::OwnershipError;
 use app::port::driven::registry::package_tarballs::{PackageTarballs, PackageTarballsError};
 use app::port::driven::registry::repository_images::RepositoryImages;
+use app::port::driven::store::collection_marks::CollectionMarks;
 use app::port::driven::store::incoming_uploads::IncomingUploads;
 use app::port::driven::store::object_store::{ObjectStore, ObjectStoreError};
 use app::port::driving::registry::registry_token::RegistryToken;
-use app::use_case::assembly::Assembly;
+use app::use_case::assembly::{self, Assembly};
 use app::use_case::checks::jobs::IdentityTokens;
 use app::use_case::checks::owed_checks_relay::OwedChecksRelay;
 use app::use_case::checks::post_land_checks::PostLandChecksAdapters;
@@ -911,11 +912,13 @@ fn package_tarballs(
 /// Builds the relay that queues the checks of the owed-checks entries older than `owed`'s grace.
 fn owed_checks_relay(
     adapters: PostLandChecksAdapters,
+    marks: Arc<dyn CollectionMarks>,
     attempts: LandingAttempts,
     owed: &OwedChecksOptions,
 ) -> OwedChecksRelay<ServerEnvironment> {
-    OwedChecksRelay::new(
+    assembly::owed_checks_relay(
         adapters,
+        marks,
         attempts,
         Arc::new(ServerEnvironment::new("owed-checks relay")),
         Duration::from_secs(owed.owed_checks_grace_seconds),
@@ -1133,6 +1136,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
             definitions: Arc::new(TomlCheckDefinitions::new().map_err(Error::Definitions)?),
             owed: Arc::new(PostgresOwedChecks::new(&database)),
         },
+        Arc::new(PostgresCollectionMarks::new(&database)),
         LandingAttempts::new(options.landing.landing_attempts),
         &options.owed_checks,
     );
@@ -1464,6 +1468,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let owed_relay = owed_checks.map(|owed| {
         owed_checks_relay(
             assembly.post_land_checks_adapters(),
+            Arc::clone(&assembly.marks),
             assembly.attempts,
             owed,
         )
