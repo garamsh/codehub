@@ -21,13 +21,34 @@ lint:
 format:
 	cargo fmt --all --check
 
+# SHARD=<n>/<m> runs the n-th of m parts of the workspace tests (nextest's count partition), and the
+# doc tests go with the first part; empty, the whole set runs.
+SHARD ?=
+
 # Starts the check services (compose.yaml) and runs the workspace tests, without the e2e
 # package (the default nextest profile leaves it out), with the CODEHUB_TEST_* variables of
 # dev/test.env. A run that selects no test fails. The services stay up afterwards;
 # `make services-down` stops them.
 test: services
-	cargo nextest run --workspace --locked --no-tests=fail $(TEST_ARGS)
+	cargo nextest run --workspace --locked --no-tests=fail $(if $(SHARD),--partition count:$(SHARD)) $(TEST_ARGS)
+ifeq ($(filter-out 1/%,$(SHARD)),)
 	cargo test --doc --workspace --locked
+endif
+
+# How many tests the last run of `test` ran, read from the report nextest writes (.config/nextest.toml),
+# and how many it lists without a partition; `shards-add-up` fails unless the COUNTS of the shards add
+# up to LISTED.
+.PHONY: test-count test-listed shards-add-up
+test-count:
+	@grep -o -m1 'tests="[0-9]*"' "$(CARGO_TARGET_DIR)/nextest/default/junit.xml" | tr -dc '0-9\n'
+
+test-listed:
+	@cargo nextest list --workspace --locked --message-format json | jq '[."rust-suites"[].testcases[] | select(."filter-match".status == "matches")] | length'
+
+shards-add-up:
+	ran=0; for count in $(COUNTS); do ran=$$((ran + count)); done; \
+	echo "shards-add-up: the shards ran $$ran tests ($(COUNTS)); nextest lists $(LISTED)"; \
+	test "$$ran" -eq "$(LISTED)"
 
 # Builds the workspace without its default features, which only codehub's garam feature is
 # (ADR 0106), warnings denied, and runs codehub's own unit tests, among them the one that the grn
@@ -155,13 +176,22 @@ images:
 		test "$$user" != root; \
 	done
 
+# The one list of what `ci` runs. The ci workflow runs these targets in jobs that run at once, and
+# `ci-covered` fails where one of them is in none of RAN, the targets those jobs ran.
+CI_COMPILE := lint format build
+CI_TARGETS := $(CI_COMPILE) helm-check web test without-garam e2e e2e-web test-pg-modes loadtest-smoke
+
+.PHONY: ci-covered
+ci-covered:
+	@echo "ci-covered: make ci runs $(words $(CI_TARGETS)) targets ($(CI_TARGETS)); the jobs ran: $(RAN)"
+	@test -z "$(strip $(filter-out $(RAN),$(CI_TARGETS)))" || { echo "ci-covered: no job ran: $(filter-out $(RAN),$(CI_TARGETS))"; exit 1; }
+
 # The check services start while lint, format and build run: pulling their images and waiting for
 # them to be healthy takes as long as those three together and needs no compile, and the tests after
 # them need the services up. The three run one after another, in that order, in their own recipe.
 ci:
 	$(MAKE) -j2 services ci-compile
-	$(MAKE) helm-check
-	$(MAKE) web test without-garam e2e e2e-web test-pg-modes loadtest-smoke
+	$(MAKE) $(filter-out $(CI_COMPILE),$(CI_TARGETS))
 
 # Lints the chart (deploy/helm/codehub), renders it for each set of values in its ci/ directory and
 # reports how many sets and objects (a set that renders no object fails), then asserts what the
@@ -199,9 +229,7 @@ kind-faults-run:
 
 .PHONY: ci-compile
 ci-compile:
-	$(MAKE) lint
-	$(MAKE) format
-	$(MAKE) build
+	set -e; for target in $(CI_COMPILE); do $(MAKE) $$target; done
 
 # A fast local check, not the gate: `ci` stays the whole set. It lints the workspace, which only
 # re-lints the packages changed since the last run and their dependents, and runs the tests of the
