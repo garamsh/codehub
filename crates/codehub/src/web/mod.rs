@@ -11,7 +11,7 @@ use std::time::Duration;
 use clap::{Args, ValueEnum};
 use jwt_signer::{Signer, Transit};
 
-use crate::settings::{SignerKind, SignerMode, TransitOptions, select_transit, transit_session};
+use crate::signing::{SignerKind, SignerMode, TransitOptions, select_transit, transit_session};
 use crate::telemetry::TelemetryOptions;
 use crate::{Error, unix_now};
 
