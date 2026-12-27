@@ -1563,6 +1563,62 @@ fn refuses_the_login_role_without_its_issuer() {
 }
 
 #[test]
+fn refuses_a_login_issuer_that_is_more_than_an_https_origin() {
+    for issuer in [
+        "https://login.example.com/codehub",
+        "https://login.example.com/",
+        "https://login.example.com?tenant=a",
+        "http://login.example.com",
+    ] {
+        let set = format!("login.issuer={issuer}");
+        let refused = helm(&["-f", LOGIN, "--set", &set]).unwrap_err();
+        assert!(
+            refused.contains("login.issuer is") && refused.contains(issuer),
+            "{issuer}: {refused}"
+        );
+    }
+    // The control: an origin with a port renders.
+    assert!(
+        helm(&[
+            "-f",
+            LOGIN,
+            "--set",
+            "login.issuer=https://login.example.com:8443"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn gives_the_login_role_its_trusted_proxies_and_the_web_clients_redirect_uris_where_listed() {
+    let value = |objects: &[Value], name: &str| {
+        env(pod(objects, "Deployment", "codehub-login"), name)
+            .and_then(|entry| entry["value"].as_str())
+            .map(str::to_owned)
+    };
+    let none = render(&["-f", LOGIN]);
+    assert_eq!(value(&none, "CODEHUB_LOGIN_TRUSTED_PROXIES"), None);
+    assert_eq!(value(&none, "CODEHUB_LOGIN_WEB_REDIRECT_URIS"), None);
+
+    let listed = render(&[
+        "-f",
+        LOGIN,
+        "--set",
+        "login.trustedProxies={10.0.0.0/8,2001:db8::1}",
+        "--set",
+        "login.webRedirectUris={https://codehub.example.com/auth/callback}",
+    ]);
+    assert_eq!(
+        value(&listed, "CODEHUB_LOGIN_TRUSTED_PROXIES").as_deref(),
+        Some("10.0.0.0/8,2001:db8::1")
+    );
+    assert_eq!(
+        value(&listed, "CODEHUB_LOGIN_WEB_REDIRECT_URIS").as_deref(),
+        Some("https://codehub.example.com/auth/callback")
+    );
+}
+
+#[test]
 fn refuses_a_spiffe_runner_without_runner_apis_mtls_or_the_servers_spiffe_id() {
     for (set, refusal) in [
         (
@@ -1848,4 +1904,123 @@ fn refuses_a_metrics_port_that_the_role_already_serves_on() {
     }
     // The control: a port of its own renders, beside the mTLS port.
     assert!(helm(&["-f", RUNNER_SPIFFE, "--set", "metrics.port=9100"]).is_ok());
+}
+
+/// The web role on, sealing with a key file (ADR 0127).
+#[cfg(test)]
+const WEB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../deploy/helm/codehub/ci/web.yaml"
+);
+
+/// The paths the HTTPRoute sends to the web role (ADR 0127).
+#[cfg(test)]
+const WEB_PATHS: [&str; 4] = ["/", "/assets", "/auth", "/web/api"];
+
+#[test]
+fn runs_the_web_role_only_where_it_is_on_with_its_probes_on_the_metrics_port_and_its_routes() {
+    let off = render(&[]);
+    assert!(
+        off.iter().all(|o| o["metadata"]["name"] != "codehub-web"),
+        "the web role renders while it is off"
+    );
+    assert!(
+        backends(&off, "codehub")
+            .iter()
+            .all(|(_, backend, _)| backend != "codehub-web")
+    );
+
+    let objects = render(&["-f", WEB]);
+    let web = pod(&objects, "Deployment", "codehub-web");
+    let container = &web["containers"][0];
+    assert_eq!(container["args"][0], "web");
+    assert!(
+        container["envFrom"].is_null(),
+        "the web role reads the core's configuration"
+    );
+    let value = |name: &str| env(web, name).and_then(|entry| entry["value"].as_str());
+    assert_eq!(
+        value("CODEHUB_WEB_API_URL"),
+        Some(
+            format!(
+                "http://codehub-api:{}",
+                service_port(&objects, "codehub-api")
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(value("CODEHUB_METRICS_LISTEN"), Some("0.0.0.0:9090"));
+    assert_eq!(value("CODEHUB_WEB_KEY_FILE"), Some("/etc/codehub/web/key"));
+    assert_eq!(env(web, "CODEHUB_POSTGRES_URL"), None);
+    for probe in ["startupProbe", "livenessProbe", "readinessProbe"] {
+        assert_eq!(container[probe]["httpGet"]["port"], "metrics", "{probe}");
+    }
+    assert!(
+        mounts(web).contains(&("web-key".to_owned(), true, "/etc/codehub/web".to_owned())),
+        "{:?}",
+        mounts(web)
+    );
+    assert_eq!(web["automountServiceAccountToken"], false);
+    assert_eq!(service_port(&objects, "codehub-web"), 8070);
+
+    let routed = backends(&objects, "codehub");
+    for path in WEB_PATHS {
+        assert!(
+            routed.contains(&(path.to_owned(), "codehub-web".to_owned(), 8070)),
+            "{path}: {routed:?}"
+        );
+    }
+    // The control: the API's routes stay where they were.
+    assert!(routed.contains(&(
+        "/v1/".to_owned(),
+        "codehub-api".to_owned(),
+        service_port(&objects, "codehub-api")
+    )));
+}
+
+#[test]
+fn refuses_the_web_role_without_a_metrics_port_or_with_a_key_beside_transit() {
+    assert!(helm(&["-f", WEB]).is_ok());
+
+    let refused = helm(&["-f", WEB, "--set", "metrics.port="]).unwrap_err();
+    assert!(
+        refused.contains("web: metrics.port is required"),
+        "{refused}"
+    );
+    let refused = helm(&["-f", WEB, "--set", "web.sealer=transit"]).unwrap_err();
+    assert!(
+        refused.contains("web.keySecret goes with web.sealer=file"),
+        "{refused}"
+    );
+    // Without the web role, an empty metrics.port renders.
+    assert!(helm(&["--set", "metrics.port="]).is_ok());
+}
+
+#[test]
+fn seals_the_web_session_in_transit_under_the_service_account_with_no_key_mounted() {
+    let objects = render(&[
+        "-f",
+        WEB,
+        "--set",
+        "web.sealer=transit",
+        "--set",
+        "web.keySecret.name=",
+        "--set",
+        "web.transitRole=codehub-web",
+        "--set",
+        "transit.addr=https://openbao.example.com",
+    ]);
+    let web = pod(&objects, "Deployment", "codehub-web");
+    let value = |name: &str| env(web, name).and_then(|entry| entry["value"].as_str());
+    assert_eq!(value("CODEHUB_WEB_SEALER"), Some("transit"));
+    assert_eq!(value("CODEHUB_WEB_TRANSIT_KEY"), Some("codehub-web"));
+    assert_eq!(value("CODEHUB_TRANSIT_ROLE"), Some("codehub-web"));
+    assert_eq!(value("CODEHUB_WEB_KEY_FILE"), None);
+    assert_eq!(web["automountServiceAccountToken"], true);
+    assert_eq!(web["serviceAccountName"], "codehub-api");
+    assert!(
+        mounts(web).iter().all(|(name, _, _)| name != "web-key"),
+        "{:?}",
+        mounts(web)
+    );
 }

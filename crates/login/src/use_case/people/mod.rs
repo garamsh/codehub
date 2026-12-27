@@ -2,16 +2,16 @@
 
 use std::sync::Arc;
 
-use crate::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+use crate::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 use crate::domain::people::invitation::Invitation;
 use crate::domain::people::person::{Person, PersonName};
 use crate::domain::people::recovery_code::{RECOVERY_CODES, RecoveryCode, hash_presented};
 use crate::domain::people::session::SessionStart;
-use crate::domain::provider::device::Decision;
+use crate::domain::provider::device::{Decision, DeviceRequest};
 use crate::domain::provider::id::Subject;
 use crate::domain::provider::secret::{Secret, SecretHash};
 use crate::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
-use crate::port::driving::people::accounts::{Accepted, People, PeopleError};
+use crate::port::driving::people::accounts::{Accepted, People, PeopleError, SignedIn};
 use crate::port::driving::provider::device_flow::{DeviceDecisionError, DeviceFlow};
 use crate::use_case::provider::{random, unix_millis};
 
@@ -75,6 +75,7 @@ impl Accounts {
     async fn person_of(&self, session: &str, now: i64) -> Result<Person, PeopleError> {
         self.signed_in(session, now)
             .await?
+            .map(|signed_in| signed_in.person)
             .ok_or(PeopleError::NotSignedIn)
     }
 
@@ -93,6 +94,7 @@ impl Accounts {
         let token = Secret::from_random(random().ok_or(PeopleError::Entropy)?);
         let start = SessionStart {
             token: token.hash(),
+            authenticated_at: now,
             expires_at: now + i64::from(self.settings.session_lifetime),
         };
         Ok((token, start))
@@ -115,6 +117,44 @@ impl Accounts {
         } else {
             Err(PeopleError::TooManyAttempts)
         }
+    }
+}
+
+/// How long the first admin's invitation may be accepted, in seconds: whoever ran the command
+/// opens it right away.
+const FIRST_ADMIN_INVITATION_LIFETIME: u32 = 3_600;
+
+/// Invites an admin called `name` on the operator's behalf, whom no session names, and keeps the
+/// invitation in `store`: its token, handed out once, valid for an hour from `now`. Whether there
+/// is an admin already does not matter, since an operator who lost every admin's sign-in needs it
+/// too (issue #618).
+///
+/// # Errors
+///
+/// [`PeopleError::InvalidName`], [`PeopleError::Entropy`] or [`PeopleError::Store`].
+pub async fn invite_admin_as_operator(
+    store: &dyn PeopleStore,
+    name: &str,
+    now: i64,
+) -> Result<Secret, PeopleError> {
+    let name: PersonName = name.parse().map_err(PeopleError::InvalidName)?;
+    let token = Secret::from_random(random().ok_or(PeopleError::Entropy)?);
+    let invitation = Invitation {
+        token: token.hash(),
+        name,
+        admin: true,
+        invited_by: None,
+        expires_at: now + i64::from(FIRST_ADMIN_INVITATION_LIFETIME),
+    };
+    // An invitation no person made is refused for no inviter's standing.
+    if store
+        .put_invitation(&invitation, now)
+        .await
+        .map_err(PeopleError::Store)?
+    {
+        Ok(token)
+    } else {
+        Err(PeopleError::NotSignedIn)
     }
 }
 
@@ -191,7 +231,7 @@ impl People for Accounts {
     async fn recover(
         &self,
         code: &str,
-        source: RecoverySource,
+        source: RequestSource,
         now: i64,
     ) -> Result<Secret, PeopleError> {
         let key = AttemptKey::recovery(source);
@@ -225,13 +265,16 @@ impl People for Accounts {
         Ok(codes)
     }
 
-    async fn signed_in(&self, session: &str, now: i64) -> Result<Option<Person>, PeopleError> {
+    async fn signed_in(&self, session: &str, now: i64) -> Result<Option<SignedIn>, PeopleError> {
         let kept = self
             .store
             .session(&SecretHash::of(session), now)
             .await
             .map_err(PeopleError::Store)?;
-        Ok(kept.map(|(_, person)| person))
+        Ok(kept.map(|(session, person)| SignedIn {
+            person,
+            authenticated_at: session.authenticated_at,
+        }))
     }
 
     async fn sign_out(&self, session: &str) -> Result<(), PeopleError> {
@@ -239,6 +282,29 @@ impl People for Accounts {
             .end_session(&SecretHash::of(session))
             .await
             .map_err(PeopleError::Store)
+    }
+
+    async fn device_request(
+        &self,
+        session: &str,
+        user_code: &str,
+        now: i64,
+    ) -> Result<DeviceRequest, PeopleError> {
+        let person = self.person_of(session, now).await?;
+        let key = AttemptKey::user_code(&person.subject);
+        self.admit(&key, self.settings.user_code_attempts, now)
+            .await?;
+        match self.devices.pending(user_code, now).await {
+            Ok(request) => {
+                // As for a decision: a withdrawal that fails leaves the limit one tighter.
+                drop(self.store.withdraw_attempt(&key, now).await);
+                Ok(request)
+            }
+            Err(DeviceDecisionError::UnknownCode) => Err(PeopleError::UnknownCode),
+            Err(DeviceDecisionError::Store(error)) => Err(PeopleError::Store(
+                PeopleStoreError::Unavailable(error.to_string()),
+            )),
+        }
     }
 
     async fn decide_device(

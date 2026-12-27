@@ -4,26 +4,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use login::domain::passkey::relying_party::RelyingParty;
-use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+use login::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 use login::domain::people::invitation::Invitation;
-use login::domain::people::person::Person;
+use login::domain::people::person::{Person, PersonName};
 use login::domain::people::recovery_code::hash_presented;
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::client::{Client, Clients};
-use login::domain::provider::device::{Decision, DeviceAuthorization};
+use login::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest};
 use login::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use login::domain::provider::id::{GrantId, ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::domain::provider::user_code::UserCode;
 use login::port::driven::passkey::passkey_store::PasskeyStore;
 use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
+use login::port::driven::provider::directory::{Directory, DirectoryError};
 use login::port::driven::provider::grant_store::{CodeRedemption, GrantStore, GrantStoreError};
-use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
 use login::port::driving::people::accounts::People;
 use login::use_case::passkey::{PasskeySettings, Passkeys};
 use login::use_case::people::{Accounts, PeopleSettings};
-use login::use_case::provider::{IntrospectionClient, Lifetimes, Provider, ProviderSettings};
-use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingAccessTokenSigning};
+use login::use_case::provider::{
+    DEVICE_STARTS, IntrospectionClient, Lifetimes, Provider, ProviderSettings,
+};
+use login_adapter_memory::{MemoryGrantStore, MemoryPeopleStore, RecordingTokenSigning};
 
 /// The issuer every test's provider is.
 pub const ISSUER: &str = "https://login.example.com";
@@ -47,13 +49,13 @@ pub const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 pub const NOW: i64 = 1_800_000_000;
 
 /// A provider over in-memory adapters, the signer, to read what it signed, and the people store
-/// it reads suspensions from, to keep people in.
+/// it reads people from, to keep people in.
 pub struct Harness {
     /// The provider.
     pub provider: Provider,
     /// The signer it signs with.
-    pub signing: Arc<RecordingAccessTokenSigning>,
-    /// The people store it reads suspensions from.
+    pub signing: Arc<RecordingTokenSigning>,
+    /// The people store it reads people from.
     pub people: Arc<MemoryPeopleStore>,
 }
 
@@ -92,6 +94,7 @@ pub fn settings() -> ProviderSettings {
         introspection: IntrospectionClient::new(INTROSPECTION.0.parse().unwrap(), INTROSPECTION.1),
         verification_uri: format!("{ISSUER}/device"),
         lifetimes: Lifetimes::default(),
+        device_starts: DEVICE_STARTS,
     }
 }
 
@@ -115,7 +118,7 @@ pub fn harness_with(slip: Slip) -> Harness {
 #[cfg(test)]
 fn harness_over(store: Arc<dyn GrantStore>) -> Harness {
     let people = Arc::new(MemoryPeopleStore::new(Arc::new(MemoryGrantStore::new())));
-    let signing = Arc::new(RecordingAccessTokenSigning::new());
+    let signing = Arc::new(RecordingTokenSigning::new());
     Harness {
         provider: Provider::new(store, signing.clone(), people.clone(), settings()),
         signing,
@@ -123,25 +126,32 @@ fn harness_over(store: Arc<dyn GrantStore>) -> Harness {
     }
 }
 
-/// A provider with [`settings`] over in-memory adapters, reading whether a person is suspended
-/// from `suspensions`.
+/// A provider with [`settings`] over in-memory adapters, reading people from `directory`.
 #[cfg(test)]
-pub fn harness_reading(suspensions: Arc<dyn Suspensions>) -> Provider {
+pub fn harness_reading(directory: Arc<dyn Directory>) -> Provider {
     Provider::new(
         Arc::new(MemoryGrantStore::new()),
-        Arc::new(RecordingAccessTokenSigning::new()),
-        suspensions,
+        Arc::new(RecordingTokenSigning::new()),
+        directory,
         settings(),
     )
 }
 
-/// Suspensions that cannot be read.
-pub struct UnreadableSuspensions;
+/// People who cannot be read; every attempt is admitted.
+pub struct UnreadableDirectory;
 
 #[async_trait::async_trait]
-impl Suspensions for UnreadableSuspensions {
-    async fn suspended(&self, _: &Subject) -> Result<bool, SuspensionsError> {
-        Err(SuspensionsError("the people store is down".to_owned()))
+impl Directory for UnreadableDirectory {
+    async fn suspended(&self, _: &Subject) -> Result<bool, DirectoryError> {
+        Err(DirectoryError("the people store is down".to_owned()))
+    }
+
+    async fn name(&self, _: &Subject) -> Result<Option<PersonName>, DirectoryError> {
+        Err(DirectoryError("the people store is down".to_owned()))
+    }
+
+    async fn admit(&self, _: &AttemptKey, _: AttemptLimit, _: i64) -> Result<bool, DirectoryError> {
+        Ok(true)
     }
 }
 
@@ -183,6 +193,16 @@ impl GrantStore for Interposed {
     ) -> Result<(), GrantStoreError> {
         self.inner
             .put_device_authorization(authorization, now)
+            .await
+    }
+
+    async fn pending_device_authorization(
+        &self,
+        user_code: &UserCode,
+        now: i64,
+    ) -> Result<Option<DeviceRequest>, GrantStoreError> {
+        self.inner
+            .pending_device_authorization(user_code, now)
             .await
     }
 
@@ -314,8 +334,18 @@ pub fn subject(seed: u8) -> Subject {
 ///
 /// Where `address` is not an IP address.
 #[cfg(test)]
-pub fn source(address: &str) -> RecoverySource {
-    RecoverySource::from(address.parse::<std::net::IpAddr>().unwrap())
+pub fn source(address: &str) -> RequestSource {
+    RequestSource::from(address.parse::<std::net::IpAddr>().unwrap())
+}
+
+/// Where every request of a test comes from that tries no other.
+///
+/// # Panics
+///
+/// Never.
+#[cfg(test)]
+pub fn here() -> RequestSource {
+    source("192.0.2.7")
 }
 
 /// The recovery code of the admin in [`people`].
@@ -344,7 +374,7 @@ pub async fn people() -> PeopleHarness {
 }
 
 /// [`people`], with the use cases over the store `wrap` makes of the in-memory one; the provider
-/// reads suspensions from the in-memory one, which revokes grants in the provider's store.
+/// reads people from the in-memory one, which revokes grants in the provider's store.
 ///
 /// # Panics
 ///
@@ -368,7 +398,7 @@ pub async fn people_over(
         .unwrap();
     let provider = Arc::new(Provider::new(
         grants,
-        Arc::new(RecordingAccessTokenSigning::new()),
+        Arc::new(RecordingTokenSigning::new()),
         memory.clone(),
         settings(),
     ));

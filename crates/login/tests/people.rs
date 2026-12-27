@@ -8,7 +8,7 @@ pub mod common;
 use std::sync::Arc;
 
 use common::{
-    ADMIN_CODE, CHALLENGE, INTROSPECTION, NOW, REDIRECT_URI, VERIFIER, people, people_over,
+    ADMIN_CODE, CHALLENGE, INTROSPECTION, NOW, REDIRECT_URI, VERIFIER, here, people, people_over,
     people_where_the_admin_is_suspended_on_reading, source, subject,
 };
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
@@ -18,13 +18,13 @@ use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
-use login::port::driven::provider::suspensions::Suspensions;
-use login::port::driving::people::accounts::{People, PeopleError};
+use login::port::driven::provider::directory::Directory;
+use login::port::driving::people::accounts::{People, PeopleError, SignedIn};
 use login::port::driving::provider::authorization_flow::{AuthorizationFlow, AuthorizationRequest};
 use login::port::driving::provider::device_flow::DeviceFlow;
 use login::port::driving::provider::introspection::{Introspected, Introspection};
 use login::port::driving::provider::tokens::{TokenError, TokenRequest, Tokens};
-use login::use_case::people::PeopleSettings;
+use login::use_case::people::{PeopleSettings, invite_admin_as_operator};
 
 /// A week, the default lifetime of an invitation.
 const WEEK: i64 = 7 * 24 * 3_600;
@@ -57,7 +57,10 @@ async fn an_admins_invitation_is_accepted_once_by_a_new_signed_in_person() {
             .signed_in(accepted.session.as_str(), NOW + 2)
             .await
             .unwrap(),
-        Some(accepted.person.clone())
+        Some(SignedIn {
+            person: accepted.person.clone(),
+            authenticated_at: Some(NOW + 1),
+        })
     );
 
     assert_eq!(
@@ -134,7 +137,10 @@ async fn a_recovery_code_signs_in_once_and_new_codes_replace_the_old() {
         .unwrap();
     assert_eq!(
         accounts.signed_in(session.as_str(), NOW).await.unwrap(),
-        Some(ada.person.clone())
+        Some(SignedIn {
+            person: ada.person.clone(),
+            authenticated_at: Some(NOW),
+        })
     );
     assert_eq!(
         accounts
@@ -347,7 +353,7 @@ async fn a_recovery_answers_its_session_where_a_withdrawal_would_fail() {
             .signed_in(session.as_str(), NOW + 1)
             .await
             .unwrap()
-            .map(|person| person.subject),
+            .map(|signed_in| signed_in.person.subject),
         Some(subject(9))
     );
 }
@@ -357,7 +363,11 @@ async fn a_device_decision_is_answered_as_made_where_a_withdrawal_would_fail() {
     let harness = people_over(|store| Arc::new(FailingWithdrawals(store))).await;
     let accounts = &harness.accounts;
     let admin = admin(accounts, "10.0.0.1", NOW).await;
-    let started = harness.provider.start("ch", None, NOW).await.unwrap();
+    let started = harness
+        .provider
+        .start("ch", None, here(), NOW)
+        .await
+        .unwrap();
     let user_code = started.user_code.to_string();
 
     assert_eq!(
@@ -409,8 +419,8 @@ async fn a_signed_in_person_approves_a_user_code_for_tokens_that_name_them() {
     let admin = admin(accounts, "10.0.0.1", NOW).await;
     let invitation = accounts.invite(&admin, "Ada", false, NOW).await.unwrap();
     let ada = accounts.accept(invitation.as_str(), NOW).await.unwrap();
-    let approved = provider.start("ch", None, NOW).await.unwrap();
-    let denied = provider.start("ch", None, NOW).await.unwrap();
+    let approved = provider.start("ch", None, here(), NOW).await.unwrap();
+    let denied = provider.start("ch", None, here(), NOW).await.unwrap();
 
     accounts
         .decide_device(
@@ -461,8 +471,8 @@ async fn a_success_at_a_user_code_leaves_the_failures_before_it_counted() {
     let accounts = &harness.accounts;
     let provider = &harness.provider;
     let admin = admin(accounts, "10.0.0.1", NOW).await;
-    let first = provider.start("ch", None, NOW).await.unwrap();
-    let second = provider.start("ch", None, NOW).await.unwrap();
+    let first = provider.start("ch", None, here(), NOW).await.unwrap();
+    let second = provider.start("ch", None, here(), NOW).await.unwrap();
 
     for _ in 0..4 {
         assert_eq!(
@@ -528,7 +538,7 @@ async fn a_suspended_person_is_refused_sessions_codes_device_decisions_invitatio
         .await
         .unwrap();
     let device = provider
-        .start("ch", Some("openid offline_access"), NOW)
+        .start("ch", Some("openid offline_access"), here(), NOW)
         .await
         .unwrap();
     accounts
@@ -571,7 +581,7 @@ async fn a_suspended_person_is_refused_sessions_codes_device_decisions_invitatio
             NOW + 31,
         )
     };
-    let later = provider.start("ch", None, NOW).await.unwrap();
+    let later = provider.start("ch", None, here(), NOW).await.unwrap();
 
     accounts
         .suspend(&admin, &ada.person.subject, NOW + 20)
@@ -631,7 +641,7 @@ async fn a_suspended_persons_approved_device_code_and_authorization_code_issue_n
     let admin = admin(accounts, "10.0.0.1", NOW).await;
     let invitation = accounts.invite(&admin, "Ada", false, NOW).await.unwrap();
     let ada = accounts.accept(invitation.as_str(), NOW).await.unwrap();
-    let device = provider.start("ch", None, NOW).await.unwrap();
+    let device = provider.start("ch", None, here(), NOW).await.unwrap();
     accounts
         .decide_device(
             ada.session.as_str(),
@@ -650,10 +660,11 @@ async fn a_suspended_persons_approved_device_code_and_authorization_code_issue_n
             state: None,
             code_challenge: Some(CHALLENGE),
             code_challenge_method: Some("S256"),
+            ..AuthorizationRequest::default()
         })
         .unwrap();
     let approved = provider
-        .approve(checked, ada.person.subject, NOW)
+        .approve(checked, ada.person.subject, None, NOW)
         .await
         .unwrap();
 
@@ -725,6 +736,7 @@ async fn only_a_signed_in_admin_suspends_or_unsuspends_and_only_a_kept_person() 
         .await
         .unwrap()
         .unwrap()
+        .person
         .subject;
 
     assert_eq!(
@@ -761,4 +773,113 @@ async fn only_a_signed_in_admin_suspends_or_unsuspends_and_only_a_kept_person() 
             .unwrap()
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn a_device_request_names_the_client_and_scope_of_a_pending_code_alone() {
+    let harness = people().await;
+    let accounts = &harness.accounts;
+    let admin = admin(accounts, "10.0.0.1", NOW).await;
+    let started = harness
+        .provider
+        .start("ch", Some("openid offline_access"), here(), NOW)
+        .await
+        .unwrap();
+    let typed = started.user_code.to_string().to_lowercase();
+
+    let request = accounts.device_request(&admin, &typed, NOW).await.unwrap();
+    assert_eq!(request.user_code, started.user_code);
+    assert_eq!(request.client_id.as_str(), "ch");
+    assert_eq!(request.scope.to_string(), "openid offline_access");
+    assert_eq!(
+        accounts
+            .device_request("no-such-session", &typed, NOW)
+            .await,
+        Err(PeopleError::NotSignedIn)
+    );
+
+    // Once decided, or past its lifetime, a code names no request.
+    let expiring = harness
+        .provider
+        .start("ch", None, here(), NOW)
+        .await
+        .unwrap();
+    accounts
+        .decide_device(&admin, &typed, false, NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts.device_request(&admin, &typed, NOW).await,
+        Err(PeopleError::UnknownCode)
+    );
+    assert_eq!(
+        accounts
+            .device_request(
+                &admin,
+                &expiring.user_code.to_string(),
+                NOW + i64::from(expiring.expires_in)
+            )
+            .await,
+        Err(PeopleError::UnknownCode)
+    );
+}
+
+#[tokio::test]
+async fn a_device_request_for_an_unknown_code_counts_against_the_persons_limit_and_a_known_one_does_not()
+ {
+    let harness = people().await;
+    let accounts = &harness.accounts;
+    let admin = admin(accounts, "10.0.0.1", NOW).await;
+    let started = harness
+        .provider
+        .start("ch", None, here(), NOW)
+        .await
+        .unwrap();
+    let code = started.user_code.to_string();
+
+    for _ in 0..4 {
+        assert_eq!(
+            accounts.device_request(&admin, "BCDF-GHJK", NOW).await,
+            Err(PeopleError::UnknownCode)
+        );
+    }
+    for _ in 0..3 {
+        assert!(accounts.device_request(&admin, &code, NOW).await.is_ok());
+    }
+    assert_eq!(
+        accounts.device_request(&admin, "BCDF-GHJK", NOW).await,
+        Err(PeopleError::UnknownCode)
+    );
+
+    assert_eq!(
+        accounts.device_request(&admin, &code, NOW).await,
+        Err(PeopleError::TooManyAttempts)
+    );
+}
+
+#[tokio::test]
+async fn the_operators_invitation_makes_an_admin_once_within_an_hour_beside_another_admin() {
+    // The harness holds an admin already.
+    let harness = people().await;
+    let store = harness.people.as_ref();
+    let used = invite_admin_as_operator(store, "Ada", NOW).await.unwrap();
+    let late = invite_admin_as_operator(store, "Bob", NOW).await.unwrap();
+
+    let accepted = harness
+        .accounts
+        .accept(used.as_str(), NOW + 3_599)
+        .await
+        .unwrap();
+    assert!(accepted.person.admin);
+    assert_eq!(accepted.person.name.as_str(), "Ada");
+    for token in [&used, &late] {
+        assert_eq!(
+            harness.accounts.accept(token.as_str(), NOW + 3_600).await,
+            Err(PeopleError::UnknownInvitation)
+        );
+    }
+    assert!(matches!(
+        invite_admin_as_operator(store, "", NOW).await,
+        Err(PeopleError::InvalidName(_))
+    ));
 }
