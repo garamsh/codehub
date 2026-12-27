@@ -637,7 +637,10 @@ pub async fn an_outside_too_slow_for_its_limit_refuses_within_one_round<H: Deplo
     let outside = Outside::over(&harness, None);
     outside.slow.store(SLOW, Ordering::SeqCst);
     let service = over(&harness, harness.landings(), outside.clone()).with_outside_limit(LIMIT);
-    let refused = land_as(&service, &repo, &ada, "work", None).await;
+    // Longer than either part takes, so that a landing that asks for ever fails the test.
+    let ends = round * 8;
+    let landing = land_as(&service, &repo, &ada, "work", None);
+    let refused = tokio::time::timeout(ends, landing).await.unwrap();
     assert_eq!(refused, Err(LandError::AnswersTooOld));
     let asked = outside.asked.load(Ordering::SeqCst);
     assert!(asked <= 1 + paths, "{asked}");
@@ -670,7 +673,8 @@ pub async fn an_outside_too_slow_for_its_limit_refuses_within_one_round<H: Deplo
         let landed = land_as(&service, &repo, &ada, "other", None).await;
         (landed, slowed.lock().unwrap().unwrap().elapsed())
     };
-    let (refused, (landed, waited)) = futures_util::future::join(slow, other).await;
+    let both = futures_util::future::join(slow, other);
+    let (refused, (landed, waited)) = tokio::time::timeout(ends, both).await.unwrap();
     assert_eq!(refused, Err(LandError::AnswersTooOld));
     assert_eq!(landed.map(|landed| landed.position), Ok(1));
     assert!(waited < round * 2, "{waited:?}");
