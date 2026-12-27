@@ -209,7 +209,7 @@ pub fn harness_of(signer: Arc<dyn Signer>, bounds: Bounds, trusted: TrustedProxi
         PeopleSettings::default(),
     ));
     let passkeys = Arc::new(Passkeys::new(
-        Arc::new(MemoryPasskeyStore::new()),
+        Arc::new(MemoryPasskeyStore::new(people.clone())),
         people.clone(),
         PasskeySettings::new(relying_party.clone()),
     ));
@@ -223,7 +223,8 @@ pub fn harness_of(signer: Arc<dyn Signer>, bounds: Bounds, trusted: TrustedProxi
         tokens: provider.clone(),
         introspection: provider.clone(),
         people: accounts,
-        passkeys,
+        passkeys: passkeys.clone(),
+        own_passkeys: passkeys,
         relying_party,
         trusted_proxies: trusted,
         signer,

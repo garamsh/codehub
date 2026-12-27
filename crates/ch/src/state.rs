@@ -2,15 +2,26 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::failure::Failure;
+
+/// How long to wait for another `ch` to let go of the state, longer than a renewal may take.
+const LOCK_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long to wait between two tries for the lock.
+const LOCK_PAUSE: Duration = Duration::from_millis(50);
+
+/// How long before the token expires it is renewed, in seconds, so that it lasts the calls made
+/// with it.
+const RENEWED_BEFORE: u64 = 60;
 
 /// An `<org>/<repo>` pair.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,9 +87,44 @@ pub struct State {
     /// The access token `ch login` stored; absent where the state was made with a token source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// What renews the token; absent where the issuer gave no refresh token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<Refresh>,
     /// The repository `use` selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<RepositoryRef>,
+}
+
+/// What renews the stored token (RFC 6749, section 6). Its `Debug` leaves the refresh token out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refresh {
+    /// The token endpoint of the issuer logged in at.
+    pub token_endpoint: String,
+    /// The client logged in as.
+    pub client_id: String,
+    /// The refresh token. An issuer may take each once, and revoke the login where one comes
+    /// twice.
+    pub refresh_token: String,
+    /// When the stored access token expires, in seconds since 1970.
+    pub expires_at: u64,
+}
+
+impl fmt::Debug for Refresh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Refresh")
+            .field("token_endpoint", &self.token_endpoint)
+            .field("client_id", &self.client_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Refresh {
+    /// Whether the access token is to be renewed at `now`.
+    #[must_use]
+    pub fn is_due(&self, now: u64) -> bool {
+        self.expires_at <= now.saturating_add(RENEWED_BEFORE)
+    }
 }
 
 /// Where the state file is: `$XDG_CONFIG_HOME/ch/state.json`, else `$HOME/.config/ch/state.json`.
@@ -133,23 +179,63 @@ impl StateFile {
             .ok_or_else(|| Failure::NotLoggedIn("not logged in; run `ch login`".to_owned()))
     }
 
-    /// Writes `state`, readable by the user only.
+    /// Takes the state for writing, waiting for another `ch` that has it. Whoever writes the state
+    /// reads it again first, so that no run undoes what another wrote: a refresh token written
+    /// back after another run used it would have the issuer revoke the login.
     ///
     /// # Errors
     ///
-    /// Fails where the directory or the file cannot be written.
-    pub fn save(&self, state: &State) -> Result<(), Failure> {
-        let text = serde_json::to_string(state).map_err(|error| self.failure(&error))?;
-        self.write(&text).map_err(|error| self.failure(&error))
+    /// Fails where the lock file beside the state cannot be opened or locked, or another `ch`
+    /// keeps the state for a minute.
+    pub async fn lock(&self) -> Result<StateLock<'_>, Failure> {
+        let path = self.path.with_extension("json.lock");
+        let file = self
+            .open_lock(&path)
+            .map_err(|error| Failure::Other(format!("{}: {error}", path.display())))?;
+        let mut waited = Duration::ZERO;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(StateLock {
+                        state: self,
+                        _file: file,
+                    });
+                }
+                Err(TryLockError::WouldBlock) if waited < LOCK_LIMIT => {
+                    tokio::time::sleep(LOCK_PAUSE).await;
+                    waited += LOCK_PAUSE;
+                }
+                Err(error) => {
+                    return Err(Failure::Other(format!("{}: {error}", path.display())));
+                }
+            }
+        }
+    }
+
+    /// The lock file at `path`, made where it is not there. It is never removed: a run that locked
+    /// one removed would not keep out a run that made the next.
+    fn open_lock(&self, path: &Path) -> io::Result<File> {
+        self.make_directory()?;
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+    }
+
+    fn make_directory(&self) -> io::Result<()> {
+        match self.path.parent() {
+            Some(directory) => DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(directory),
+            None => Ok(()),
+        }
     }
 
     fn write(&self, text: &str) -> io::Result<()> {
-        if let Some(directory) = self.path.parent() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(directory)?;
-        }
+        self.make_directory()?;
         // A file is created whole and renamed, so it is never seen with another mode.
         let staging = self.path.with_extension("json.tmp");
         remove_if_present(&staging)?;
@@ -165,6 +251,27 @@ impl StateFile {
 
     fn failure(&self, error: &dyn fmt::Display) -> Failure {
         Failure::Other(format!("{}: {error}", self.path.display()))
+    }
+}
+
+/// The state taken for writing, until this is dropped.
+pub struct StateLock<'a> {
+    state: &'a StateFile,
+    /// Closing it lets go of the lock.
+    _file: File,
+}
+
+impl StateLock<'_> {
+    /// Writes `state`, readable by the user only.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the directory or the file cannot be written.
+    pub fn save(&self, state: &State) -> Result<(), Failure> {
+        let text = serde_json::to_string(state).map_err(|error| self.state.failure(&error))?;
+        self.state
+            .write(&text)
+            .map_err(|error| self.state.failure(&error))
     }
 }
 
@@ -216,21 +323,37 @@ mod tests {
         assert_eq!(path(None, None), None);
     }
 
-    #[test]
-    fn writes_a_private_file_in_a_private_directory() {
+    #[tokio::test]
+    async fn writes_private_files_in_a_private_directory() {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("ch-state-{}", std::process::id()));
         let file = StateFile::at(root.join("ch").join("state.json"));
         let state = State {
             server: "http://s".to_owned(),
             token: Some("t".to_owned()),
+            refresh: None,
             repository: None,
         };
-        file.save(&state).unwrap();
-        file.save(&state).unwrap();
+        let lock = file.lock().await.unwrap();
+        lock.save(&state).unwrap();
+        lock.save(&state).unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&root.join("ch")), 0o700);
         assert_eq!(mode(&root.join("ch").join("state.json")), 0o600);
+        assert_eq!(mode(&root.join("ch").join("state.json.lock")), 0o600);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_token_is_renewed_from_a_minute_before_it_expires() {
+        let refresh = Refresh {
+            token_endpoint: "http://i/token".to_owned(),
+            client_id: "ch".to_owned(),
+            refresh_token: "hidden".to_owned(),
+            expires_at: 1_000,
+        };
+        assert!(!refresh.is_due(939));
+        assert!(refresh.is_due(940));
+        assert!(!format!("{refresh:?}").contains("hidden"));
     }
 }

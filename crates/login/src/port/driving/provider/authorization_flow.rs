@@ -132,23 +132,19 @@ impl Prompt {
 
 impl CheckedAuthorization {
     /// Whether a person who signed in at `authenticated_at`, `None` where that is not known, may
-    /// answer the request at `now` without signing in again. Where they were sent to sign in for
-    /// this request at `sent_at`, only a sign-in since then will do, and it does whatever the
-    /// `prompt` and `max_age` that sent them, so that they are sent once.
+    /// answer the request at `now` without signing in again. A sign-in that `is_for_this` request
+    /// answers whatever its `prompt` and `max_age`, so that they are sent to sign in once.
     #[must_use]
     pub fn takes_sign_in_at(
         &self,
         authenticated_at: Option<i64>,
-        sent_at: Option<i64>,
+        is_for_this: bool,
         now: i64,
     ) -> bool {
-        if let Some(sent_at) = sent_at {
-            return authenticated_at.is_some_and(|at| at >= sent_at);
-        }
         let is_recent = self.max_age.is_none_or(|max_age| {
             authenticated_at.is_some_and(|at| now.saturating_sub(at) <= i64::from(max_age))
         });
-        self.prompt != Prompt::SignIn && is_recent
+        is_for_this || (self.prompt != Prompt::SignIn && is_recent)
     }
 }
 
@@ -327,19 +323,18 @@ mod tests {
             max_age,
         };
         let any = checked(Prompt::AsNeeded, None);
-        assert!(any.takes_sign_in_at(Some(1), None, 1_000));
-        assert!(any.takes_sign_in_at(None, None, 1_000));
+        assert!(any.takes_sign_in_at(Some(1), false, 1_000));
+        assert!(any.takes_sign_in_at(None, false, 1_000));
 
         let recent = checked(Prompt::AsNeeded, Some(60));
-        assert!(recent.takes_sign_in_at(Some(940), None, 1_000));
-        assert!(!recent.takes_sign_in_at(Some(939), None, 1_000));
-        assert!(!recent.takes_sign_in_at(None, None, 1_000));
+        assert!(recent.takes_sign_in_at(Some(940), false, 1_000));
+        assert!(!recent.takes_sign_in_at(Some(939), false, 1_000));
+        assert!(!recent.takes_sign_in_at(None, false, 1_000));
 
         let again = checked(Prompt::SignIn, None);
-        assert!(!again.takes_sign_in_at(Some(1_000), None, 1_000));
-        // Sent to sign in at 990, a sign-in since then answers and one before it does not.
-        assert!(again.takes_sign_in_at(Some(990), Some(990), 1_000));
-        assert!(!again.takes_sign_in_at(Some(989), Some(990), 1_000));
-        assert!(!again.takes_sign_in_at(None, Some(990), 1_000));
+        assert!(!again.takes_sign_in_at(Some(1_000), false, 1_000));
+        // A sign-in for this very request answers either.
+        assert!(again.takes_sign_in_at(Some(1_000), true, 1_000));
+        assert!(recent.takes_sign_in_at(Some(939), true, 1_000));
     }
 }

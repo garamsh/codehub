@@ -23,14 +23,9 @@ use crate::pages::{content_security_policy, escape, failed, page, see_other};
 use crate::sign_in::{Next, bad_form, session};
 use crate::{AUTHORIZATION_PATH, LoginRoutes};
 
-/// The parameter that says when the module sent the person to sign in for the request, so that the
-/// sign-in that answers its `prompt` or `max_age` is told from an earlier one. It is the module's
-/// own; a client that sends it changes only what it asked itself.
-pub(crate) const SENT_AT: &str = "signed_in_since";
-
 /// The parameters carried through the sign-in and the page: those the module reads. Any other is
 /// ignored (RFC 6749, section 3.1).
-const PARAMETERS: [&str; 14] = [
+const PARAMETERS: [&str; 13] = [
     "response_type",
     "client_id",
     "redirect_uri",
@@ -44,7 +39,6 @@ const PARAMETERS: [&str; 14] = [
     "max_age",
     "request",
     "request_uri",
-    SENT_AT,
 ];
 
 /// The longest request carried, as the address it is written back to, in bytes: a sign-in returns
@@ -63,28 +57,15 @@ fn carried(form: &Form) -> Vec<(&'static str, &str)> {
 /// The authorization endpoint's address with the parameters of `query` it reads, each at most
 /// once, or `None` where one is repeated or the address is too long.
 pub(crate) fn address(query: &str) -> Option<String> {
-    written(&Form::parse(query.as_bytes())?, None)
+    written(&Form::parse(query.as_bytes())?)
 }
 
-/// The address of the request `form` carries, with [`SENT_AT`] as `sent_at` where given, or `None`
-/// where it is too long.
-fn written(form: &Form, sent_at: Option<i64>) -> Option<String> {
+/// The address of the request `form` carries, or `None` where it is too long.
+fn written(form: &Form) -> Option<String> {
     let mut serializer = form_urlencoded::Serializer::new(String::new());
-    for (name, value) in carried(form) {
-        if name != SENT_AT || sent_at.is_none() {
-            serializer.append_pair(name, value);
-        }
-    }
-    if let Some(sent_at) = sent_at {
-        serializer.append_pair(SENT_AT, &sent_at.to_string());
-    }
+    serializer.extend_pairs(carried(form));
     let address = format!("{AUTHORIZATION_PATH}?{}", serializer.finish());
     (address.len() <= REQUEST_MAX_BYTES).then_some(address)
-}
-
-/// When the person was sent to sign in for the request `form` carries, where they were.
-pub(crate) fn sent_at(form: &Form) -> Option<i64> {
-    form.get(SENT_AT).and_then(|written| written.parse().ok())
 }
 
 /// The request `form` carries.
@@ -172,7 +153,7 @@ async fn admitted(
             .map_err(|error| Box::new(failed(&error)))?,
         None => None,
     };
-    let sent_at = sent_at(form);
+    let here = written(form);
     let refuse = |error| {
         Err(Box::new(refusal(
             &checked.redirect_uri,
@@ -181,7 +162,14 @@ async fn admitted(
         )))
     };
     match signed_in {
-        Some(signed_in) if checked.takes_sign_in_at(signed_in.authenticated_at, sent_at, now) => {
+        Some(signed_in)
+            if checked.takes_sign_in_at(
+                signed_in.session.authenticated_at,
+                here.as_ref()
+                    .is_some_and(|here| signed_in.session.is_for(here, now)),
+                now,
+            ) =>
+        {
             // Every request is shown to the person, so one that lets no page be shown is refused.
             if checked.prompt == Prompt::Nothing {
                 return refuse(RedirectError::ConsentRequired);
@@ -189,18 +177,17 @@ async fn admitted(
             Ok((checked, signed_in))
         }
         _ if checked.prompt == Prompt::Nothing => refuse(RedirectError::LoginRequired),
-        _ => {
-            // Told once, a sign-in since then answers the request however often the person comes
-            // back. A time to come, which no sign-in is since, is taken as now.
-            let asks_again = checked.prompt == Prompt::SignIn || checked.max_age.is_some();
-            let sent_at = sent_at
-                .map(|at| at.min(now))
-                .or_else(|| asks_again.then_some(now));
-            match written(form, sent_at) {
-                Some(here) => Err(Box::new(see_other(&Next::of(Some(&here)).sign_in()))),
-                None => Err(Box::new(refused("The request is too long."))),
+        signed_in => match here {
+            // The sign-in page would send a browser signed in already straight back.
+            Some(here) => {
+                let next = Next::of(Some(&here));
+                Err(Box::new(see_other(&match signed_in {
+                    Some(_) => next.sign_in_again(),
+                    None => next.sign_in(),
+                })))
             }
-        }
+            None => Err(Box::new(refused("The request is too long."))),
+        },
     }
 }
 
@@ -305,7 +292,7 @@ pub(crate) async fn decide(
         .approve(
             checked,
             signed_in.person.subject,
-            signed_in.authenticated_at,
+            signed_in.session.authenticated_at,
             (routes.clock)(),
         )
         .await
