@@ -623,8 +623,12 @@ impl AuthorisationDecision for CountsCalls {
     }
 }
 
-/// A landing of many paths asks the decision port once.
-pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>() {
+/// A landing asks an outside decision point about many paths together: once whether they may be
+/// written, and once whether they may be read, which one question cannot ask since it names one
+/// action.
+pub async fn a_landing_of_many_paths_asks_the_decision_port_once_to_write_and_once_to_read<
+    H: Deployment,
+>() {
     let harness = H::start().await;
     let ada = harness.caller("ada").await;
     let repo = harness.repository(&ada, "acme").await;
@@ -669,16 +673,16 @@ pub async fn a_landing_of_many_paths_asks_the_decision_port_once<H: Deployment>(
         .await
         .unwrap();
 
-    assert_eq!(counted.many.load(Ordering::SeqCst), 1);
+    assert_eq!(counted.many.load(Ordering::SeqCst), 2);
     assert_eq!(counted.single_paths.load(Ordering::SeqCst), 0);
     assert_eq!(repo.read("b/d").await.as_deref(), Some("d\n"));
 
-    // Control: a landing of one path asks once too, so the count does not follow the paths.
+    // Control: a landing of one path asks as often, so the count does not follow the paths.
     source_control
         .land(&ada, repo.id, &draft("one"), landing("one"), None)
         .await
         .unwrap();
-    assert_eq!(counted.many.load(Ordering::SeqCst), 2);
+    assert_eq!(counted.many.load(Ordering::SeqCst), 4);
 }
 
 /// The decision on `action` for `subject` on the whole of repository `repo` of `acme`.

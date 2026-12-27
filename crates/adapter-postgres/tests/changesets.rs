@@ -93,6 +93,11 @@ async fn a_changesets_checks_are_summarised_with_whether_it_was_reverted() {
 }
 
 #[tokio::test]
+async fn a_summary_is_of_the_checks_the_reader_is_shown() {
+    changesets::a_summary_is_of_the_checks_the_reader_is_shown::<Harness>().await;
+}
+
+#[tokio::test]
 async fn the_log_reads_a_first_parent_chain_a_part_at_a_time() {
     changesets::the_log_reads_a_first_parent_chain_a_part_at_a_time::<Harness>().await;
 }

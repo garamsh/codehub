@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::contract::merged::merged;
-use crate::contract::runner_deployment::{RunnerDeployment, check, land_checks, organisation};
+use crate::contract::runner_deployment::{
+    RunnerDeployment, check, land_checks, land_checks_in, organisation,
+};
 use crate::contract::{Deployment, Repo, draft, runner_deployment};
 use app::domain::checks::job::{JobResult, Outcome, Produced};
 use app::domain::checks::summary::{ChecksState, ChecksSummary};
@@ -1065,6 +1067,42 @@ pub async fn a_changesets_checks_are_summarised_with_whether_it_was_reverted<
             .await
             .unwrap(),
         Some(bad)
+    );
+}
+
+/// A changeset's checks are summarised for a reader of part of the repository from the checks
+/// whose declaring file it may read, and from no other.
+pub async fn a_summary_is_of_the_checks_the_reader_is_shown<H: RunnerDeployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let hidden = land_checks_in(&repo, &ada, "hidden", &[("secret", &[check("unit")])]).await;
+    let shown = land_checks_in(&repo, &ada, "shown", &[("open", &[check("lint")])]).await;
+    let bea = reader(&harness, &ada, "bea", &["open"]).await;
+
+    let states = |caller: &Caller| {
+        let checks = harness.checks();
+        let caller = caller.clone();
+        let repo = &repo;
+        async move {
+            checks
+                .summaries(&caller, repo.id, &[hidden, shown], 0)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|summary| summary.state)
+                .collect::<Vec<_>>()
+        }
+    };
+
+    assert_eq!(
+        states(&bea).await,
+        [ChecksState::None, ChecksState::Running]
+    );
+    // The control: to who reads the whole repository both have a check that has not ended.
+    assert_eq!(
+        states(&ada).await,
+        [ChecksState::Running, ChecksState::Running]
     );
 }
 

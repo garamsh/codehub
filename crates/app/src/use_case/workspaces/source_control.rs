@@ -338,7 +338,8 @@ impl Writing<'_> {
                 .await;
                 match read {
                     Ok(()) => Ok(true),
-                    Err(AccessError::PathsDenied { .. }) => Ok(false),
+                    // A token that does not delegate reading is one more that may not read.
+                    Err(AccessError::PathsDenied { .. } | AccessError::Denied(_)) => Ok(false),
                     Err(error) => Err(error),
                 }
             })
