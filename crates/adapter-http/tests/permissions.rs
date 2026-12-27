@@ -135,3 +135,56 @@ async fn creates_lists_and_deletes_a_proposal_ref_of_a_draft() {
         .await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND, "{}", gone.body);
 }
+
+#[tokio::test]
+async fn lists_proposals_by_name_a_page_at_a_time_with_what_each_changes() {
+    let api = Api::new();
+    let ada = api.token("ada");
+    api.repository(&ada, "acme").await;
+    api.stage(&ada, "acme", "seed", "a.txt", "one\n").await;
+    api.land(&ada, "acme", "seed").await;
+    let mut proposed = Vec::new();
+    for (name, content) in [("fix/one", "two\nthree\n"), ("fix/two", "one\nmore\n")] {
+        let draft = name.replace('/', "-");
+        api.stage(&ada, "acme", &draft, "a.txt", content).await;
+        let created = api
+            .put(
+                &format!("/v1/orgs/acme/repos/app/refs/proposal/{name}"),
+                &ada,
+                json!({"draft": draft, "message": "try"}),
+            )
+            .await;
+        proposed.push(created.body["changeset"].as_str().unwrap().to_owned());
+    }
+
+    let first = api
+        .get("/v1/orgs/acme/repos/app/proposals?limit=1", &ada)
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let one = &first.body["proposals"][0];
+    assert_eq!(
+        first.body,
+        json!({"proposals": [{
+            "name": "fix/one",
+            "changeset": proposed[0],
+            "author": "https://id.test ada",
+            "actor": null,
+            "timestamp": one["timestamp"],
+            "message": "try",
+            "files": 1,
+            "added": 2,
+            "removed": 1,
+        }], "next": "fix/one"})
+    );
+    let rest = api
+        .get("/v1/orgs/acme/repos/app/proposals?cursor=fix/one", &ada)
+        .await;
+    assert_eq!(rest.body["proposals"][0]["name"], "fix/two");
+    assert_eq!(rest.body["proposals"][0]["changeset"], proposed[1].as_str());
+    assert_eq!(rest.body["next"], serde_json::Value::Null);
+    for limit in ["0", "21"] {
+        let uri = format!("/v1/orgs/acme/repos/app/proposals?limit={limit}");
+        let refused = api.get(&uri, &ada).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{limit}");
+    }
+}
