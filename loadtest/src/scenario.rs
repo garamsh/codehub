@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio::task::JoinSet;
 
 use crate::Failure;
-use crate::api::{Api, Session};
+use crate::api::{Api, Session, Token};
 use crate::cpu::{PostgresCpu, Sampler};
 use crate::logs::{Sink, Tally};
 use crate::proxy::{Proxy, Relay};
@@ -183,11 +183,10 @@ struct Context {
 
 impl Context {
     fn session(&self, agent: usize) -> Session<'_> {
-        let token = pick(
-            &self.tokens.read().unwrap_or_else(PoisonError::into_inner),
-            agent,
-        )
-        .to_owned();
+        let token = Token::Latest {
+            tokens: &self.tokens,
+            of: agent,
+        };
         self.api
             .session(pick(&self.bases, agent), token, ORGANISATION, REPOSITORY)
     }
