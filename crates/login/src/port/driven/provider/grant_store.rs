@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::domain::provider::device::{Decision, DeviceAuthorization};
+use crate::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest};
 use crate::domain::provider::grant::{AccessToken, AuthorizationCode, Grant, RefreshToken};
 use crate::domain::provider::id::GrantId;
 use crate::domain::provider::secret::SecretHash;
@@ -23,6 +23,18 @@ pub trait GrantStore: Send + Sync {
         authorization: &DeviceAuthorization,
         now: i64,
     ) -> Result<(), GrantStoreError>;
+
+    /// The client and scope of the pending device authorization whose user code is `user_code`,
+    /// where one has not expired at `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`GrantStoreError::Unavailable`] where the store fails.
+    async fn pending_device_authorization(
+        &self,
+        user_code: &UserCode,
+        now: i64,
+    ) -> Result<Option<DeviceRequest>, GrantStoreError>;
 
     /// Records `decision` on the pending device authorization whose user code is `user_code`, and
     /// says whether there was one that had not expired at `now`.
@@ -88,7 +100,11 @@ pub trait GrantStore: Send + Sync {
     /// token, all or none of them. Where `code` is the hash of the authorization code the grant
     /// is created for, the grant is recorded as that code's, so that the code presented again
     /// revokes it; nothing is kept, and `false` is said, where that code is no longer kept or was
-    /// presented again since it was redeemed.
+    /// presented again since it was redeemed, or where the person the grant names is suspended.
+    ///
+    /// The suspension is read in the step that keeps the grant, so that one made beside it either
+    /// is found here or finds the grant and revokes it (issue #611). A subject no person has is
+    /// not suspended.
     ///
     /// # Errors
     ///
@@ -114,7 +130,9 @@ pub trait GrantStore: Send + Sync {
 
     /// Marks the refresh token that hashes to `used` used and keeps `next` and `access` under its
     /// grant, whose expiry becomes the later of theirs, all or none of it; does nothing and says
-    /// `false` where that token was already used, expired at `now` or its grant was revoked.
+    /// `false` where that token was already used, expired at `now`, its grant was revoked or the
+    /// person the grant names is suspended, read in the same step as in
+    /// [`GrantStore::create_grant`].
     ///
     /// # Errors
     ///

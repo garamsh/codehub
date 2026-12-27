@@ -1,0 +1,260 @@
+{{- /*
+The web role (ADR 0127), off by default: its Deployment and Service. It takes none of the core's
+configuration, calls the API through api's Service, and serves its probes and /metrics on
+metrics.port alone, so the chart refuses to render it without that port: the role does not start
+without it, and the render is where that is seen before deploying. httproute.yaml routes to it.
+*/ -}}
+{{- if .Values.web.enabled }}
+{{- $values := .Values.web }}
+{{- $name := printf "%s-web" (include "codehub.fullname" .) }}
+{{- $selector := dict "root" . "component" "web" }}
+{{- $metrics := .Values.metrics.port }}
+{{- if not $metrics }}
+{{- fail "web: metrics.port is required where web.enabled is set, since the web role serves its probes and /metrics there alone" }}
+{{- end }}
+{{- if eq (toString $metrics) (toString $values.service.port) }}
+{{- fail (printf "web: metrics.port (%v) is the port the role already serves on" $metrics) }}
+{{- end }}
+{{- /* The role lets requests in flight finish for 25 seconds after SIGTERM; the pod must outlive it. */ -}}
+{{- if le ($values.terminationGracePeriodSeconds | int) 25 }}
+{{- fail (printf "web: terminationGracePeriodSeconds (%v) must exceed the web role's shutdown deadline (25)" $values.terminationGracePeriodSeconds) }}
+{{- end }}
+{{- if not (has $values.sealer (list "file" "transit")) }}
+{{- fail (printf "web.sealer is file or transit, not %v" $values.sealer) }}
+{{- end }}
+{{- $sealerTransit := eq $values.sealer "transit" }}
+{{- $clientFile := eq $values.clientSigner "file" }}
+{{- $clientTransit := eq $values.clientSigner "transit" }}
+{{- $transit := or $sealerTransit $clientTransit }}
+{{- if and $values.clientKeySecret.name (not $clientFile) }}
+{{- fail "web.clientKeySecret goes with web.clientSigner=file" }}
+{{- end }}
+{{- /* A value left empty is left out of the checksum, so that the pods of a release that sets none of them are not replaced. */ -}}
+{{- $checked := deepCopy $values }}
+{{- range $name := list "clientAuth" "clientSigner" "clientKeyId" "clientTransitKey" }}
+{{- if not (get $checked $name) }}
+{{- $_ := unset $checked $name }}
+{{- end }}
+{{- end }}
+{{- if not $values.clientKeySecret.name }}
+{{- $_ := unset $checked "clientKeySecret" }}
+{{- end }}
+{{- if and $sealerTransit $values.keySecret.name }}
+{{- fail "web.keySecret goes with web.sealer=file, not transit" }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  replicas: {{ $values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "codehub.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/web: {{ toJson $checked | sha256sum }}
+        {{- if .Values.metrics.annotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ $metrics | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with $values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "codehub.labels" . | nindent 8 }}
+        app.kubernetes.io/component: web
+    spec:
+      terminationGracePeriodSeconds: {{ $values.terminationGracePeriodSeconds }}
+      {{- if $transit }}
+      serviceAccountName: {{ required "serviceAccount.name is required" .Values.serviceAccount.name }}
+      {{- end }}
+      # The token logs in to OpenBao Transit; a pod sealing with a key file needs none.
+      automountServiceAccountToken: {{ $transit }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with $values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: web
+          image: {{ include "codehub.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [web]
+          ports:
+            - name: http
+              containerPort: {{ $values.service.port }}
+            - name: metrics
+              containerPort: {{ $metrics }}
+          env:
+            - name: CODEHUB_WEB_LISTEN
+              value: {{ printf "0.0.0.0:%v" $values.service.port | quote }}
+            - name: CODEHUB_METRICS_LISTEN
+              value: {{ printf "0.0.0.0:%v" $metrics | quote }}
+            - name: CODEHUB_WEB_PUBLIC_URL
+              value: {{ required "web.publicUrl is required where web.enabled is set" $values.publicUrl | quote }}
+            - name: CODEHUB_WEB_API_URL
+              value: {{ printf "http://%s-api:%v" (include "codehub.fullname" .) .Values.api.service.port | quote }}
+            - name: CODEHUB_WEB_ISSUER
+              value: {{ required "web.issuer is required where web.enabled is set" $values.issuer | quote }}
+            - name: CODEHUB_WEB_CLIENT_ID
+              value: {{ required "web.clientId is required where web.enabled is set" $values.clientId | quote }}
+            - name: CODEHUB_WEB_AUDIENCE
+              value: {{ required "web.audience is required where web.enabled is set" $values.audience | quote }}
+            - name: CODEHUB_WEB_SCOPE
+              value: {{ $values.scope | quote }}
+            {{- with $values.resource }}
+            - name: CODEHUB_WEB_RESOURCE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $values.garamUrl }}
+            - name: CODEHUB_WEB_GARAM_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CODEHUB_WEB_SESSION_LIFETIME_SECONDS
+              value: {{ $values.sessionLifetimeSeconds | quote }}
+            {{- with $values.clientAuth }}
+            - name: CODEHUB_WEB_CLIENT_AUTH
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $values.clientSigner }}
+            - name: CODEHUB_WEB_CLIENT_SIGNER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if $clientFile }}
+            - name: CODEHUB_WEB_CLIENT_KEY_FILE
+              value: /etc/codehub/web-client/key.pem
+            {{- end }}
+            {{- with $values.clientKeyId }}
+            - name: CODEHUB_WEB_CLIENT_KEY_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $values.clientTransitKey }}
+            - name: CODEHUB_WEB_CLIENT_TRANSIT_KEY
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CODEHUB_WEB_SEALER
+              value: {{ $values.sealer }}
+            {{- if $sealerTransit }}
+            - name: CODEHUB_WEB_TRANSIT_KEY
+              value: {{ required "web.transitKey is required where web.sealer is transit" $values.transitKey | quote }}
+            {{- else }}
+            - name: CODEHUB_WEB_KEY_FILE
+              value: /etc/codehub/web/key
+            {{- end }}
+            {{- if $transit }}
+            - name: CODEHUB_TRANSIT_ADDR
+              value: {{ required "transit.addr is required where web.sealer or web.clientSigner is transit" .Values.transit.addr | quote }}
+            - name: CODEHUB_TRANSIT_MOUNT
+              value: {{ .Values.transit.mount | quote }}
+            - name: CODEHUB_TRANSIT_AUTH_PATH
+              value: {{ .Values.transit.authPath | quote }}
+            - name: CODEHUB_TRANSIT_ROLE
+              value: {{ required "web.transitRole is required where web.sealer or web.clientSigner is transit" $values.transitRole | quote }}
+            {{- if .Values.transit.caSecret.name }}
+            - name: CODEHUB_TRANSIT_CA_FILE
+              value: /etc/codehub/transit-ca/ca.crt
+            {{- end }}
+            {{- end }}
+            {{- with $values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if and $transit .Values.transit.caSecret.name }}
+            - name: transit-ca
+              mountPath: /etc/codehub/transit-ca
+              readOnly: true
+            {{- end }}
+            {{- if not $sealerTransit }}
+            - name: web-key
+              mountPath: /etc/codehub/web
+              readOnly: true
+            {{- end }}
+            {{- if $clientFile }}
+            - name: web-client-key
+              mountPath: /etc/codehub/web-client
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml $values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            httpGet: {path: /healthz, port: metrics}
+            {{- toYaml $values.probes.startup | nindent 12 }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            {{- toYaml $values.probes.liveness | nindent 12 }}
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            {{- toYaml $values.probes.readiness | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if and $transit .Values.transit.caSecret.name }}
+        - name: transit-ca
+          secret:
+            secretName: {{ .Values.transit.caSecret.name }}
+            items:
+              - key: {{ required "transit.caSecret names no key" .Values.transit.caSecret.key }}
+                path: ca.crt
+        {{- end }}
+        {{- if not $sealerTransit }}
+        - name: web-key
+          secret:
+            secretName: {{ required "web.keySecret names no Secret where web.sealer is file" $values.keySecret.name }}
+            items:
+              - key: {{ required "web.keySecret names no key" $values.keySecret.key }}
+                path: key
+        {{- end }}
+        {{- if $clientFile }}
+        - name: web-client-key
+          secret:
+            secretName: {{ required "web.clientKeySecret names no Secret where web.clientSigner is file" $values.clientKeySecret.name }}
+            items:
+              - key: {{ required "web.clientKeySecret names no key" $values.clientKeySecret.key }}
+                path: key.pem
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "codehub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  type: {{ $values.service.type }}
+  selector:
+    {{- include "codehub.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $values.service.port }}
+      targetPort: http
+    - name: metrics
+      port: {{ $metrics }}
+      targetPort: metrics
+{{- end }}

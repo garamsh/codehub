@@ -46,6 +46,12 @@ pub(crate) async fn keys(State(signer): State<Arc<dyn Signer>>) -> Response {
     published(signer.public_keys().await, Json)
 }
 
+/// The answer for `signer`'s keys, for a role that routes to them itself, under the same cache
+/// header and the same 503 as `/.well-known/jwks.json`.
+pub async fn published_keys(signer: &dyn Signer) -> Response {
+    published(signer.public_keys().await, Json)
+}
+
 /// Answers the job token key's versions, as [`keys`] does.
 pub(crate) async fn job_keys(State(keys): State<JobKeys>) -> Response {
     published(keys.signer.public_keys().await, Json)

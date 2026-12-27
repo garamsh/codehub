@@ -10,7 +10,10 @@ use app::domain::organisation::repository::RepositoryId;
 use app::domain::store::address::Address;
 use app::domain::store::path::Path;
 use app::domain::workspaces::diff::ContentDiff;
-use app::port::driving::workspaces::source_control::FileDiff;
+use app::port::driven::ledger::changeset_log::ChangesetLogError;
+use app::port::driving::workspaces::source_control::{
+    ChangesetsError, FileDiff, SourceControlError,
+};
 use axum::Json;
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
@@ -189,7 +192,17 @@ pub async fn list(
     let page = ports
         .source_control
         .changesets(&caller, repository, from, &under, limit)
-        .await?;
+        .await
+        // A cursor this repository did not give is a malformed request, not a thing not found.
+        .map_err(|error| match (&error, &query.cursor) {
+            (
+                SourceControlError::Changesets(ChangesetsError::Log(ChangesetLogError::NotFound(
+                    _,
+                ))),
+                Some(_),
+            ) => Problem::bad_request("cursor is not one of this repository"),
+            _ => error.into(),
+        })?;
     Ok(Json(ChangesetsBody {
         changesets: bodies(&ports, &caller, repository, page.changesets).await?,
         next: page.next.map(|next| next.to_string()),

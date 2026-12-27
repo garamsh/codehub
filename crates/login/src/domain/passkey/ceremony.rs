@@ -1,6 +1,6 @@
 //! The two WebAuthn ceremonies a relying party verifies (WebAuthn Level 3, sections 7.1 and 7.2):
-//! registering a passkey, with attestation `none` only, and asserting one to sign in. Each is
-//! checked against the challenge the login module issued and its relying party.
+//! registering a passkey, with attestation `none` or a `packed` self attestation, and asserting one
+//! to sign in. Each is checked against the challenge the login module issued and its relying party.
 
 use std::fmt;
 
@@ -147,7 +147,8 @@ pub enum Refusal {
     CrossOrigin,
     /// The attestation object is not the CBOR map WebAuthn defines.
     AttestationObject(CborError),
-    /// The attestation's format is not `none`, or its statement is not empty.
+    /// The attestation is neither `none` with an empty statement nor a `packed` self attestation
+    /// that the passkey's own key signed.
     Attestation,
     /// The authenticator data is refused.
     AuthenticatorData(AuthenticatorDataError),
@@ -182,7 +183,9 @@ impl fmt::Display for Refusal {
             Self::Origin => f.write_str("the origin is not the relying party's"),
             Self::CrossOrigin => f.write_str("the ceremony ran in a frame of another origin"),
             Self::AttestationObject(error) => write!(f, "the attestation object: {error}"),
-            Self::Attestation => f.write_str("only attestation `none` is taken"),
+            Self::Attestation => {
+                f.write_str("only attestation `none` or a `packed` self attestation is taken")
+            }
             Self::AuthenticatorData(error) => write!(f, "{error}"),
             Self::RpId => f.write_str("the RP ID is not the relying party's"),
             Self::UserNotPresent => f.write_str("the user was not present"),
@@ -247,9 +250,49 @@ fn checked_authenticator_data(
     Ok(data)
 }
 
-/// The authenticator data of the attestation object `object`, whose format is `none` with an
-/// empty statement (WebAuthn Level 3, sections 6.5.4 and 8.7).
-fn none_attestation(object: &[u8]) -> Result<&[u8], Refusal> {
+/// What an attestation object's statement leaves to check once its authenticator data is read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Attestation<'a> {
+    /// Format `none`: nothing.
+    None,
+    /// Format `packed` with no certificate: that the passkey's own key, of COSE algorithm
+    /// `algorithm`, made `signature`.
+    Itself {
+        algorithm: i128,
+        signature: &'a [u8],
+    },
+}
+
+/// The attestation of `format` and the entries of its statement, where it is one taken: `none`
+/// with an empty statement (WebAuthn Level 3, section 8.7), or `packed` with `alg` and `sig` alone,
+/// which is self attestation (section 8.2). A browser hands the latter on though `none` was asked
+/// for (section 5.1.3).
+fn attestation<'a>(
+    format: &str,
+    statement: &Value<'a>,
+    entries: usize,
+) -> Result<Attestation<'a>, Refusal> {
+    match (format, entries) {
+        ("none", 0) => Ok(Attestation::None),
+        ("packed", 2) => match (
+            statement.get(&Value::Text("alg")),
+            statement.get(&Value::Text("sig")),
+        ) {
+            (Some(Value::Integer(algorithm)), Some(Value::Bytes(signature))) => {
+                Ok(Attestation::Itself {
+                    algorithm: *algorithm,
+                    signature,
+                })
+            }
+            _ => Err(Refusal::Attestation),
+        },
+        _ => Err(Refusal::Attestation),
+    }
+}
+
+/// The authenticator data of the attestation object `object`, and its attestation (WebAuthn
+/// Level 3, section 6.5.4).
+fn attestation_object(object: &[u8]) -> Result<(&[u8], Attestation<'_>), Refusal> {
     let object = cbor::read(object).map_err(Refusal::AttestationObject)?;
     let Value::Map(entries) = &object else {
         return Err(Refusal::AttestationObject(CborError::Unsupported));
@@ -263,12 +306,21 @@ fn none_attestation(object: &[u8]) -> Result<&[u8], Refusal> {
         return Err(Refusal::AttestationObject(CborError::Unsupported));
     };
     match (format, statement) {
-        (Some(Value::Text("none")), Some(Value::Map(statement))) if statement.is_empty() => {
-            Ok(data)
+        (Some(Value::Text(format)), Some(statement @ Value::Map(entries))) => {
+            Ok((data, attestation(format, statement, entries.len())?))
         }
-        (Some(Value::Text(_)), Some(Value::Map(_))) => Err(Refusal::Attestation),
         _ => Err(Refusal::AttestationObject(CborError::Unsupported)),
     }
+}
+
+/// What an authenticator signs over in either ceremony: its data, then the SHA-256 of the client
+/// data's JSON.
+fn signed_message(authenticator_data: &[u8], client_data_json: &[u8]) -> Vec<u8> {
+    [
+        authenticator_data,
+        digest(&SHA256, client_data_json).as_ref(),
+    ]
+    .concat()
 }
 
 /// Verifies a registration ceremony's `response` for `challenge` and `party` (WebAuthn Level 3,
@@ -288,13 +340,25 @@ pub fn verify_registration(
         challenge,
         party,
     )?;
-    let data = none_attestation(&response.attestation_object)?;
-    let data = checked_authenticator_data(data, party)?;
+    let (signed_data, attestation) = attestation_object(&response.attestation_object)?;
+    let data = checked_authenticator_data(signed_data, party)?;
     let transports =
         Transports::try_from(response.transports.clone()).map_err(Refusal::Transports)?;
     let backup_eligible = data.has(BACKUP_ELIGIBLE);
     let backed_up = data.has(BACKED_UP);
     let attested = data.attested.ok_or(Refusal::NoCredential)?;
+    if let Attestation::Itself {
+        algorithm,
+        signature,
+    } = attestation
+    {
+        let signed = signed_message(signed_data, &response.client_data_json);
+        if algorithm != i128::from(attested.public_key.algorithm())
+            || !attested.public_key.verifies(&signed, signature)
+        {
+            return Err(Refusal::Attestation);
+        }
+    }
     Ok(RegisteredPasskey {
         id: CredentialId::try_from(attested.id)
             .map_err(|_| Refusal::AuthenticatorData(AuthenticatorDataError::CredentialIdLength))?,
@@ -328,12 +392,7 @@ pub fn verify_assertion(
     if data.has(BACKUP_ELIGIBLE) != asserted.backup_eligible {
         return Err(Refusal::BackupEligibility);
     }
-    let client_data_hash = digest(&SHA256, &response.client_data_json);
-    let signed = [
-        response.authenticator_data.as_slice(),
-        client_data_hash.as_ref(),
-    ]
-    .concat();
+    let signed = signed_message(&response.authenticator_data, &response.client_data_json);
     if !asserted.public_key.verifies(&signed, &response.signature) {
         return Err(Refusal::Signature);
     }
@@ -602,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_the_packed_attestation_of_the_touch_id_vector_that_none_would_take() {
+    fn takes_the_packed_self_attestation_of_the_touch_id_vector_only_as_its_key_signed_it() {
         use touch_id::*;
         let party = RelyingParty::new(RP_ID, ORIGIN);
         let packed = RegistrationResponse {
@@ -610,21 +669,31 @@ mod tests {
             attestation_object: hex(ATTESTATION_OBJECT),
             transports: Vec::new(),
         };
-        assert_eq!(
-            verify_registration(&party, &challenge(&hex(CHALLENGE)), &packed),
-            Err(Refusal::Attestation)
-        );
-
-        let none = RegistrationResponse {
-            attestation_object: as_none(&packed.attestation_object),
-            ..packed
+        let verify = |response: &RegistrationResponse| {
+            verify_registration(&party, &challenge(&hex(CHALLENGE)), response)
         };
-        let registered = verify_registration(&party, &challenge(&hex(CHALLENGE)), &none).unwrap();
+        let registered = verify(&packed).unwrap();
         assert_eq!(registered.public_key.algorithm(), ES256);
         // The AAGUID Chrome's Touch ID authenticator reports.
         assert_eq!(
             registered.aaguid.as_slice(),
             hex("adce000235bcc60a648b0b25f1f05503")
         );
+
+        // The last byte of the signature, which ends where "authData" starts.
+        let mut forged = packed.clone();
+        let auth_data = forged
+            .attestation_object
+            .windows(8)
+            .position(|window| window == b"authData")
+            .unwrap();
+        forged.attestation_object[auth_data - 2] ^= 0x01;
+        assert_eq!(verify(&forged), Err(Refusal::Attestation));
+
+        let none = RegistrationResponse {
+            attestation_object: as_none(&packed.attestation_object),
+            ..packed
+        };
+        assert_eq!(verify(&none), Ok(registered));
     }
 }

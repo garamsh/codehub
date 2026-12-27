@@ -15,7 +15,7 @@ use aws_lc_rs::signature::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{NOW, PasskeyHarness, passkeys_over};
+use common::{NOW, PasskeyHarness, here, passkeys_over};
 use login::domain::passkey::authenticator_data::AuthenticatorDataError;
 use login::domain::passkey::cbor::CborError;
 use login::domain::passkey::ceremony::{
@@ -27,8 +27,9 @@ use login::domain::passkey::credential::{
 use login::domain::passkey::public_key::{ALGORITHMS, EDDSA, ES256, PublicKeyError};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::passkey::passkey_store::{PasskeyStore, PasskeyStoreError};
+use login::port::driven::passkey::passkey_store::{Deletion, PasskeyStore, PasskeyStoreError};
 use login::port::driving::passkey::ceremonies::{Ceremonies, PasskeyError};
+use login::port::driving::passkey::own_passkeys::OwnPasskeys;
 use login::port::driving::people::accounts::People;
 use login_adapter_memory::MemoryPasskeyStore;
 
@@ -240,7 +241,7 @@ impl Ceremony {
 /// A harness over an in-memory passkey store.
 #[cfg(test)]
 async fn harness() -> PasskeyHarness {
-    passkeys_over(Arc::new(MemoryPasskeyStore::new())).await
+    passkeys_over(|store| Arc::new(store)).await
 }
 
 /// A new person, invited by the harness's admin, and their session.
@@ -299,7 +300,7 @@ async fn sign_in(
     sign_count: u32,
     change: impl FnOnce(&mut Ceremony),
 ) -> Result<String, PasskeyError> {
-    let start = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+    let start = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
     let mut ceremony = Ceremony::assertion(&start.options.challenge, subject, sign_count);
     change(&mut ceremony);
     harness
@@ -307,6 +308,7 @@ async fn sign_in(
         .finish_sign_in(
             start.ceremony.as_str(),
             &ceremony.make_assertion(authenticator),
+            None,
             NOW + 1,
         )
         .await
@@ -352,13 +354,13 @@ async fn a_signed_in_person_registers_a_passkey_and_signs_in_with_it() {
         let signed_in = sign_in(&harness, &authenticator, &subject, 1, |_| {})
             .await
             .unwrap();
-        let person = harness
+        let holder = harness
             .accounts
             .signed_in(&signed_in, NOW + 2)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(person.subject, subject);
+        assert_eq!(holder.person.subject, subject);
         assert_eq!(
             harness
                 .store
@@ -477,7 +479,7 @@ async fn a_registration_finishes_only_under_the_session_that_started_it() {
         .unwrap();
     let second_session = harness
         .accounts
-        .recover(other[0].as_str(), common::source("10.0.0.2"), NOW)
+        .recover(other[0].as_str(), common::source("10.0.0.2"), None, NOW)
         .await
         .unwrap();
     let authenticator = Authenticator::es256(1);
@@ -550,13 +552,13 @@ async fn a_ceremony_is_finished_once_whether_or_not_its_response_passes() {
         .await
         .unwrap();
 
-    let start = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+    let start = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
     let assertion =
         Ceremony::assertion(&start.options.challenge, &subject, 1).make_assertion(&authenticator);
     assert!(
         harness
             .passkeys
-            .finish_sign_in(start.ceremony.as_str(), &assertion, NOW + 1)
+            .finish_sign_in(start.ceremony.as_str(), &assertion, None, NOW + 1)
             .await
             .is_ok()
     );
@@ -565,7 +567,7 @@ async fn a_ceremony_is_finished_once_whether_or_not_its_response_passes() {
     assert_eq!(
         harness
             .passkeys
-            .finish_sign_in(start.ceremony.as_str(), &again, NOW + 1)
+            .finish_sign_in(start.ceremony.as_str(), &again, None, NOW + 1)
             .await,
         Err(PasskeyError::UnknownCeremony)
     );
@@ -581,12 +583,12 @@ async fn a_ceremony_expires_after_its_lifetime() {
         .unwrap();
 
     for (finished_at, sign_count) in [(NOW + 300, 1), (NOW + 299, 1)] {
-        let start = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+        let start = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
         let assertion = Ceremony::assertion(&start.options.challenge, &subject, sign_count)
             .make_assertion(&authenticator);
         let finished = harness
             .passkeys
-            .finish_sign_in(start.ceremony.as_str(), &assertion, finished_at)
+            .finish_sign_in(start.ceremony.as_str(), &assertion, None, finished_at)
             .await;
         if finished_at == NOW + 300 {
             assert_eq!(finished, Err(PasskeyError::UnknownCeremony));
@@ -604,15 +606,15 @@ async fn a_sign_in_finishes_only_with_its_own_token_and_challenge() {
     register(&harness, &session, &authenticator, |_| {})
         .await
         .unwrap();
-    let first = harness.passkeys.begin_sign_in(NOW).await.unwrap();
-    let second = harness.passkeys.begin_sign_in(NOW).await.unwrap();
+    let first = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
+    let second = harness.passkeys.begin_sign_in(here(), NOW).await.unwrap();
     let for_first =
         Ceremony::assertion(&first.options.challenge, &subject, 1).make_assertion(&authenticator);
 
     assert_eq!(
         harness
             .passkeys
-            .finish_sign_in("no ceremony", &for_first, NOW + 1)
+            .finish_sign_in("no ceremony", &for_first, None, NOW + 1)
             .await,
         Err(PasskeyError::UnknownCeremony)
     );
@@ -625,21 +627,21 @@ async fn a_sign_in_finishes_only_with_its_own_token_and_challenge() {
     assert_eq!(
         harness
             .passkeys
-            .finish_sign_in(&session, &for_first, NOW + 1)
+            .finish_sign_in(&session, &for_first, None, NOW + 1)
             .await,
         Err(PasskeyError::UnknownCeremony)
     );
     assert_eq!(
         harness
             .passkeys
-            .finish_sign_in(second.ceremony.as_str(), &for_first, NOW + 1)
+            .finish_sign_in(second.ceremony.as_str(), &for_first, None, NOW + 1)
             .await,
         Err(PasskeyError::Refused(Refusal::Challenge))
     );
     assert!(
         harness
             .passkeys
-            .finish_sign_in(first.ceremony.as_str(), &for_first, NOW + 1)
+            .finish_sign_in(first.ceremony.as_str(), &for_first, None, NOW + 1)
             .await
             .is_ok()
     );
@@ -717,7 +719,8 @@ async fn a_registration_backed_up_but_not_eligible_for_it_is_refused() {
 }
 
 #[tokio::test]
-async fn a_registration_with_an_attestation_other_than_none_is_refused() {
+async fn a_registration_with_an_attestation_neither_none_nor_its_own_is_refused() {
+    // `packed` with an empty statement.
     registration_refuses(|c| c.format = "packed", Refusal::Attestation).await;
     // `none` with a statement that is not empty: {"alg": -7}.
     registration_refuses(
@@ -1030,11 +1033,25 @@ impl PasskeyStore for Racing {
         self.inner.take_ceremony(key, now).await
     }
 
-    async fn credential_ids(
+    async fn credentials(&self, subject: &Subject) -> Result<Vec<Credential>, PasskeyStoreError> {
+        self.inner.credentials(subject).await
+    }
+
+    async fn rename_credential(
         &self,
         subject: &Subject,
-    ) -> Result<Vec<CredentialId>, PasskeyStoreError> {
-        self.inner.credential_ids(subject).await
+        id: &CredentialId,
+        name: &PasskeyName,
+    ) -> Result<bool, PasskeyStoreError> {
+        self.inner.rename_credential(subject, id, name).await
+    }
+
+    async fn delete_credential(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+    ) -> Result<Deletion, PasskeyStoreError> {
+        self.inner.delete_credential(subject, id).await
     }
 
     async fn put_credential(&self, credential: &Credential) -> Result<bool, PasskeyStoreError> {
@@ -1072,10 +1089,12 @@ impl PasskeyStore for Racing {
 #[tokio::test]
 async fn of_two_assertions_read_against_one_counter_only_the_first_signs_in() {
     let authenticator = Authenticator::es256(1);
-    let harness = passkeys_over(Arc::new(Racing {
-        inner: MemoryPasskeyStore::new(),
-        raced: AtomicBool::new(false),
-    }))
+    let harness = passkeys_over(|inner| {
+        Arc::new(Racing {
+            inner,
+            raced: AtomicBool::new(false),
+        })
+    })
     .await;
     let (subject, session) = person(&harness, "Ada").await;
     register(&harness, &session, &authenticator, |_| {})
@@ -1091,5 +1110,284 @@ async fn of_two_assertions_read_against_one_counter_only_the_first_signs_in() {
         sign_in(&harness, &authenticator, &subject, 2, |_| {})
             .await
             .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn one_source_starts_sixty_sign_ins_in_five_minutes_and_no_more() {
+    let harness = harness().await;
+    for _ in 0..60 {
+        assert!(harness.passkeys.begin_sign_in(here(), NOW).await.is_ok());
+    }
+
+    assert_eq!(
+        harness.passkeys.begin_sign_in(here(), NOW + 299).await,
+        Err(PasskeyError::TooManyRequests { window: 300 })
+    );
+    assert!(
+        harness
+            .passkeys
+            .begin_sign_in(common::source("192.0.2.8"), NOW + 299)
+            .await
+            .is_ok()
+    );
+    assert!(
+        harness
+            .passkeys
+            .begin_sign_in(here(), NOW + 300)
+            .await
+            .is_ok()
+    );
+}
+
+/// The statement {"alg": `algorithm`, "sig": `signature`} and the entries of `more`, in CBOR, of
+/// which there are `more_entries`.
+#[cfg(test)]
+fn packed_statement(algorithm: u8, signature: &[u8], more: &[u8], more_entries: u8) -> Vec<u8> {
+    let mut statement = vec![0xa2 + more_entries, 0x63];
+    statement.extend(b"alg");
+    statement.push(algorithm);
+    statement.push(0x63);
+    statement.extend(b"sig");
+    statement.extend([0x58, u8::try_from(signature.len()).unwrap()]);
+    statement.extend(signature);
+    statement.extend(more);
+    statement
+}
+
+/// What makes an attestation statement of a registration.
+#[cfg(test)]
+type Statement<'a> = &'a dyn Fn(&Ceremony) -> Vec<u8>;
+
+/// The signature `signer` makes of the registration `ceremony` of `authenticator`.
+#[cfg(test)]
+fn attesting(
+    ceremony: &Ceremony,
+    authenticator: &Authenticator,
+    signer: &Authenticator,
+) -> Vec<u8> {
+    let signed = [
+        ceremony.authenticator_data(authenticator).as_slice(),
+        digest(&SHA256, &ceremony.client_data()).as_ref(),
+    ]
+    .concat();
+    signer.sign(&signed)
+}
+
+#[tokio::test]
+async fn a_packed_attestation_is_taken_only_as_the_passkeys_own_signature() {
+    // COSE algorithms -7, ES256, and -8, EdDSA, in CBOR.
+    let (es256, eddsa) = (0x26, 0x27);
+    for (authenticator, own, other) in [
+        (Authenticator::es256(1), es256, eddsa),
+        (Authenticator::ed25519(2), eddsa, es256),
+    ] {
+        let harness = harness().await;
+        let (_, session) = person(&harness, "Ada").await;
+        let stranger = Authenticator::es256(9);
+        // "x5c": [h'00'], which makes the attestation a certificate's.
+        let x5c = [0x63, b'x', b'5', b'c', 0x81, 0x41, 0x00];
+        let refused: [Statement<'_>; 5] = [
+            &|c| packed_statement(other, &attesting(c, &authenticator, &authenticator), &[], 0),
+            &|c| packed_statement(own, &attesting(c, &authenticator, &stranger), &[], 0),
+            &|c| packed_statement(own, &attesting(c, &authenticator, &authenticator), &x5c, 1),
+            &|c| {
+                let another = Ceremony {
+                    sign_count: 7,
+                    ..c.clone()
+                };
+                let signature = attesting(&another, &authenticator, &authenticator);
+                packed_statement(own, &signature, &[], 0)
+            },
+            // {"sig": h'00'}, which names no algorithm.
+            &|_| vec![0xa1, 0x63, b's', b'i', b'g', 0x41, 0x00],
+        ];
+        for (index, statement) in refused.iter().enumerate() {
+            assert_eq!(
+                register(&harness, &session, &authenticator, |c| {
+                    c.format = "packed";
+                    c.statement = statement(c);
+                })
+                .await,
+                Err(PasskeyError::Refused(Refusal::Attestation)),
+                "{index}"
+            );
+        }
+        // The control: its own key's signature under its own algorithm.
+        register(&harness, &session, &authenticator, |c| {
+            c.format = "packed";
+            let signature = attesting(c, &authenticator, &authenticator);
+            c.statement = packed_statement(own, &signature, &[], 0);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// How long after a sign-in its session changes what its person signs in with, in seconds.
+const RECENT: i64 = 600;
+
+#[tokio::test]
+async fn a_person_lists_and_renames_their_own_passkeys_alone() {
+    let harness = harness().await;
+    let (_, ada) = person(&harness, "Ada").await;
+    let (_, grace) = person(&harness, "Grace").await;
+    let first = register(&harness, &ada, &Authenticator::es256(2), |_| {})
+        .await
+        .unwrap();
+    let second = register(&harness, &ada, &Authenticator::es256(3), |_| {})
+        .await
+        .unwrap();
+    let hers = register(&harness, &grace, &Authenticator::es256(1), |_| {})
+        .await
+        .unwrap();
+    let names = |session: String| {
+        let passkeys = &harness.passkeys;
+        async move {
+            passkeys
+                .list(&session, NOW)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|credential| (credential.id, credential.name.as_str().to_owned()))
+                .collect::<Vec<_>>()
+        }
+    };
+    let laptop: PasskeyName = "Laptop".parse().unwrap();
+
+    // Renaming takes an old session too.
+    harness
+        .passkeys
+        .rename(&ada, &second, &laptop, NOW + RECENT + 1)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        names(ada.clone()).await,
+        [(first, String::new()), (second, "Laptop".to_owned())]
+    );
+    for session in [&ada, "nobody's"] {
+        let refused = harness.passkeys.rename(session, &hers, &laptop, NOW).await;
+        assert!(refused.is_err(), "{session}");
+        let refused = harness.passkeys.delete(session, &hers, NOW).await;
+        assert!(refused.is_err(), "{session}");
+    }
+    assert_eq!(names(grace).await, [(hers, String::new())]);
+    assert_eq!(
+        harness.passkeys.list("nobody's", NOW).await,
+        Err(PasskeyError::NotSignedIn)
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_passkey_ends_the_sessions_signed_in_with_it_alone() {
+    let harness = harness().await;
+    let (subject, session) = person(&harness, "Ada").await;
+    let (lost, kept) = (Authenticator::es256(1), Authenticator::es256(2));
+    let id = register(&harness, &session, &lost, |_| {}).await.unwrap();
+    register(&harness, &session, &kept, |_| {}).await.unwrap();
+    let by_lost = sign_in(&harness, &lost, &subject, 1, |_| {}).await.unwrap();
+    let by_kept = sign_in(&harness, &kept, &subject, 1, |_| {}).await.unwrap();
+
+    harness
+        .passkeys
+        .delete(&session, &id, NOW + 1)
+        .await
+        .unwrap();
+
+    let signed_in = |token: String| {
+        let accounts = &harness.accounts;
+        async move { accounts.signed_in(&token, NOW + 2).await.unwrap().is_some() }
+    };
+    assert!(!signed_in(by_lost).await);
+    // The controls: the session of the other passkey, and the one the invitation started.
+    assert!(signed_in(by_kept).await);
+    assert!(signed_in(session.clone()).await);
+    assert_eq!(
+        sign_in(&harness, &lost, &subject, 2, |_| {}).await,
+        Err(PasskeyError::UnknownCredential)
+    );
+    assert_eq!(
+        harness.passkeys.delete(&session, &id, NOW + 1).await,
+        Err(PasskeyError::UnknownCredential)
+    );
+}
+
+#[tokio::test]
+async fn the_last_passkey_is_deleted_only_while_a_recovery_code_is_unused() {
+    let harness = harness().await;
+    let admin = &harness.admin;
+    // The admin's one recovery code signed them in, so none is left.
+    let first = register(&harness, admin, &Authenticator::es256(1), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        harness.passkeys.delete(admin, &first, NOW).await,
+        Err(PasskeyError::LastPasskey)
+    );
+    let second = register(&harness, admin, &Authenticator::es256(2), |_| {})
+        .await
+        .unwrap();
+    harness.passkeys.delete(admin, &first, NOW).await.unwrap();
+    assert_eq!(
+        harness.passkeys.delete(admin, &second, NOW).await,
+        Err(PasskeyError::LastPasskey)
+    );
+
+    harness
+        .accounts
+        .replace_recovery_codes(admin, NOW)
+        .await
+        .unwrap();
+
+    harness.passkeys.delete(admin, &second, NOW).await.unwrap();
+    assert_eq!(harness.passkeys.list(admin, NOW).await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn a_registration_starts_and_a_passkey_is_deleted_only_within_ten_minutes_of_signing_in() {
+    let harness = harness().await;
+    let (_, session) = person(&harness, "Ada").await;
+    let id = register(&harness, &session, &Authenticator::es256(1), |_| {})
+        .await
+        .unwrap();
+    let passkeys = &harness.passkeys;
+
+    let late = NOW + RECENT + 1;
+    assert_eq!(
+        passkeys.begin_registration(&session, late).await,
+        Err(PasskeyError::NotRecent)
+    );
+    assert_eq!(
+        passkeys.delete(&session, &id, late).await,
+        Err(PasskeyError::NotRecent)
+    );
+    // The controls, each at the last second it is taken; a registration started then is finished
+    // while its ceremony lasts and its session does.
+    passkeys.delete(&session, &id, NOW + RECENT).await.unwrap();
+    let options = passkeys
+        .begin_registration(&session, NOW + RECENT)
+        .await
+        .unwrap();
+    let response =
+        Ceremony::registration(&options.challenge).make_registration(&Authenticator::es256(2));
+    let name = PasskeyName::default();
+    passkeys
+        .finish_registration(&session, &response, &name, late)
+        .await
+        .unwrap();
+
+    let options = passkeys
+        .begin_registration(&session, NOW + RECENT)
+        .await
+        .unwrap();
+    let response =
+        Ceremony::registration(&options.challenge).make_registration(&Authenticator::es256(3));
+    harness.accounts.sign_out(&session).await.unwrap();
+    assert_eq!(
+        passkeys
+            .finish_registration(&session, &response, &name, late)
+            .await,
+        Err(PasskeyError::NotSignedIn)
     );
 }

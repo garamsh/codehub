@@ -4,9 +4,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// The issuer identifier: an https URL with no query, fragment or trailing slash, which is the
-/// tokens' `iss` and the base of the discovery document's location (OpenID Connect Discovery 1.0,
-/// sections 3 and 4; ADR 0108).
+/// The issuer identifier: an https origin, which is the tokens' `iss` and the base of the discovery
+/// document's location (OpenID Connect Discovery 1.0, sections 3 and 4; ADR 0108). It has no path:
+/// the module's routes are at the root of its host and its cookies are the host's, so an issuer
+/// under a path would name endpoints that answer nothing (issue #618).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Issuer(String);
 
@@ -21,6 +22,8 @@ pub enum InvalidIssuer {
     QueryOrFragment,
     /// The URL ends with a slash, which would double the slash before every path under it.
     TrailingSlash,
+    /// The URL has a path.
+    Path,
     /// The URL holds whitespace or a control character.
     Form,
 }
@@ -32,6 +35,7 @@ impl fmt::Display for InvalidIssuer {
             Self::NoHost => "the issuer's URL names a host",
             Self::QueryOrFragment => "the issuer's URL has no query or fragment",
             Self::TrailingSlash => "the issuer's URL does not end with a slash",
+            Self::Path => "the issuer's URL has no path: it is an origin, https://host",
             Self::Form => "the issuer's URL holds no whitespace or control character",
         })
     }
@@ -60,6 +64,9 @@ impl FromStr for Issuer {
         }
         if text.ends_with('/') {
             return Err(InvalidIssuer::TrailingSlash);
+        }
+        if rest.contains('/') {
+            return Err(InvalidIssuer::Path);
         }
         Ok(Self(text.to_owned()))
     }
@@ -125,11 +132,11 @@ mod tests {
 
     #[test]
     fn an_https_url_is_an_issuer_and_paths_go_under_it() {
-        let issuer: Issuer = "https://login.example.com/codehub".parse().unwrap();
+        let issuer: Issuer = "https://login.example.com:8443".parse().unwrap();
 
         assert_eq!(
             issuer.url("/.well-known/openid-configuration"),
-            "https://login.example.com/codehub/.well-known/openid-configuration"
+            "https://login.example.com:8443/.well-known/openid-configuration"
         );
     }
 
@@ -149,6 +156,10 @@ mod tests {
         assert_eq!(
             "https://login.example.com/".parse::<Issuer>(),
             Err(InvalidIssuer::TrailingSlash)
+        );
+        assert_eq!(
+            "https://login.example.com/codehub".parse::<Issuer>(),
+            Err(InvalidIssuer::Path)
         );
         assert_eq!(
             "https://login.example.com /a".parse::<Issuer>(),

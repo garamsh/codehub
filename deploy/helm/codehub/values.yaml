@@ -215,7 +215,7 @@ migrate:
 # Ingress or the HTTPRoute: route its Service to `issuer` with the cluster's own routing.
 login:
   enabled: false
-  # The issuer identifier, an https URL with no query, fragment or trailing slash.
+  # The issuer identifier, an https origin: https://host, with no path.
   issuer: ""
   # codehub's audience, the one `aud` of every access token it issues.
   audience: ""
@@ -232,6 +232,65 @@ login:
   introspection:
     clientId: ""
     secretSecret: {name: "", key: secret}
+  # The proxies in front of the role, addresses or blocks (10.0.0.0/8), whose X-Forwarded-For names
+  # the client. Behind a proxy with none listed, everyone counts as one address and shares its
+  # limits: five wrong recovery codes keep everybody from signing in with one for 15 minutes.
+  trustedProxies: []
+  # Where the web screens take their sign-in's answer: the redirect URIs of the client codehub-web,
+  # https or http to a loopback address. The client is served only where one is listed.
+  webRedirectUris: []
+  # Seconds a pod gets to finish its requests after SIGTERM; the role's own deadline is 25.
+  terminationGracePeriodSeconds: 40
+  probes:
+    startup: {periodSeconds: 2, failureThreshold: 60}
+    liveness: {periodSeconds: 10, failureThreshold: 3}
+    readiness: {periodSeconds: 5, failureThreshold: 2}
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  podAnnotations: {}
+
+# The web role (ADR 0127), off by default: a Deployment and a Service, and, where httpRoute is on, the
+# paths /, /assets, /auth and /web/api sent to it. It takes none of the core's configuration: it calls
+# the API through api's Service and serves its probes and /metrics on metrics.port alone, which it
+# requires. publicUrl is the screens' origin (https, no path); issuer, clientId and audience are
+# the issuer people sign in at, the client the role signs in as and codehub's audience, the one
+# `aud` the access tokens it keeps may carry; resource, sent where given, asks for it (RFC 8707).
+# The session cookie is sealed by `file`, the standard base64 form of a 256-bit key in keySecret,
+# mounted read-only, or by `transit`, the OpenBao Transit key transitKey, reached as `transit` below
+# says, logging in as transitRole under the ServiceAccount below; keySecret must then name no Secret.
+# Every pod uses the same key. The download URLs the API answers are signed for s3.publicEndpoint,
+# so the role's pods must reach the store at that address (docs/guide/deployment.md).
+web:
+  enabled: false
+  publicUrl: ""
+  issuer: ""
+  clientId: ""
+  audience: ""
+  scope: openid offline_access
+  resource: ""
+  # The garam link of the top bar; empty, none is shown.
+  garamUrl: ""
+  sessionLifetimeSeconds: 43200
+  sealer: file
+  keySecret: {name: "", key: key}
+  transitKey: codehub-web
+  # The Transit role the pod logs in as, where the sealer or the client's signer is transit.
+  transitRole: ""
+  # How the role authenticates to the issuer: empty, a public client; private-key-jwt, by
+  # assertions signed by clientSigner: file, the PEM PKCS#8 key of clientKeySecret, with the kid
+  # clientKeyId where the issuer knows it by another name than its thumbprint; or transit, the
+  # Transit key clientTransitKey (codehub-web-client where empty).
+  clientAuth: ""
+  clientSigner: ""
+  clientKeySecret: {name: "", key: key}
+  clientKeyId: ""
+  clientTransitKey: ""
+  replicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  service: {type: ClusterIP, port: 8070}
   # Seconds a pod gets to finish its requests after SIGTERM; the role's own deadline is 25.
   terminationGracePeriodSeconds: 40
   probes:

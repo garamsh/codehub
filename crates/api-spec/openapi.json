@@ -267,6 +267,79 @@
             "bearer": []
           }
         ]
+      },
+      "get": {
+        "summary": "List the organisations the caller sees: where codehub keeps the members, those it is an admin or a member of; under an outside decision point, those it may use (`CreateOrganisation`, `codehub:org.use`). A deleted organisation is never listed. In name order, a page at a time. A page may hold fewer entries than `limit` while `next` is given, so a client reads on until `next` is null; a page is never answered differently for what the caller may not see. A page read after a repository or organisation was created or deleted still holds each one that stayed, once.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where the page starts: the `next` of the page before, as it was given. A cursor says nothing a client may read; one this listing did not give is refused with 400. Without it the page is the first.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most entries the page holds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of organisations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganisationPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org}": {
@@ -454,7 +527,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NewName"
+                "$ref": "#/components/schemas/NewRepository"
               }
             }
           }
@@ -536,11 +609,93 @@
             "bearer": []
           }
         ]
+      },
+      "get": {
+        "summary": "List the repositories of an organisation that the caller may read, each with its description, whether it is public and where its `main` points. One it may not read and one deleted are left out with nothing to tell they exist (ADR 0064), and an organisation that does not exist answers an empty page; an outside decision point whose batched evaluations are turned on (`CODEHUB_AUTHZEN_EVALUATIONS`) and that advertises them is asked once for each 100 names of the directory passed over, whatever `limit` is, and otherwise once for each repository there. In name order, a page at a time. A page may hold fewer entries than `limit` while `next` is given, so a client reads on until `next` is null; a page is never answered differently for what the caller may not see. A page read after a repository or organisation was created or deleted still holds each one that stayed, once.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where the page starts: the `next` of the page before, as it was given. A cursor says nothing a client may read; one this listing did not give is refused with 400. Without it the page is the first.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most entries the page holds.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of repositories.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org}/repos/{repo}": {
       "get": {
-        "summary": "Answer a repository's name and identity, the identity a cloud's condition on a job identity token's `sub` names.",
+        "summary": "Answer a repository's name, identity, description and whether it is public; the identity is the one a cloud's condition on a job identity token's `sub` names.",
         "parameters": [
           {
             "name": "org",
@@ -567,7 +722,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Repository"
+                  "$ref": "#/components/schemas/RepositoryOverview"
                 }
               }
             }
@@ -584,6 +739,106 @@
           },
           "401": {
             "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository, or the caller may not read it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server failed; the body names no internals.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Replace a repository's description, which its admin may do (`DeleteRepository`, `codehub:repo.delete`), and answer the repository as it now stands.",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "description": "The organisation's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "description": "The repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDescription"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The repository, described anew.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryOverview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A name, path, address or body is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token was presented.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may read the repository but not administer it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4883,7 +5138,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets": {
       "get": {
         "summary": "List changesets newest first along first parents, from `main` or a named changeset, a page at a time.",
-        "description": "Only changesets that change a path the caller may read are listed, and with `path` only those that change that path or one under it; the rest are omitted with nothing to tell they exist. A request reads at most 10,000 changesets along the chain, so a page filtered by `path` may hold fewer than `limit` and still name a `next`.",
+        "description": "Only changesets that change a path the caller may read are listed, and with `path` only those that change that path or one under it; the rest are omitted with nothing to tell they exist. A changeset that changes no path is listed only without `path`. A request reads at most 10,000 changesets along the chain, so a page filtered by `path` may hold fewer than `limit` and still name a `next`.",
         "parameters": [
           {
             "name": "org",
@@ -4925,7 +5180,7 @@
             "name": "cursor",
             "in": "query",
             "required": false,
-            "description": "The `next` of the page before, which this page starts at in place of `at`. Opaque: a client passes it on as given.",
+            "description": "The `next` of the page before, which this page starts at in place of `at`. Opaque: a client passes it on as given. One this repository did not give is a 400.",
             "schema": {
               "type": "string"
             }
@@ -4954,7 +5209,7 @@
             }
           },
           "400": {
-            "description": "A name, path, address or body is malformed.",
+            "description": "A name, path, address or body is malformed, or `cursor` is not one this repository gave.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5004,7 +5259,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}": {
       "get": {
         "summary": "Read a changeset: its parents, who made it, when and why, and where its checks stand.",
-        "description": "Who made it, when and why are `null` where the caller may read none of the paths it changes against its first parent (ADR 0112).",
+        "description": "Who made it, when and why are `null` where the caller may read none of the paths it changes against its first parent (ADR 0112). A changeset that changes no path is told whole to whoever may read the repository.",
         "parameters": [
           {
             "name": "org",
@@ -5096,7 +5351,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/tree": {
       "get": {
         "summary": "List one folder of a changeset, each entry with the changeset that last changed it.",
-        "description": "A file is listed where the caller may read it, and a folder where it may read the folder's path or a file under it; the rest are omitted with nothing to tell they exist. A path that names a file, nothing or nothing the caller is shown is answered with no entries. An entry's `last` is the newest changeset along first parents, among 10,000, that changed a path at or under it which the caller may read.",
+        "description": "A file is listed where the caller may read it, and a folder where it may read a file under it; the rest are omitted with nothing to tell they exist. A path that names a file, nothing or nothing the caller is shown is answered with no entries. An entry's `last` is the newest changeset along first parents, among 10,000, that changed a path at or under it which the caller may read.",
         "parameters": [
           {
             "name": "org",
@@ -5197,7 +5452,7 @@
     "/v1/orgs/{org}/repos/{repo}/changesets/{id}/diff": {
       "get": {
         "summary": "Read what a changeset changed against its first parent, or against a base, with the lines each file adds and removes.",
-        "description": "Only the files the caller may read are answered; the rest are omitted with nothing to tell they exist. A moved file is a deletion and an addition. Beyond 300 files or 1 MiB of difference, and without `path`, each file's difference is `omitted` and its counts kept; asking with `path` answers that file whole.",
+        "description": "Only the files the caller may read are answered; the rest are omitted with nothing to tell they exist. A moved file is a deletion and an addition. Without `path`, beyond 300 such files no content is read: each file is answered by its `path` and `status`, its `diff` `omitted`, `added` and `removed` `null` and no `kind_change`. Beyond 1 MiB of difference, each file's `diff` is `omitted` and its counts kept. Asking with `path` answers that file whole.",
         "parameters": [
           {
             "name": "org",
@@ -8487,6 +8742,154 @@
           }
         }
       },
+      "Description": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          }
+        }
+      },
+      "RepositoryDescription": {
+        "description": "One line with no control character; empty where none is set.",
+        "type": "string",
+        "maxLength": 350
+      },
+      "RepositoryOverview": {
+        "description": "A repository as the screens show it. Fields may be added later; a client ignores those it does not know.",
+        "type": "object",
+        "required": [
+          "name",
+          "id",
+          "description",
+          "public"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "id": {
+            "description": "The repository's identity, never given to another repository: a decision point may name it by it, and a job identity token's `sub` carries it.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": {
+            "$ref": "#/components/schemas/RepositoryDescription"
+          },
+          "public": {
+            "description": "Whether every principal may read the repository; `null` where an outside decision point decides, which codehub does not ask.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "ListedRepository": {
+        "description": "A listed repository: the overview and where its `main` points.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RepositoryOverview"
+          },
+          {
+            "type": "object",
+            "required": [
+              "main"
+            ],
+            "properties": {
+              "main": {
+                "description": "The changeset `main` points at; `null` before anything has landed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "RepositoryPage": {
+        "description": "A page of repositories.",
+        "type": "object",
+        "required": [
+          "repos",
+          "next"
+        ],
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedRepository"
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; `null` where this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OrganisationPage": {
+        "description": "A page of organisations.",
+        "type": "object",
+        "required": [
+          "orgs",
+          "next"
+        ],
+        "properties": {
+          "orgs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "$ref": "#/components/schemas/Name"
+                }
+              }
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; `null` where this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NewRepository": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "description": {
+            "$ref": "#/components/schemas/RepositoryDescription"
+          }
+        }
+      },
+      "NewDescription": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "$ref": "#/components/schemas/RepositoryDescription"
+          }
+        }
+      },
       "Principal": {
         "type": "object",
         "required": [
@@ -9574,17 +9977,6 @@
           "actor": {
             "$ref": "#/components/schemas/Actor",
             "description": "The party that opened the workspace for its principal, where one did; absent where the principal opened it itself."
-          }
-        }
-      },
-      "Description": {
-        "type": "object",
-        "required": [
-          "description"
-        ],
-        "properties": {
-          "description": {
-            "type": "string"
           }
         }
       },
@@ -11238,7 +11630,7 @@
                 "type": "null"
               }
             ],
-            "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none."
+            "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none. A value to show, not proof of who acted: it can come from the text of an imported commit."
           },
           "timestamp": {
             "type": [
@@ -11257,7 +11649,7 @@
             "$ref": "#/components/schemas/ChangesetChecks"
           }
         },
-        "description": "`author`, `actor`, `timestamp` and `message` are `null` where the caller may read none of the paths the changeset changes."
+        "description": "`author`, `actor`, `timestamp` and `message` are `null` where the caller may read none of the paths the changeset changes, of which there is at least one."
       },
       "ChangesetPage": {
         "type": "object",
@@ -11336,7 +11728,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none."
+                    "description": "The bot that acted for the author, as the author text names it (ADR 0101); `null` where it names none. A value to show, not proof of who acted: it can come from the text of an imported commit."
                   },
                   "timestamp": {
                     "type": "integer"
@@ -11454,21 +11846,21 @@
                 "$ref": "#/components/schemas/Kind"
               }
             },
-            "description": "Present where the path is on both sides and its file kind differs, whatever the content does."
+            "description": "Present where the path is on both sides and its file kind differs, whatever the content does; absent where no content was read, for the number of files."
           },
           "added": {
             "type": [
               "integer",
               "null"
             ],
-            "description": "The lines added; `null` where a side is not text."
+            "description": "The lines added; `null` where a side is not text, or where no content was read, for the number of files."
           },
           "removed": {
             "type": [
               "integer",
               "null"
             ],
-            "description": "The lines removed; `null` where a side is not text."
+            "description": "The lines removed; `null` where a side is not text, or where no content was read, for the number of files."
           }
         }
       },

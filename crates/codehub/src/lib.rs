@@ -27,10 +27,10 @@ use adapter_openbao::TransitSecretSealer;
 use adapter_postgres::{
     Database, DatabaseError, PostgresAuthorisationDecision, PostgresBacklog,
     PostgresBackupSchedule, PostgresCacheRefs, PostgresChangesetLog, PostgresCheckPlanning,
-    PostgresCollectionMarks, PostgresContentHolds, PostgresDerivedData, PostgresDirectoryOutbox,
-    PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation, PostgresJobQueue,
-    PostgresJobSecrets, PostgresMembership, PostgresOwedChecks, PostgresPackageIndex,
-    PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
+    PostgresCollectionMarks, PostgresCommits, PostgresContentHolds, PostgresDerivedData,
+    PostgresDirectoryOutbox, PostgresDirectoryPurge, PostgresDraftStore, PostgresInstallation,
+    PostgresJobQueue, PostgresJobSecrets, PostgresMembership, PostgresOwedChecks,
+    PostgresPackageIndex, PostgresPrincipalDirectory, PostgresRateAllowance, PostgresReleaseRefs,
     PostgresRepositoryDirectory, PostgresRunnerRegistry,
 };
 use adapter_s3::{S3ObjectStore, S3PackageTarballs, S3StoreMarker};
@@ -87,8 +87,11 @@ mod readiness;
 mod registry;
 mod settings;
 mod telemetry;
+mod web;
 
-pub use login_role::{LoginMigrationOptions, LoginOptions, LoginRoleOptions};
+pub use login_role::{
+    LoginInviteAdminOptions, LoginMigrationOptions, LoginOptions, LoginRoleOptions,
+};
 pub use npm::{NpmError, NpmOptions};
 pub use overload::{ObjectTimeoutOptions, OverloadOptions, RateScope, TimingOptions};
 pub use postgres::{MigrationOptions, PostgresSettings, ReplicaOptions};
@@ -111,6 +114,7 @@ use settings::{
 };
 use telemetry::Telemetry;
 pub use telemetry::{BacklogOptions, LogFormat, TelemetryOptions};
+pub use web::{WebOptions, WebRoleOptions, WebSealerKind};
 
 /// Why the server did not start or stopped serving.
 #[derive(Debug)]
@@ -189,6 +193,10 @@ pub enum Error {
     Backup(String),
     /// A setting of the login module is refused; carries which and why.
     Login(String),
+    /// The operator's command could not invite an admin; carries why.
+    LoginInvitation(String),
+    /// The web role's settings are refused, or it cannot be built (ADR 0127).
+    Web(String),
     /// The login module's database could not be reached or schema `login` migrated.
     LoginDatabase(LoginDatabaseError),
     /// The runner API's SPIFFE mTLS could not be configured: its SVID, key or bundle cannot be
@@ -289,6 +297,8 @@ impl fmt::Display for Error {
             ),
             Self::Backup(error) => write!(f, "the backup failed: {error}"),
             Self::Login(reason) => write!(f, "the login module's settings are refused: {reason}"),
+            Self::LoginInvitation(reason) => write!(f, "no admin was invited: {reason}"),
+            Self::Web(reason) => write!(f, "the web role's settings are refused: {reason}"),
             Self::LoginDatabase(error) => error.fmt(f),
             Self::Spiffe(description) => write!(
                 f,
@@ -428,7 +438,7 @@ fn token_client(
 }
 
 /// Builds the signer `mode` selects (ADR 0068).
-fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
+pub(crate) fn signer_of(mode: SignerMode, timeout: Duration) -> Result<Arc<dyn Signer>, Error> {
     match mode {
         SignerMode::File { pem, kid } => FileSigner::new(&pem, kid.as_deref())
             .map(|signer| Arc::new(signer) as Arc<dyn Signer>)
@@ -610,6 +620,9 @@ struct Http<'a> {
     collection: Option<&'a CollectionOptions>,
     /// The login module's settings, for `all`, which runs it where they are given (ADR 0108).
     login: Option<&'a LoginOptions>,
+    /// The web role's settings with the Transit session it may seal under, for `all`, which runs
+    /// it where its public origin is given (ADR 0127).
+    web: Option<(&'a WebOptions, &'a settings::TransitOptions)>,
     /// Which SPIFFE IDs each organisation may register a runner by; none for a role that serves
     /// no user API.
     spiffe: SpiffeGrants,
@@ -622,7 +635,8 @@ struct Http<'a> {
 ///
 /// An [`Error`] naming the step that failed.
 pub async fn run(cli: Cli) -> Result<(), Error> {
-    let telemetry = Telemetry::install(cli.role.telemetry(), cli.role.name())?;
+    let telemetry =
+        Telemetry::install(cli.role.telemetry(), cli.role.name(), cli.role.log_output())?;
     let served = run_role(cli.role, &telemetry).await;
     telemetry.shutdown().await;
     served
@@ -650,8 +664,31 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 router,
                 adapter_http::metrics_router(telemetry.scrape()),
                 None,
+                None,
                 Vec::new(),
                 login_role::SHUTDOWN_DEADLINE,
+            )
+            .await
+        }
+        Role::LoginInviteAdmin(options) => login_role::invite_admin(&options).await,
+        Role::Web(options) => {
+            let built = web::server(&options.web, &options.transit)?;
+            let listen = ListenOptions {
+                listen: built.listen,
+                metrics_listen: Some(options.metrics_listen),
+            };
+            // The probes are served beside `/metrics` on the metrics address alone, since the
+            // routes send `/` to the role's listening address (ADR 0127).
+            let metrics = adapter_http::metrics_router(telemetry.scrape())
+                .merge(adapter_http::health_router(built.readiness));
+            listen_and_serve(
+                &listen,
+                built.router,
+                metrics,
+                None,
+                None,
+                vec![built.discovering],
+                web::SHUTDOWN_DEADLINE,
             )
             .await
         }
@@ -685,6 +722,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backup: None,
                 collection: None,
                 login: None,
+                web: None,
                 spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
@@ -714,6 +752,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backup: None,
                 collection: None,
                 login: None,
+                web: None,
                 spiffe: SpiffeGrants::default(),
             })
             .await
@@ -747,6 +786,7 @@ async fn run_role(role: Role, telemetry: &Telemetry) -> Result<(), Error> {
                 backup: Some(options.backup.as_ref()),
                 collection: Some(&options.collection),
                 login: Some(options.login.as_ref()),
+                web: Some((options.web.as_ref(), &options.authzen.transit)),
                 spiffe: options.runner_registration.runner_spiffe_orgs.clone(),
             })
             .await
@@ -1085,6 +1125,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         PostLandChecksAdapters {
             objects: objects.clone(),
             derived: Arc::new(PostgresDerivedData::new(&database)),
+            commits: Arc::new(PostgresCommits::new(&database)),
             log: Arc::new(PostgresChangesetLog::new(&database)),
             directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
             queue: Arc::new(PostgresJobQueue::new(&database)),
@@ -1166,6 +1207,7 @@ async fn work(options: &WorkerOptions, telemetry: &Telemetry) -> Result<(), Erro
         adapter_http::health_router(Arc::new(readiness)),
         adapter_http::metrics_router(telemetry.scrape()),
         None,
+        None,
         background,
         options.timing.shutdown_deadline(),
     )
@@ -1198,6 +1240,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         backup,
         collection,
         login,
+        web,
         spiffe,
     } = http;
     let npm = npm
@@ -1262,6 +1305,10 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         Some(options) => Some(login_role::server(options).await?),
         None => None,
     };
+    let web = web
+        .filter(|(options, _)| options.is_set())
+        .map(|(options, transit)| web::server(options, transit))
+        .transpose()?;
     let database = postgres::open(database_options, read_url).await?;
     let _watching = Telemetry::watch(
         database.clone(),
@@ -1389,6 +1436,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         log: Arc::new(PostgresChangesetLog::new(&database)),
         owed: Arc::new(PostgresOwedChecks::new(&database)),
         derived: Arc::new(PostgresDerivedData::new(&database)),
+        commits: Arc::new(PostgresCommits::new(&database)),
         drafts: Arc::new(PostgresDraftStore::new(&database)),
         directory: Arc::new(PostgresRepositoryDirectory::new(&database)),
         authorisation,
@@ -1433,6 +1481,7 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
     let state = ApiState {
         authentication: Arc::new(assembly.authentication()),
         repositories: Arc::new(assembly.repositories()),
+        repository_list: Arc::new(assembly.repository_list()),
         members: Arc::new(assembly.members()),
         source_control: Arc::new(assembly.source_control()),
         runners: Arc::new(assembly.runners()),
@@ -1539,35 +1588,38 @@ async fn serve(http: Http<'_>) -> Result<(), Error> {
         }
         _ => router,
     };
-    if let Some((login_listen, login_router)) = login {
-        background.push(serving_login(login_listen, login_router).await?);
+    if let Some(built) = web {
+        background.push(serving_beside("web role", built.listen, built.router).await?);
+        background.push(built.discovering);
     }
     listen_and_serve(
         listen,
         router,
         adapter_http::metrics_router(telemetry.scrape()),
         runner_mtls,
+        login,
         background,
         timing.shutdown_deadline(),
     )
     .await
 }
 
-/// Binds `listen` and serves the login module's `router` there, as a background task of `all`,
-/// which stops with the process.
-async fn serving_login(listen: SocketAddr, router: axum::Router) -> Result<Background, Error> {
+/// Binds `listen` and serves `router` there, the router of the `what`, as a background task of
+/// `all`, which stops with the process.
+async fn serving_beside(
+    what: &'static str,
+    listen: SocketAddr,
+    router: axum::Router,
+) -> Result<Background, Error> {
     let listener = TcpListener::bind(listen)
         .await
         .map_err(|error| Error::Bind(listen, error))?;
     let address = listener.local_addr().map_err(Error::Serve)?;
     // Nowhere left to report a failed stderr write.
-    let _ = writeln!(
-        std::io::stderr(),
-        "codehub login module listening on {address}"
-    );
+    let _ = writeln!(std::io::stderr(), "codehub {what} listening on {address}");
     Ok(Box::pin(async move {
         if let Err(error) = axum::serve(listener, router).await {
-            tracing::error!(%error, "the login module stopped serving");
+            tracing::error!(%error, "the {what} stopped serving");
         }
     }))
 }
@@ -1580,14 +1632,16 @@ struct Served {
 }
 
 /// Binds the listening address and serves `router`, `metrics` beside it or on the metrics address
-/// where one is given, and the runner API on its mTLS listener where it has one, with the
-/// `background` tasks running alongside, until SIGTERM or SIGINT; then lets the requests in flight
-/// finish for up to `deadline` and returns, dropping any still open.
+/// where one is given, the runner API on its mTLS listener where it has one, and the login
+/// module's router on its own address where `all` runs it, with the `background` tasks running
+/// alongside, until SIGTERM or SIGINT; then lets the requests in flight on every listener finish
+/// for up to `deadline` and returns, dropping any still open.
 async fn listen_and_serve(
     listen: &ListenOptions,
     router: axum::Router,
     metrics: axum::Router,
     runner_mtls: Option<Served>,
+    login: Option<(SocketAddr, axum::Router)>,
     background: Vec<Background>,
     deadline: Duration,
 ) -> Result<(), Error> {
@@ -1617,6 +1671,18 @@ async fn listen_and_serve(
         let address = listener.local_addr().map_err(Error::Serve)?;
         let _ = writeln!(std::io::stderr(), "codehub serving /metrics on {address}");
     }
+    let login = match login {
+        Some((address, router)) => {
+            let listener = bind(address).await?;
+            let address = listener.local_addr().map_err(Error::Serve)?;
+            let _ = writeln!(
+                std::io::stderr(),
+                "codehub login module listening on {address}"
+            );
+            Some((listener, router))
+        }
+        None => None,
+    };
     let (stop, stopping) = tokio::sync::watch::channel(false);
     let stopped = move || {
         let mut stopping = stopping.clone();
@@ -1646,8 +1712,14 @@ async fn listen_and_serve(
             None => Ok(()),
         }
     };
-    let (http, mtls, metrics) = tokio::join!(http, mtls, metrics);
-    let served = http.and(mtls).and(metrics).map_err(Error::Serve);
+    let login = async {
+        match login {
+            Some((listener, router)) => serve_until(listener, router, stopped(), deadline).await,
+            None => Ok(()),
+        }
+    };
+    let (http, mtls, metrics, login) = tokio::join!(http, mtls, metrics, login);
+    let served = http.and(mtls).and(metrics).and(login).map_err(Error::Serve);
     signalled.abort();
     for task in background {
         task.abort();

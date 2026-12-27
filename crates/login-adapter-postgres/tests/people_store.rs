@@ -6,14 +6,14 @@ pub mod common;
 use std::time::Duration;
 
 use common::TestDatabase;
-use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+use login::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 use login::domain::people::invitation::Invitation;
 use login::domain::people::person::Person;
 use login::domain::people::session::SessionStart;
 use login::domain::provider::id::{ID_RANDOM_BYTES, Subject};
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::{PeopleStore, StandingChange};
-use login::port::driven::provider::suspensions::Suspensions;
+use login::port::driven::provider::directory::Directory;
 use login_adapter_postgres::{LoginDatabase, LoginDatabaseOptions, PostgresPeopleStore};
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 
@@ -79,7 +79,7 @@ fn invitation(token: &str, name: &str) -> Invitation {
 /// Where `address` is not an IP address.
 #[cfg(test)]
 fn recovery(address: &str) -> AttemptKey {
-    AttemptKey::recovery(RecoverySource::from(
+    AttemptKey::recovery(RequestSource::from(
         address.parse::<std::net::IpAddr>().unwrap(),
     ))
 }
@@ -95,7 +95,10 @@ fn attempt() -> AttemptKey {
 fn session(token: &str) -> SessionStart {
     SessionStart {
         token: SecretHash::of(token),
+        authenticated_at: NOW - 3,
         expires_at: NOW + 50,
+        passkey: None,
+        signed_in_for: Some(SecretHash::of("request")),
     }
 }
 
@@ -263,13 +266,13 @@ async fn a_session_reads_back_until_it_ends_or_is_ended() {
             .unwrap();
     }
 
-    assert!(
-        store
-            .session(&SecretHash::of("session-1"), NOW + 49)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    let (kept, _) = store
+        .session(&SecretHash::of("session-1"), NOW + 49)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.authenticated_at, Some(NOW - 3));
+    assert_eq!(kept.signed_in_for, Some(SecretHash::of("request")));
     assert_eq!(
         store.session(&SecretHash::of("session-1"), NOW + 50).await,
         Ok(None)
@@ -346,6 +349,26 @@ async fn a_suspension_forgets_sessions_and_invitations_revokes_grants_and_refuse
             NOW + 100
         ))
         .await;
+    // What Ada approved, and what nobody has decided yet, which is no one's to forget.
+    let approve = format!(
+        "insert into login.device_authorizations \
+           (device_code_hash, user_code, client_id, scope, expires_at, poll_interval, subject) \
+           values ('a', 'BCDFGHJK', 'ch', 'openid', {0}, 5, '{ada}'), \
+                  ('b', 'LMNPQRST', 'ch', 'openid', {0}, 5, null) \
+           on conflict do nothing; \
+         insert into login.authorization_codes \
+           (code_hash, client_id, redirect_uri, code_challenge, scope, subject, expires_at) \
+           values ('c', 'web', 'https://app.example/', 'x', 'openid', '{ada}', {0})",
+        NOW + 100
+    );
+    let only_the_undecided = "do $$ begin \
+           if exists (select from login.authorization_codes) \
+             or (select array_agg(user_code) from login.device_authorizations) \
+               <> array['LMNPQRST'] \
+           then raise exception 'not what the suspension should leave'; \
+           end if; \
+         end $$";
+    database.run(&approve).await;
     let only_revoked_grants = "do $$ begin \
            if exists (select from login.grants where not revoked) \
            then raise exception 'a grant of the suspended person stands'; \
@@ -400,11 +423,15 @@ async fn a_suspension_forgets_sessions_and_invitations_revokes_grants_and_refuse
         )
         .await;
     database.run(only_revoked_grants).await;
+    database.run(only_the_undecided).await;
 
+    // An approval whose session was read before the suspension is recorded beside it.
+    database.run(&approve).await;
     assert_eq!(
         store.unsuspend(&admin(), &ada).await,
         Ok(StandingChange::Made)
     );
+    database.run(only_the_undecided).await;
     database.run(only_revoked_grants).await;
     assert_eq!(store.suspended(&ada).await, Ok(false));
     assert_eq!(
@@ -822,4 +849,25 @@ async fn a_redemption_whose_withdrawal_fails_keeps_the_code_and_starts_no_sessio
             .await,
         Ok(Some(admin))
     );
+}
+
+#[tokio::test]
+async fn every_person_is_read_with_their_standing() {
+    let (store, database) = store().await;
+    let ada = subject(1);
+    database
+        .run(&format!(
+            "insert into login.people (subject, name, admin, suspended, created_at) \
+             values ('{ada}', 'Ada', false, true, {NOW})"
+        ))
+        .await;
+
+    let mut people = store.people().await.unwrap();
+    people.sort_by_key(|person| person.name.as_str().to_owned());
+
+    let read: Vec<_> = people
+        .iter()
+        .map(|person| (person.subject, person.admin, person.suspended))
+        .collect();
+    assert_eq!(read, [(ada, false, true), (admin(), true, false)]);
 }

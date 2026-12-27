@@ -17,7 +17,7 @@ use crate::cli::{
 };
 use crate::content::{Remote, Store, identify_file, receive};
 use crate::failure::Failure;
-use crate::login;
+use crate::login::{self, RenewalError};
 use crate::state::{RepositoryRef, State, StateFile};
 use crate::view::View;
 use crate::wire::{
@@ -57,7 +57,7 @@ pub async fn execute(
     let json = cli.json;
     match cli.command {
         Command::Login(arguments) => log_in(context, &arguments, json, out, err).await,
-        Command::Use { repository } => select(context, repository),
+        Command::Use { repository } => select(context, repository).await,
         Command::Put(arguments) => put(context, &arguments).await,
         Command::Land(arguments) => land(context, &arguments, json, out).await,
         Command::Discard(arguments) => discard(context, &arguments).await,
@@ -83,6 +83,9 @@ pub async fn execute(
         Command::Repo {
             command: RepoCommand::Create { repository },
         } => create_repository(context, &repository, json, out).await,
+        Command::Repo {
+            command: RepoCommand::List { organisation },
+        } => list_repositories(context, &organisation, json, out).await,
         Command::Repo {
             command: RepoCommand::Show { repository },
         } => show_repository(context, &repository, json, out).await,
@@ -117,7 +120,14 @@ impl Session {
         let credentials = &context.credentials;
         let given = credentials.server_url.as_deref().map(trim_server);
         let Some(source) = credentials.source() else {
-            let state = context.state.require()?;
+            let mut state = context.state.require()?;
+            if state
+                .refresh
+                .as_ref()
+                .is_some_and(|kept| kept.is_due(login::now()))
+            {
+                state = renewed(context, state).await?;
+            }
             let token = state.token.ok_or_else(not_logged_in)?;
             return Ok(Self {
                 server: given.unwrap_or(state.server),
@@ -150,6 +160,52 @@ impl Session {
         self.repository.as_ref().ok_or_else(|| {
             Failure::Other("no repository selected; run `ch use <org>/<repo>`".to_owned())
         })
+    }
+}
+
+/// `state`, whose token is due, with a renewed token; as it is, saying why on standard error, where
+/// the token could not be renewed and has not expired yet.
+async fn renewed(context: &Context, state: State) -> Result<State, Failure> {
+    let is_expired = state
+        .refresh
+        .as_ref()
+        .is_none_or(|kept| kept.expires_at <= login::now());
+    match renew(context).await {
+        Ok(renewed) => Ok(renewed),
+        Err(failure @ Failure::NotLoggedIn(_)) => Err(failure),
+        Err(failure) if !is_expired => {
+            eprintln!("ch: {failure}; the token is used until it expires");
+            Ok(state)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Renews the stored token while no other `ch` does, unless one did while this waited: the state
+/// as it is then stored. A login the issuer refuses to renew is forgotten.
+async fn renew(context: &Context) -> Result<State, Failure> {
+    let lock = context.state.lock().await?;
+    let mut state = context.state.require()?;
+    let Some(kept) = state.refresh.take_if(|kept| kept.is_due(login::now())) else {
+        return Ok(state);
+    };
+    match login::renew(&context.http, &kept).await {
+        Ok(tokens) => {
+            state.token = Some(tokens.access_token);
+            state.refresh = tokens.refresh;
+            lock.save(&state)?;
+            Ok(state)
+        }
+        Err(RenewalError::Refused) => {
+            state.token = None;
+            lock.save(&state)?;
+            Err(Failure::NotLoggedIn(
+                "the login is over: the issuer refused to renew it; run `ch login`".to_owned(),
+            ))
+        }
+        Err(RenewalError::Failed(reason)) => {
+            Err(Failure::Other(format!("cannot renew the login: {reason}")))
+        }
     }
 }
 
@@ -186,10 +242,13 @@ async fn log_in(
     }
     let flow = login::start(&context.http, &arguments.issuer, &arguments.client_id).await?;
     writeln!(err, "{}", flow.prompt())?;
-    let token = flow.poll(&context.http).await?;
+    let tokens = flow.poll(&context.http).await?;
     let server = trim_server(&arguments.server);
     // Asked before the state is saved, so that a login that names no one stores nothing.
-    let principal = Api::new(&context.http, &server, &token).principal().await?;
+    let principal = Api::new(&context.http, &server, &tokens.access_token)
+        .principal()
+        .await?;
+    let lock = context.state.lock().await?;
     let repository = context
         .state
         .load()
@@ -197,11 +256,13 @@ async fn log_in(
         .flatten()
         .filter(|state| state.server == server)
         .and_then(|state| state.repository);
-    context.state.save(&State {
+    lock.save(&State {
         server,
-        token: Some(token),
+        token: Some(tokens.access_token),
+        refresh: tokens.refresh,
         repository,
     })?;
+    drop(lock);
     if json {
         print_json(out, &principal)
     } else {
@@ -223,8 +284,9 @@ async fn log_in(
 
 /// Records `repository`. Without a state, a token source and `--server` give it a state of its
 /// own, which holds no token.
-fn select(context: &Context, repository: RepositoryRef) -> Result<(), Failure> {
+async fn select(context: &Context, repository: RepositoryRef) -> Result<(), Failure> {
     let credentials = &context.credentials;
+    let lock = context.state.lock().await?;
     let mut state = match (
         context.state.load()?,
         credentials.source(),
@@ -234,13 +296,14 @@ fn select(context: &Context, repository: RepositoryRef) -> Result<(), Failure> {
         (None, Some(_), Some(server)) => State {
             server: trim_server(server),
             token: None,
+            refresh: None,
             repository: None,
         },
         (None, Some(_), None) => return Err(no_server()),
         (None, None, _) => return Err(not_logged_in()),
     };
     state.repository = Some(repository);
-    context.state.save(&state)
+    lock.save(&state)
 }
 
 /// The address of `bytes`: `sha256:` and the digest in lowercase hex.
@@ -478,6 +541,45 @@ async fn create_repository(
         )?;
         Ok(())
     }
+}
+
+/// Prints every repository of `organisation` the caller may read, reading the listing a page at a
+/// time until it has no next page.
+async fn list_repositories(
+    context: &Context,
+    organisation: &str,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    let session = Session::open(context).await?;
+    let api = session.api(context);
+    let mut repositories = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = api.repositories(organisation, cursor.as_deref()).await?;
+        repositories.extend(page.repos);
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    if json {
+        return print_json(out, &repositories);
+    }
+    for repository in &repositories {
+        let public = match repository.public {
+            Some(true) => "public",
+            Some(false) => "private",
+            None => "-",
+        };
+        let main = repository.main.as_deref().unwrap_or("-");
+        writeln!(
+            out,
+            "{organisation}/{} {} {public} {main}",
+            repository.name, repository.id
+        )?;
+    }
+    Ok(())
 }
 
 async fn show_repository(

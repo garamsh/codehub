@@ -587,7 +587,8 @@ async fn answers_a_repositorys_identity_to_a_reader_and_404_to_others_as_for_a_m
 
     let found = api.get("/v1/orgs/acme/repos/app", &ada).await;
     assert_eq!(found.status, StatusCode::OK);
-    assert_eq!(found.body, created.body);
+    assert_eq!(found.body["name"], created.body["name"]);
+    assert_eq!(found.body["id"], created.body["id"]);
 
     let hidden = api.get("/v1/orgs/acme/repos/app", &carol).await;
     let missing = api.get("/v1/orgs/acme/repos/ghost", &carol).await;
@@ -863,12 +864,45 @@ impl Repositories for Failing {
         Err(failure())
     }
 
-    async fn create_repository(
+    async fn create_described_repository(
         &self,
         _caller: &app::domain::organisation::principal::Caller,
         _organisation: &OrganisationName,
         _repository: &RepositoryName,
+        _description: &app::domain::organisation::description::Description,
     ) -> Result<RepositoryId, RepositoriesError> {
+        Err(failure())
+    }
+
+    async fn repository(
+        &self,
+        _caller: &app::domain::organisation::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+    ) -> Result<app::port::driving::organisation::repositories::RepositoryOverview, RepositoriesError>
+    {
+        Err(failure())
+    }
+
+    async fn describe_repository(
+        &self,
+        _caller: &app::domain::organisation::principal::Caller,
+        _organisation: &OrganisationName,
+        _repository: &RepositoryName,
+        _description: &app::domain::organisation::description::Description,
+    ) -> Result<app::port::driving::organisation::repositories::RepositoryOverview, RepositoriesError>
+    {
+        Err(failure())
+    }
+
+    async fn organisations(
+        &self,
+        _caller: &app::domain::organisation::principal::Caller,
+        _request: &app::domain::organisation::listing::PageRequest<OrganisationName>,
+    ) -> Result<
+        app::domain::organisation::listing::Page<OrganisationName, OrganisationName>,
+        RepositoriesError,
+    > {
         Err(failure())
     }
 

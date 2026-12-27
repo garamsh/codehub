@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 
+use crate::domain::people::attempt::AttemptLimit;
 use crate::domain::provider::client::{ClientId, Clients};
 use crate::domain::provider::issuer::{Audience, Issuer};
 use crate::domain::provider::secret::SecretHash;
-use crate::port::driven::provider::access_token_signing::AccessTokenSigning;
+use crate::port::driven::provider::directory::Directory;
 use crate::port::driven::provider::grant_store::GrantStore;
-use crate::port::driven::provider::suspensions::Suspensions;
+use crate::port::driven::provider::token_signing::TokenSigning;
 
 /// How long what the provider issues stays valid, in seconds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -89,11 +90,19 @@ pub struct ProviderSettings {
     pub verification_uri: String,
     /// How long what is issued stays valid.
     pub lifetimes: Lifetimes,
+    /// The device authorizations one source may start.
+    pub device_starts: AttemptLimit,
 }
 
+/// 30 device authorizations from one source in 10 minutes, a device code's lifetime (issue #618).
+pub const DEVICE_STARTS: AttemptLimit = AttemptLimit {
+    max: 30,
+    window: 10 * 60,
+};
+
 /// The OpenID Connect provider: it serves [`DeviceFlow`], [`AuthorizationFlow`], [`Tokens`] and
-/// [`Introspection`] over a [`GrantStore`], signs access tokens through [`AccessTokenSigning`],
-/// and reads through [`Suspensions`] whether the person a token names is suspended.
+/// [`Introspection`] over a [`GrantStore`], signs its tokens through [`TokenSigning`],
+/// and reads through [`Directory`] whether the person a token names is suspended and their name.
 ///
 /// [`DeviceFlow`]: crate::port::driving::provider::device_flow::DeviceFlow
 /// [`AuthorizationFlow`]: crate::port::driving::provider::authorization_flow::AuthorizationFlow
@@ -101,25 +110,25 @@ pub struct ProviderSettings {
 /// [`Introspection`]: crate::port::driving::provider::introspection::Introspection
 pub struct Provider {
     store: Arc<dyn GrantStore>,
-    signing: Arc<dyn AccessTokenSigning>,
-    suspensions: Arc<dyn Suspensions>,
+    signing: Arc<dyn TokenSigning>,
+    directory: Arc<dyn Directory>,
     settings: ProviderSettings,
 }
 
 impl Provider {
-    /// The provider keeping its state in `store`, signing with `signing` and reading whether a
-    /// person is suspended from `suspensions`, as `settings` say.
+    /// The provider keeping its state in `store`, signing with `signing` and reading the people
+    /// its grants name from `directory`, as `settings` say.
     #[must_use]
     pub fn new(
         store: Arc<dyn GrantStore>,
-        signing: Arc<dyn AccessTokenSigning>,
-        suspensions: Arc<dyn Suspensions>,
+        signing: Arc<dyn TokenSigning>,
+        directory: Arc<dyn Directory>,
         settings: ProviderSettings,
     ) -> Self {
         Self {
             store,
             signing,
-            suspensions,
+            directory,
             settings,
         }
     }

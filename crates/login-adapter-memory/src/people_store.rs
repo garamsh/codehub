@@ -1,21 +1,22 @@
 //! The people's state in a mutex, forgotten with the process; it answers the provider's
-//! [`Suspensions`] too.
+//! [`Directory`] too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use login::domain::passkey::credential::CredentialId;
 use login::domain::people::attempt::{AttemptKey, AttemptLimit};
 use login::domain::people::invitation::Invitation;
-use login::domain::people::person::Person;
+use login::domain::people::person::{Person, PersonName};
 use login::domain::people::session::{Session, SessionStart};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
 use login::port::driven::people::people_store::{PeopleStore, PeopleStoreError, StandingChange};
-use login::port::driven::provider::suspensions::{Suspensions, SuspensionsError};
+use login::port::driven::provider::directory::{Directory, DirectoryError};
 
 use crate::MemoryGrantStore;
 
-/// A [`PeopleStore`] in memory, which serves [`Suspensions`] from the people it keeps and revokes
+/// A [`PeopleStore`] in memory, which serves [`Directory`] from the people it keeps and revokes
 /// a suspended person's grants in the provider's [`MemoryGrantStore`].
 #[derive(Debug)]
 pub struct MemoryPeopleStore {
@@ -28,9 +29,18 @@ struct State {
     people: HashMap<Subject, Person>,
     invitations: Vec<Invitation>,
     codes: HashMap<SecretHash, Subject>,
-    sessions: HashMap<SecretHash, Session>,
+    sessions: HashMap<SecretHash, KeptSession>,
+    /// The passkeys deleted, which sign nobody in any more.
+    deleted_passkeys: HashSet<CredentialId>,
     /// When each attempt counted under a key was admitted, and when it stops being counted.
     attempts: HashMap<AttemptKey, Vec<Attempt>>,
+}
+
+/// A session, and the passkey it was signed in with, where it was with one.
+#[derive(Clone, Debug)]
+struct KeptSession {
+    session: Session,
+    passkey: Option<CredentialId>,
 }
 
 /// An attempt as it is counted.
@@ -52,7 +62,30 @@ impl MemoryPeopleStore {
 
     /// Keeps `person` directly, as a test's first admin, whom no invitation made.
     pub fn put_person(&self, person: Person) {
+        if person.suspended {
+            self.grants.suspend(&person.subject);
+        }
         self.state().people.insert(person.subject, person);
+    }
+
+    /// Ends the sessions signed in with the passkey `id` of the person named `subject`, and starts
+    /// no more; where it `is_last`, only while the person has an unused recovery code. Whether it
+    /// did.
+    pub(crate) fn forget_passkey(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+        is_last: bool,
+    ) -> bool {
+        let mut state = self.state();
+        if is_last && !state.codes.values().any(|holder| holder == subject) {
+            return false;
+        }
+        state
+            .sessions
+            .retain(|_, kept| kept.passkey.as_ref() != Some(id));
+        state.deleted_passkeys.insert(id.clone());
+        true
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -85,13 +118,19 @@ impl State {
 
     /// Keeps `session` for `subject`, and forgets the sessions that ended by `now`.
     fn start_session(&mut self, subject: Subject, session: &SessionStart, now: i64) {
-        self.sessions.retain(|_, kept| kept.expires_at > now);
+        self.sessions
+            .retain(|_, kept| kept.session.expires_at > now);
         self.sessions.insert(
             session.token,
-            Session {
-                token: session.token,
-                subject,
-                expires_at: session.expires_at,
+            KeptSession {
+                session: Session {
+                    token: session.token,
+                    subject,
+                    authenticated_at: Some(session.authenticated_at),
+                    expires_at: session.expires_at,
+                    signed_in_for: session.signed_in_for,
+                },
+                passkey: session.passkey.clone(),
             },
         );
     }
@@ -131,6 +170,10 @@ impl State {
 impl PeopleStore for MemoryPeopleStore {
     async fn person(&self, subject: &Subject) -> Result<Option<Person>, PeopleStoreError> {
         Ok(self.state().people.get(subject).cloned())
+    }
+
+    async fn people(&self) -> Result<Vec<Person>, PeopleStoreError> {
+        Ok(self.state().people.values().cloned().collect())
     }
 
     async fn put_invitation(
@@ -211,7 +254,8 @@ impl PeopleStore for MemoryPeopleStore {
         now: i64,
     ) -> Result<bool, PeopleStoreError> {
         let mut state = self.state();
-        if !state.in_good_standing(subject) {
+        let deleted = |id| state.deleted_passkeys.contains(id);
+        if !state.in_good_standing(subject) || session.passkey.as_ref().is_some_and(deleted) {
             return Ok(false);
         }
         state.start_session(*subject, session, now);
@@ -240,13 +284,14 @@ impl PeopleStore for MemoryPeopleStore {
         Ok(state
             .sessions
             .get(token)
+            .map(|kept| kept.session)
             .filter(|session| session.expires_at > now)
             .and_then(|session| {
                 state
                     .people
                     .get(&session.subject)
                     .filter(|person| !person.suspended)
-                    .map(|person| (*session, person.clone()))
+                    .map(|person| (session, person.clone()))
             }))
     }
 
@@ -270,12 +315,12 @@ impl PeopleStore for MemoryPeopleStore {
         }
         state
             .sessions
-            .retain(|_, session| session.subject != *subject);
+            .retain(|_, kept| kept.session.subject != *subject);
         state
             .invitations
             .retain(|invitation| invitation.invited_by != Some(*subject));
         // Under the people's lock, so that the revocation is one step with the suspension.
-        self.grants.revoke_grants_of(subject);
+        self.grants.suspend(subject);
         Ok(StandingChange::Made)
     }
 
@@ -288,6 +333,7 @@ impl PeopleStore for MemoryPeopleStore {
         let change = state.may_change_standing(by, subject);
         if let (StandingChange::Made, Some(person)) = (change, state.people.get_mut(subject)) {
             person.suspended = false;
+            self.grants.unsuspend(subject);
         }
         Ok(change)
     }
@@ -312,13 +358,27 @@ impl PeopleStore for MemoryPeopleStore {
 }
 
 #[async_trait::async_trait]
-impl Suspensions for MemoryPeopleStore {
-    async fn suspended(&self, subject: &Subject) -> Result<bool, SuspensionsError> {
+impl Directory for MemoryPeopleStore {
+    async fn suspended(&self, subject: &Subject) -> Result<bool, DirectoryError> {
         Ok(self
             .state()
             .people
             .get(subject)
             .is_some_and(|person| person.suspended))
+    }
+
+    async fn name(&self, subject: &Subject) -> Result<Option<PersonName>, DirectoryError> {
+        let state = self.state();
+        Ok(state.people.get(subject).map(|person| person.name.clone()))
+    }
+
+    async fn admit(
+        &self,
+        key: &AttemptKey,
+        limit: AttemptLimit,
+        now: i64,
+    ) -> Result<bool, DirectoryError> {
+        Ok(self.state().admit_attempt(key, limit, now))
     }
 }
 
@@ -326,12 +386,12 @@ impl Suspensions for MemoryPeopleStore {
 mod tests {
     use std::net::IpAddr;
 
-    use login::domain::people::attempt::{AttemptKey, AttemptLimit, RecoverySource};
+    use login::domain::people::attempt::{AttemptKey, AttemptLimit, RequestSource};
 
     use super::State;
 
     fn recovery(address: [u8; 4]) -> AttemptKey {
-        AttemptKey::recovery(RecoverySource::from(IpAddr::from(address)))
+        AttemptKey::recovery(RequestSource::from(IpAddr::from(address)))
     }
 
     #[test]

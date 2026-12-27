@@ -40,6 +40,7 @@ use app::port::driving::organisation::authentication::Authentication;
 use app::port::driving::organisation::members::Members;
 use app::port::driving::organisation::repositories::Repositories;
 use app::port::driving::registry::registry_token::RegistryToken;
+use app::port::driving::workspaces::repository_list::RepositoryList;
 use app::port::driving::workspaces::source_control::SourceControl;
 use async_trait::async_trait;
 use axum::Router;
@@ -52,7 +53,7 @@ use jwt_signer::Signer;
 use crate::problem::Problem;
 
 pub use crate::extract::Workload;
-pub use crate::jwks::JobKeys;
+pub use crate::jwks::{JobKeys, published_keys};
 pub use crate::npm::{NpmRegistry, Publishing};
 pub use crate::overload::{AcceptRate, Admission, InFlight, Limits, registration_body_bytes};
 
@@ -104,8 +105,10 @@ pub struct RunnerSettings {
 pub struct ApiState {
     /// Identifies the caller of every route but the probes.
     pub authentication: Arc<dyn Authentication>,
-    /// Finds the repositories, and creates them and the organisations.
+    /// Finds, describes and lists the repositories and the organisations, and creates them.
     pub repositories: Arc<dyn Repositories>,
+    /// Lists an organisation's repositories with where each one's `main` points.
+    pub repository_list: Arc<dyn RepositoryList>,
     /// Administers members and their grants.
     pub members: Arc<dyn Members>,
     /// Serves the drafts, the landing and the reads of source control.
@@ -164,12 +167,14 @@ routes! {
     ROUTES, routed, Arc<ApiState>;
     "/v1/openapi.json" => get(openapi);
     "/v1/principal" => get(principal::own);
-    "/v1/orgs" => post(repositories::create_organisation);
+    "/v1/orgs" => post(repositories::create_organisation), get(repositories::organisations);
     "/v1/orgs/{org}" => delete(repositories::delete_organisation);
     "/v1/orgs/{org}/undelete" => post(repositories::undelete_organisation);
-    "/v1/orgs/{org}/repos" => post(repositories::create_repository);
+    "/v1/orgs/{org}/repos" =>
+        post(repositories::create_repository), get(repositories::list_repositories);
     "/v1/orgs/{org}/repos/{repo}" =>
-        get(repositories::repository), delete(repositories::delete_repository);
+        get(repositories::repository), patch(repositories::describe_repository),
+        delete(repositories::delete_repository);
     "/v1/orgs/{org}/repos/{repo}/undelete" => post(repositories::undelete_repository);
     "/v1/orgs/{org}/members" =>
         put(members::add_member), delete(members::remove_member);

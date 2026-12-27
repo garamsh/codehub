@@ -93,6 +93,7 @@ fn adapters(harness: &Harness, planning: Arc<dyn CheckPlanning>) -> PostLandChec
     PostLandChecksAdapters {
         objects: harness.objects().clone(),
         derived: harness.derived().clone(),
+        commits: harness.commits().clone(),
         log: harness.log().clone(),
         directory: harness.directory().clone(),
         queue: harness.queue.clone(),

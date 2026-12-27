@@ -13,8 +13,9 @@ use crate::state::RepositoryRef;
 use crate::wire::{
     Access, Blame, Checks, Created, Deleted, Description, Diff, File, Files, Grant, History,
     Landed, Landing, ListedRef, Member, NewName, NewPool, NewRunner, Plan, Pool, PoolRules, Pools,
-    Principal, PutReleaseRef, Ref, RefList, Repository, Run, RunFiles, Runner, Runners, Snapshot,
-    StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance, UploadGrants, Workspace,
+    Principal, PutReleaseRef, Ref, RefList, Repository, RepositoryPage, Run, RunFiles, Runner,
+    Runners, Snapshot, StagedFile, StartRun, TransferGrant, TransferMethod, UploadAcceptance,
+    UploadGrants, Workspace,
 };
 use crate::wire::{DraftAcceptance, DraftFileRegistration, DraftUploads, RegisteredFile};
 
@@ -172,6 +173,26 @@ impl<'a> Api<'a> {
         };
         let path = format!("orgs/{}/repos", encode(&repository.organisation));
         self.call(Method::POST, &path, Some(&body), Operation::Other)
+            .await
+    }
+
+    /// A page of the repositories of `organisation` the caller may read, of up to 100, starting
+    /// at `cursor`, a page's `next`, or at the first where it is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the request or the server's answer fails.
+    pub async fn repositories(
+        &self,
+        organisation: &str,
+        cursor: Option<&str>,
+    ) -> Result<RepositoryPage, Failure> {
+        let mut path = format!("orgs/{}/repos?limit=100", encode(organisation));
+        if let Some(cursor) = cursor {
+            path.push_str("&cursor=");
+            path.push_str(&encode(cursor));
+        }
+        self.call(Method::GET, &path, None::<&()>, Operation::Other)
             .await
     }
 

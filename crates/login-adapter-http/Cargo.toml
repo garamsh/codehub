@@ -6,16 +6,18 @@ rust-version.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["tokio"] }
 base64.workspace = true
 form_urlencoded.workspace = true
 jwt-signer = { path = "../jwt-signer" }
 login = { path = "../login" }
 serde_json.workspace = true
+time.workspace = true
 tower = { workspace = true, features = ["timeout", "util"] }
 tracing.workspace = true
 
 [dev-dependencies]
+aws-lc-rs.workspace = true
 login-adapter-memory = { path = "../login-adapter-memory" }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 

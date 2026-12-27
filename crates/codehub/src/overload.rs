@@ -35,7 +35,8 @@ const DEFAULT_ACCEPT_RATE: NonZeroU32 = NonZeroU32::MIN.saturating_add(19);
 const DEFAULT_ACCEPT_BURST: NonZeroU32 = NonZeroU32::MIN.saturating_add(99);
 
 /// The default of `--max-body-size`, one mebibyte.
-const DEFAULT_BODY_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1024 * 1024 - 1);
+pub(crate) const DEFAULT_BODY_SIZE: NonZeroUsize =
+    NonZeroUsize::MIN.saturating_add(1024 * 1024 - 1);
 
 /// The default of `--file-registration-concurrency`.
 const DEFAULT_REGISTRATIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);

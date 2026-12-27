@@ -22,11 +22,13 @@ use crate::port::driven::organisation::authorisation_decision::{
 };
 use crate::port::driven::organisation::membership::Access;
 use crate::port::driving::organisation::AccessError;
-use crate::use_case::index::list_files::files_under;
 use crate::use_case::organisation::{allowed, allowed_paths};
 
 /// How many changesets are read from the log at once while walking.
 const BATCH: usize = 100;
+
+/// How many paths one question asks about while looking for the first the reader may read.
+const QUESTION: usize = 100;
 
 /// What a caller may read of one repository.
 pub(crate) enum Readable<'a> {
@@ -111,6 +113,42 @@ impl<'a> Readable<'a> {
         }
     }
 
+    /// For each key among `candidates`, the value of its first candidate whose path the caller may
+    /// read. Asks about [`QUESTION`] paths at a time and none of a key already found, so what one
+    /// readable path settles costs one question, however many paths follow it.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError`] where the decision fails.
+    async fn first_allowed<K: Ord, V>(
+        &self,
+        candidates: Vec<(K, V, &Path)>,
+    ) -> Result<BTreeMap<K, V>, AccessError> {
+        let mut candidates = candidates.into_iter();
+        let mut found = BTreeMap::new();
+        loop {
+            let question: Vec<(K, V, &Path)> = candidates
+                .by_ref()
+                .filter(|(key, _, _)| !found.contains_key(key))
+                .take(QUESTION)
+                .collect();
+            if question.is_empty() {
+                return Ok(found);
+            }
+            let allowed = self
+                .allowed(question.iter().map(|(_, _, path)| *path))
+                .await?;
+            for (key, value, path) in question {
+                if allowed
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(path))
+                {
+                    found.entry(key).or_insert(value);
+                }
+            }
+        }
+    }
+
     /// Those of `paths` the caller may read, asking at most once.
     ///
     /// # Errors
@@ -127,7 +165,8 @@ impl<'a> Readable<'a> {
     }
 }
 
-/// The changeset `id`, told who made it, when and why where the reader may read a path it changes.
+/// The changeset `id`, told who made it, when and why where the reader may read a path it changes,
+/// or where it changes none.
 ///
 /// # Errors
 ///
@@ -143,10 +182,12 @@ where
     E: From<ChangesetLogError> + From<AccessError>,
 {
     let changeset = log.get(repository, id).await?;
-    let shown = match readable.allowed(changeset.changes.keys()).await? {
-        None => true,
-        Some(allowed) => !allowed.is_empty(),
-    };
+    let paths = changeset
+        .changes
+        .keys()
+        .map(|path| ((), (), path))
+        .collect();
+    let shown = changeset.changes.is_empty() || !readable.first_allowed(paths).await?.is_empty();
     Ok(info(id, changeset, shown))
 }
 
@@ -159,7 +200,8 @@ fn info(id: Address, changeset: Changeset, shown: bool) -> ChangesetInfo {
 }
 
 /// Up to `limit` changesets from `from` along first parents, newest first, that change a path
-/// `under` covers which the reader may read, and where the next page starts. At most
+/// `under` covers which the reader may read, and where the next page starts. A changeset that
+/// changes no path is among them where `under` covers every path. At most
 /// [`WALK_LIMIT`] changesets are read, so a page may hold fewer than `limit` and go on.
 ///
 /// # Errors
@@ -191,21 +233,24 @@ where
         next = batch
             .last()
             .and_then(|(_, changeset)| changeset.parents.first().copied());
-        let touched: Vec<&Path> = batch
-            .iter()
-            .flat_map(|(_, changeset)| changeset.changes.keys())
-            .filter(|path| under.covers(path))
-            .collect();
-        let allowed = readable.allowed(touched).await?;
-        for (id, changeset) in batch {
+        let touched = batch.iter().enumerate().flat_map(|(at, (_, changeset))| {
+            changeset
+                .changes
+                .keys()
+                .filter(|path| under.covers(path))
+                .map(move |path| (at, (), path))
+        });
+        let touched = touched.collect();
+        let visible = readable.first_allowed(touched).await?;
+        for (at, (id, changeset)) in batch.into_iter().enumerate() {
             if changesets.len() >= limit {
                 next = Some(id);
                 break;
             }
-            let mut touched = changeset.changes.keys().filter(|path| under.covers(path));
-            let shown = match &allowed {
-                None => under.components().is_empty() || touched.next().is_some(),
-                Some(allowed) => touched.any(|path| allowed.contains(path)),
+            let shown = if changeset.changes.is_empty() {
+                under.components().is_empty()
+            } else {
+                visible.contains_key(&at)
             };
             if shown {
                 changesets.push(info(id, changeset, true));
@@ -217,8 +262,7 @@ where
 
 /// The entries of the folder `folder` in the changeset `id` that the reader is shown, in name
 /// order, each with the changeset that last changed it; none where `folder` is no folder there.
-/// A file is shown where the reader may read it, and a folder where it may read the folder's path
-/// or a file under it.
+/// A file is shown where the reader may read it, and a folder where it may read a file under it.
 ///
 /// # Errors
 ///
@@ -278,7 +322,71 @@ fn entry_path(folder: &Prefix, name: &Component) -> Option<Path> {
     Path::new(components).ok()
 }
 
-/// The entries of `tree`, the folder at `folder`, that the reader is shown.
+/// The files at and under one entry, their trees read as the walk reaches them.
+struct FilesUnder {
+    pending: Vec<(Vec<Component>, Entry)>,
+}
+
+impl FilesUnder {
+    /// The files under the folder at `path` whose tree is `address`.
+    fn folder(path: Path, address: Address) -> Self {
+        Self {
+            pending: vec![(path.components().to_vec(), Entry::Directory(address))],
+        }
+    }
+
+    /// The next file's path, in name order.
+    async fn next(
+        &mut self,
+        derived: &dyn DerivedData,
+        repository: RepositoryId,
+    ) -> Result<Option<Path>, DerivedDataError> {
+        while let Some((components, entry)) = self.pending.pop() {
+            match entry {
+                Entry::File(_) => {
+                    if let Ok(path) = Path::new(components) {
+                        return Ok(Some(path));
+                    }
+                }
+                Entry::Directory(address) => {
+                    let tree = derived.tree(repository, address).await?;
+                    for (name, entry) in tree.entries.into_iter().rev() {
+                        let mut child = components.clone();
+                        child.push(name);
+                        self.pending.push((child, entry));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Adds to `shown` the entry of each of `question` whose path the reader may read, asking once.
+async fn ask_of_entries(
+    readable: &Readable<'_>,
+    question: &mut Vec<(Component, Path)>,
+    shown: &mut BTreeSet<Component>,
+) -> Result<(), AccessError> {
+    let allowed = readable
+        .allowed(question.iter().map(|(_, path)| path))
+        .await?;
+    for (name, path) in question.drain(..) {
+        if allowed
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(&path))
+        {
+            shown.insert(name);
+        }
+    }
+    Ok(())
+}
+
+/// The entries of `tree`, the folder at `folder`, that the reader is shown: a file it may read,
+/// and a folder holding one. A folder's own path is not asked about, since what may be read at it
+/// says nothing of what is under it. Each file and the first file of each folder are asked about
+/// at once; the further files of the folders that refused are asked about [`QUESTION`] at a time,
+/// until one of a folder's is allowed.
 async fn shown_entries<E>(
     derived: &dyn DerivedData,
     readable: &Readable<'_>,
@@ -289,48 +397,40 @@ async fn shown_entries<E>(
 where
     E: From<DerivedDataError> + From<AccessError>,
 {
-    let mut paths = BTreeMap::new();
-    for name in tree.entries.keys() {
-        if let Some(path) = entry_path(folder, name) {
-            paths.insert(name.clone(), path);
-        }
-    }
-    let Some(allowed) = readable.allowed(paths.values()).await? else {
+    if matches!(readable, Readable::Everything) {
         return Ok(tree.entries);
-    };
-    // A folder whose own path is denied is shown where a file under it may be read (ADR 0064).
-    let mut below = Vec::new();
+    }
+    let mut question = Vec::new();
+    let mut folders = Vec::new();
     for (name, entry) in &tree.entries {
-        if let (Entry::Directory(address), Some(path)) = (entry, paths.get(name))
-            && !allowed.contains(path)
-        {
-            for (file, _) in files_under(derived, repository, *address, &Prefix::whole()).await? {
-                let mut components = path.components().to_vec();
-                components.extend(file.components().iter().cloned());
-                if let Ok(full) = Path::new(components) {
-                    below.push((name.clone(), full));
+        let Some(path) = entry_path(folder, name) else {
+            continue;
+        };
+        match entry {
+            Entry::File(_) => question.push((name.clone(), path)),
+            Entry::Directory(address) => {
+                let mut files = FilesUnder::folder(path, *address);
+                if let Some(first) = files.next(derived, repository).await? {
+                    question.push((name.clone(), first));
+                    folders.push((name, files));
                 }
             }
         }
     }
-    let allowed_below = readable
-        .allowed(below.iter().map(|(_, path)| path))
-        .await?
-        .unwrap_or_default();
-    let folders_shown: BTreeSet<&Component> = below
-        .iter()
-        .filter(|(_, path)| allowed_below.contains(path))
-        .map(|(name, _)| name)
-        .collect();
-    let shown: BTreeSet<Component> = tree
-        .entries
-        .keys()
-        .filter(|name| {
-            paths.get(*name).is_some_and(|path| allowed.contains(path))
-                || folders_shown.contains(name)
-        })
-        .cloned()
-        .collect();
+    let mut shown = BTreeSet::new();
+    ask_of_entries(readable, &mut question, &mut shown).await?;
+    for (name, mut files) in folders {
+        while !shown.contains(name) {
+            let Some(path) = files.next(derived, repository).await? else {
+                break;
+            };
+            question.push((name.clone(), path));
+            if question.len() == QUESTION {
+                ask_of_entries(readable, &mut question, &mut shown).await?;
+            }
+        }
+    }
+    ask_of_entries(readable, &mut question, &mut shown).await?;
     Ok(tree
         .entries
         .into_iter()
@@ -365,36 +465,26 @@ where
         next = batch
             .last()
             .and_then(|(_, changeset)| changeset.parents.first().copied());
-        let looked_for: Vec<&Path> = batch
-            .iter()
-            .flat_map(|(_, changeset)| changeset.changes.keys())
-            .filter(|path| {
-                entry_of(path, folder, entries).is_some_and(|name| !found.contains_key(name))
+        let candidates = batch.iter().enumerate().flat_map(|(at, (_, changeset))| {
+            changeset.changes.keys().filter_map(move |path| {
+                entry_of(path, folder, entries).map(|name| (name, at, path))
             })
-            .collect();
-        let allowed = readable.allowed(looked_for).await?;
-        for (changeset_id, changeset) in batch {
-            let names: BTreeSet<&Component> = changeset
-                .changes
-                .keys()
-                .filter(|path| {
-                    allowed
-                        .as_ref()
-                        .is_none_or(|allowed| allowed.contains(*path))
-                })
-                .filter_map(|path| entry_of(path, folder, entries))
-                .filter(|name| !found.contains_key(*name))
-                .collect();
-            if names.is_empty() {
-                continue;
-            }
-            let about = About::of(&changeset);
-            for name in names {
+        });
+        // Newest first, so the first the reader may read of an entry is its last change.
+        let newest = readable
+            .first_allowed(
+                candidates
+                    .filter(|(name, _, _)| !found.contains_key(*name))
+                    .collect(),
+            )
+            .await?;
+        for (name, at) in newest {
+            if let Some((changeset_id, changeset)) = batch.get(at) {
                 found.insert(
                     name.clone(),
                     LastChange {
-                        changeset: changeset_id,
-                        about: about.clone(),
+                        changeset: *changeset_id,
+                        about: About::of(changeset),
                     },
                 );
             }

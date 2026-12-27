@@ -25,6 +25,7 @@ use app::port::driving::organisation::members::MembersError;
 use app::port::driving::organisation::repositories::RepositoriesError;
 use app::port::driving::registry::registry_token::RegistryTokenError;
 use app::port::driving::store::upload::UploadsError;
+use app::port::driving::workspaces::repository_list::RepositoryListError;
 use app::port::driving::workspaces::source_control::BlameError;
 use app::port::driving::workspaces::source_control::ChangesetsError;
 use app::port::driving::workspaces::source_control::HistoryError;
@@ -412,6 +413,15 @@ impl From<RepositoriesError> for Problem {
             held @ RepositoriesError::NameHeld { .. } => {
                 Self::new(StatusCode::CONFLICT, held.to_string())
             }
+        }
+    }
+}
+
+impl From<RepositoryListError> for Problem {
+    fn from(error: RepositoryListError) -> Self {
+        match error {
+            RepositoryListError::Repositories(error) => error.into(),
+            RepositoryListError::Log(error) => error.into(),
         }
     }
 }

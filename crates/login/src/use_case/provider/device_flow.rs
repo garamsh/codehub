@@ -1,6 +1,7 @@
 //! The device authorization grant: starting one for a client and recording a person's decision.
 
-use crate::domain::provider::device::{Decision, DeviceAuthorization, DeviceState};
+use crate::domain::people::attempt::{AttemptKey, RequestSource};
+use crate::domain::provider::device::{Decision, DeviceAuthorization, DeviceRequest, DeviceState};
 use crate::domain::provider::scope::Scope;
 use crate::domain::provider::secret::Secret;
 use crate::domain::provider::user_code::UserCode;
@@ -20,6 +21,7 @@ impl DeviceFlow for Provider {
         &self,
         client_id: &str,
         scope: Option<&str>,
+        source: RequestSource,
         now: i64,
     ) -> Result<DeviceStart, DeviceStartError> {
         let client = self
@@ -34,6 +36,18 @@ impl DeviceFlow for Provider {
             .unwrap_or_default()
             .parse()
             .map_err(DeviceStartError::InvalidScope)?;
+        // A request refused above keeps nothing, so only one that will is counted.
+        let limit = self.settings.device_starts;
+        if !self
+            .directory
+            .admit(&AttemptKey::device_authorization(source), limit, now)
+            .await
+            .map_err(DeviceStartError::Directory)?
+        {
+            return Err(DeviceStartError::TooManyRequests {
+                window: limit.window,
+            });
+        }
         let lifetimes = self.settings.lifetimes;
         for _ in 0..USER_CODE_ATTEMPTS {
             let device_code = Secret::from_random(random().ok_or(DeviceStartError::Entropy)?);
@@ -74,6 +88,21 @@ impl DeviceFlow for Provider {
             }
         }
         Err(DeviceStartError::Store(GrantStoreError::UserCodeTaken))
+    }
+
+    async fn pending(
+        &self,
+        user_code: &str,
+        now: i64,
+    ) -> Result<DeviceRequest, DeviceDecisionError> {
+        let user_code: UserCode = user_code
+            .parse()
+            .map_err(|_| DeviceDecisionError::UnknownCode)?;
+        self.store
+            .pending_device_authorization(&user_code, now)
+            .await
+            .map_err(DeviceDecisionError::Store)?
+            .ok_or(DeviceDecisionError::UnknownCode)
     }
 
     async fn decide(

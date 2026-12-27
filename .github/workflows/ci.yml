@@ -2,6 +2,7 @@ name: ci
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, "goal/**"]
 
@@ -13,6 +14,8 @@ concurrency:
 
 jobs:
   ci:
+    # A draft pull request takes no runner: the job is skipped until the pull request is marked ready.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
     runs-on: ubuntu-24.04
     steps:
@@ -37,5 +40,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
+      # Mover: Dependabot's github-actions updates (.github/dependabot.yml), merged by the PM. The
+      # Node line is web/.node-version's (ADR 0127); the action prints the version it installed.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
       - name: Run checks
         run: make ci

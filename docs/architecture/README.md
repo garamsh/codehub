@@ -34,7 +34,7 @@ Current architecture of the system and the decisions behind it. This file is the
 | `runner.md` | Runner registration, polling, pools, runner instances, the runner and job APIs, job lifecycle |
 | `registry.md` | The registry of images and packages: codehub as its skeleton with format adapters, its token service, names and actions |
 | `garam.md` | What codehub holds of garam: the AuthZEN `grn` profile, the repository changes delivered to garam, and the optional `garam` feature that builds them |
-| `operations.md` | Operations: the bounds a process keeps under load, what it reports (metrics, traces, logs), the Helm chart, the kind fault runs and the restore order |
+| `operations.md` | Operations: the bounds a process keeps under load, what it reports (metrics, traces, logs), the Helm chart, the kind fault runs, the restore order and when the pipeline runs a change's checks |
 
 ### ADRs
 

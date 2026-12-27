@@ -72,13 +72,16 @@ mod tests {
     use app::domain::ledger::changeset::Changeset;
     use app::domain::organisation::repository::RepositoryId;
     use app::domain::store::address::Address;
+    use app::domain::store::ancestry::Skip;
     use app::port::driven::checks::job_queue::JobQueue;
     use app::port::driven::index::derived_data::DerivedData;
     use app::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
+    use app::port::driven::store::commits::{Commits, NewCommit};
     use test_support::TestDatabase;
 
     use crate::{
-        Database, PostgresChangesetLog, PostgresDerivedData, PostgresJobQueue, PostgresOptions,
+        Database, PostgresChangesetLog, PostgresCommits, PostgresDerivedData, PostgresJobQueue,
+        PostgresOptions,
     };
 
     /// The prepared statements the one connection of a pool holds after the adapters ran, for a
@@ -101,6 +104,7 @@ mod tests {
         .unwrap();
         let log = PostgresChangesetLog::new(&database);
         let derived = PostgresDerivedData::new(&database);
+        let commits = PostgresCommits::new(&database);
         let queue = PostgresJobQueue::new(&database);
         // No repository exists, so most of these are refused; each is still sent to the server.
         let repository = RepositoryId::new(1);
@@ -112,11 +116,18 @@ mod tests {
             message: "one".to_owned(),
             changes: BTreeMap::new(),
         };
-        let _ = log.append(repository, changeset).await;
+        let _ = log.append(repository, changeset.clone()).await;
         let _ = log.get(repository, id).await;
         let _ = log.read_ref(repository, Ref::Main).await;
         let _ = log.compare_and_swap(repository, Ref::Main, None, id).await;
-        let _ = derived.put_trees(repository, id, id, BTreeMap::new()).await;
+        let commit = NewCommit {
+            encoding: changeset.encode().unwrap(),
+            root: id,
+            folders: BTreeMap::new(),
+            skip: Skip::ROOT,
+            adds: Vec::new(),
+        };
+        let _ = commits.write(repository, &commit).await;
         let _ = derived.root(repository, id).await;
         let token = JobTokenHash::new([0; 32]);
         let _ = queue

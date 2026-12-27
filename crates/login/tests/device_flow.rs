@@ -3,7 +3,7 @@
 #[cfg(test)]
 pub mod common;
 
-use common::{AUDIENCE, ISSUER, NOW, Slip, harness, harness_with, subject};
+use common::{AUDIENCE, ISSUER, NOW, Slip, harness, harness_with, here, subject};
 use login::domain::provider::device::Decision;
 use login::port::driving::provider::device_flow::{
     DeviceDecisionError, DeviceFlow, DeviceStartError,
@@ -23,7 +23,10 @@ fn poll(device_code: &str) -> TokenRequest<'_> {
 async fn an_approved_device_authorization_issues_a_token_for_the_subject_once() {
     let harness = harness();
     let provider = &harness.provider;
-    let started = provider.start("ch", Some("openid"), NOW).await.unwrap();
+    let started = provider
+        .start("ch", Some("openid"), here(), NOW)
+        .await
+        .unwrap();
     assert_eq!(started.verification_uri, format!("{ISSUER}/device"));
     assert_eq!(
         started.verification_uri_complete,
@@ -76,7 +79,7 @@ async fn an_approved_device_authorization_issues_a_token_for_the_subject_once() 
 async fn a_denied_device_authorization_is_answered_access_denied() {
     let harness = harness();
     let provider = &harness.provider;
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
 
     provider
         .decide(started.user_code.as_stored().as_str(), Decision::Deny, NOW)
@@ -95,7 +98,7 @@ async fn a_denied_device_authorization_is_answered_access_denied() {
 async fn a_device_code_past_its_lifetime_is_expired_and_can_no_longer_be_decided() {
     let harness = harness();
     let provider = &harness.provider;
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
 
     assert_eq!(
         provider
@@ -125,7 +128,7 @@ async fn a_device_code_past_its_lifetime_is_expired_and_can_no_longer_be_decided
 async fn polling_sooner_than_the_interval_is_answered_slow_down() {
     let harness = harness();
     let provider = &harness.provider;
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
     let code = started.device_code.as_str();
 
     assert_eq!(
@@ -146,7 +149,7 @@ async fn polling_sooner_than_the_interval_is_answered_slow_down() {
 async fn a_device_code_polled_by_another_client_or_unknown_is_an_invalid_grant() {
     let harness = harness();
     let provider = &harness.provider;
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
     provider
         .decide(
             &started.user_code.to_string(),
@@ -194,20 +197,22 @@ async fn starting_is_refused_for_an_unknown_client_one_without_the_grant_and_an_
 
     assert!(
         provider
-            .start("ch", Some("openid offline_access"), NOW)
+            .start("ch", Some("openid offline_access"), here(), NOW)
             .await
             .is_ok()
     );
     assert_eq!(
-        provider.start("nobody", None, NOW).await,
+        provider.start("nobody", None, here(), NOW).await,
         Err(DeviceStartError::InvalidClient)
     );
     assert_eq!(
-        provider.start("web", None, NOW).await,
+        provider.start("web", None, here(), NOW).await,
         Err(DeviceStartError::UnauthorizedClient)
     );
     assert!(matches!(
-        provider.start("ch", Some("openid email"), NOW).await,
+        provider
+            .start("ch", Some("openid email"), here(), NOW)
+            .await,
         Err(DeviceStartError::InvalidScope(_))
     ));
 }
@@ -216,7 +221,7 @@ async fn starting_is_refused_for_an_unknown_client_one_without_the_grant_and_an_
 async fn a_decision_on_a_code_nobody_started_or_already_decided_is_refused() {
     let harness = harness();
     let provider = &harness.provider;
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
     let user_code = started.user_code.to_string();
 
     let unknown = if user_code == "BCDF-GHJK" {
@@ -249,7 +254,7 @@ async fn a_decision_on_a_code_nobody_started_or_already_decided_is_refused() {
 async fn an_approval_another_poll_took_first_issues_nothing() {
     let harness = harness_with(Slip::DeviceTaken);
     let provider = &harness.provider;
-    let started = provider.start("ch", None, NOW).await.unwrap();
+    let started = provider.start("ch", None, here(), NOW).await.unwrap();
     provider
         .decide(
             &started.user_code.to_string(),
@@ -266,4 +271,35 @@ async fn an_approval_another_poll_took_first_issues_nothing() {
         Err(TokenError::InvalidGrant)
     );
     assert!(harness.signing.signed().is_empty());
+}
+
+#[tokio::test]
+async fn one_source_starts_thirty_device_authorizations_in_ten_minutes_and_no_more() {
+    let harness = harness();
+    let provider = &harness.provider;
+    // A request that keeps nothing is not counted.
+    for _ in 0..5 {
+        assert!(provider.start("nobody", None, here(), NOW).await.is_err());
+        assert!(
+            provider
+                .start("ch", Some("openid email"), here(), NOW)
+                .await
+                .is_err()
+        );
+    }
+    for _ in 0..30 {
+        assert!(provider.start("ch", None, here(), NOW).await.is_ok());
+    }
+
+    assert_eq!(
+        provider.start("ch", None, here(), NOW + 599).await,
+        Err(DeviceStartError::TooManyRequests { window: 600 })
+    );
+    assert!(
+        provider
+            .start("ch", None, common::source("192.0.2.8"), NOW + 599)
+            .await
+            .is_ok()
+    );
+    assert!(provider.start("ch", None, here(), NOW + 600).await.is_ok());
 }

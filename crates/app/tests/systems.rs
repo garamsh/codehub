@@ -99,7 +99,7 @@ const SPANNING: [(&str, &[&str]); 8] = [
 /// crossing. #497 moves folders and their reading into the store as Git objects, #508 moves the
 /// landing into the `ledger` crate, #471 seals a proposal there, #509 has checks follow `main` by
 /// position, #513 writes history and blame after the landing, and #615 removes the rest.
-const CROSSINGS: [(&str, &str, &str); 50] = [
+const CROSSINGS: [(&str, &str, &str); 51] = [
     ("domain/store/derivation.rs", "index", "#497"),
     ("domain/store/derivation.rs", "ledger", "#497"),
     ("domain/store/tree.rs", "ledger", "#497"),
@@ -138,6 +138,7 @@ const CROSSINGS: [(&str, &str, &str); 50] = [
     ("use_case/index/read_file.rs", "workspaces", "#615"),
     ("use_case/ledger/land.rs", "index", "#508"),
     ("use_case/ledger/land.rs", "workspaces", "#508"),
+    ("use_case/ledger/overlap.rs", "index", "#497"),
     ("use_case/ledger/proposal_refs.rs", "index", "#471"),
     ("use_case/ledger/proposal_refs.rs", "workspaces", "#471"),
     ("use_case/ledger/release_refs.rs", "index", "#508"),

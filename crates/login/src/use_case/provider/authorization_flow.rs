@@ -7,7 +7,7 @@ use crate::domain::provider::scope::Scope;
 use crate::domain::provider::secret::Secret;
 use crate::port::driving::provider::authorization_flow::{
     ApprovalError, Approved, AuthorizationError, AuthorizationFlow, AuthorizationRequest,
-    CheckedAuthorization, RedirectError, RedirectedError,
+    CheckedAuthorization, Prompt, RedirectError, RedirectedError,
 };
 use crate::use_case::provider::{Provider, random};
 
@@ -34,6 +34,17 @@ impl AuthorizationFlow for Provider {
                 error,
             })
         };
+        if request.request.is_some() {
+            return Err(refuse(RedirectError::RequestNotSupported));
+        }
+        if request.request_uri.is_some() {
+            return Err(refuse(RedirectError::RequestUriNotSupported));
+        }
+        if request.response_mode.is_some_and(|mode| mode != "query") {
+            return Err(refuse(RedirectError::InvalidRequest(
+                "response_mode is query",
+            )));
+        }
         match request.response_type {
             Some("code") => {}
             Some(_) => return Err(refuse(RedirectError::UnsupportedResponseType)),
@@ -51,12 +62,31 @@ impl AuthorizationFlow for Provider {
         let challenge =
             CodeChallenge::from_request(request.code_challenge, request.code_challenge_method)
                 .map_err(|error| refuse(RedirectError::InvalidRequest(error.description())))?;
+        // The store keeps the nonce as text, which holds no NUL.
+        if request
+            .nonce
+            .is_some_and(|nonce| nonce.chars().any(char::is_control))
+        {
+            return Err(refuse(RedirectError::InvalidRequest(
+                "nonce holds a control character",
+            )));
+        }
+        let prompt = Prompt::from_request(request.prompt)
+            .map_err(|description| refuse(RedirectError::InvalidRequest(description)))?;
+        let max_age = request
+            .max_age
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| refuse(RedirectError::InvalidRequest("max_age is seconds")))?;
         Ok(CheckedAuthorization {
             client_id: client.id().clone(),
             redirect_uri,
             scope,
             challenge,
             state,
+            nonce: request.nonce.map(str::to_owned),
+            prompt,
+            max_age,
         })
     }
 
@@ -64,6 +94,7 @@ impl AuthorizationFlow for Provider {
         &self,
         authorization: CheckedAuthorization,
         subject: Subject,
+        authenticated_at: Option<i64>,
         now: i64,
     ) -> Result<Approved, ApprovalError> {
         let code = Secret::from_random(random().ok_or(ApprovalError::Entropy)?);
@@ -74,6 +105,8 @@ impl AuthorizationFlow for Provider {
             challenge: authorization.challenge,
             scope: authorization.scope,
             subject,
+            nonce: authorization.nonce,
+            authenticated_at,
             expires_at: now + i64::from(self.settings.lifetimes.authorization_code),
         };
         self.store

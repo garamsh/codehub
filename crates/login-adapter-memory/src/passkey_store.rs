@@ -1,18 +1,22 @@
 //! The passkeys' state in a mutex, forgotten with the process.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use login::domain::passkey::ceremony::PendingCeremony;
-use login::domain::passkey::credential::{Credential, CredentialId};
+use login::domain::passkey::credential::{Credential, CredentialId, PasskeyName};
 use login::domain::provider::id::Subject;
 use login::domain::provider::secret::SecretHash;
-use login::port::driven::passkey::passkey_store::{PasskeyStore, PasskeyStoreError};
+use login::port::driven::passkey::passkey_store::{Deletion, PasskeyStore, PasskeyStoreError};
 
-/// A [`PasskeyStore`] in memory.
-#[derive(Debug, Default)]
+use crate::MemoryPeopleStore;
+
+/// A [`PasskeyStore`] in memory, which reads recovery codes and ends sessions in the people's
+/// [`MemoryPeopleStore`].
+#[derive(Debug)]
 pub struct MemoryPasskeyStore {
     state: Mutex<State>,
+    people: Arc<MemoryPeopleStore>,
 }
 
 #[derive(Debug, Default)]
@@ -22,10 +26,13 @@ struct State {
 }
 
 impl MemoryPasskeyStore {
-    /// An empty store.
+    /// An empty store beside the people's store `people`.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(people: Arc<MemoryPeopleStore>) -> Self {
+        Self {
+            state: Mutex::default(),
+            people,
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -58,17 +65,17 @@ impl PasskeyStore for MemoryPasskeyStore {
             .filter(|ceremony| ceremony.expires_at > now))
     }
 
-    async fn credential_ids(
-        &self,
-        subject: &Subject,
-    ) -> Result<Vec<CredentialId>, PasskeyStoreError> {
-        Ok(self
+    async fn credentials(&self, subject: &Subject) -> Result<Vec<Credential>, PasskeyStoreError> {
+        let mut credentials: Vec<Credential> = self
             .state()
             .credentials
             .values()
             .filter(|credential| credential.subject == *subject)
-            .map(|credential| credential.id.clone())
-            .collect())
+            .cloned()
+            .collect();
+        credentials
+            .sort_by(|a, b| (a.created_at, a.id.as_bytes()).cmp(&(b.created_at, b.id.as_bytes())));
+        Ok(credentials)
     }
 
     async fn put_credential(&self, credential: &Credential) -> Result<bool, PasskeyStoreError> {
@@ -102,5 +109,41 @@ impl PasskeyStore for MemoryPasskeyStore {
             }
             Some(_) | None => Ok(false),
         }
+    }
+
+    async fn rename_credential(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+        name: &PasskeyName,
+    ) -> Result<bool, PasskeyStoreError> {
+        let mut state = self.state();
+        match state.credentials.get_mut(id) {
+            Some(credential) if credential.subject == *subject => {
+                credential.name = name.clone();
+                Ok(true)
+            }
+            Some(_) | None => Ok(false),
+        }
+    }
+
+    async fn delete_credential(
+        &self,
+        subject: &Subject,
+        id: &CredentialId,
+    ) -> Result<Deletion, PasskeyStoreError> {
+        let mut state = self.state();
+        let own = |credential: &&Credential| credential.subject == *subject;
+        if state.credentials.get(id).filter(own).is_none() {
+            return Ok(Deletion::Unknown);
+        }
+        // Under the passkeys' lock, so that the check, the deletion and the sessions' end are one
+        // step.
+        let is_last = state.credentials.values().filter(own).count() == 1;
+        if !self.people.forget_passkey(subject, id, is_last) {
+            return Ok(Deletion::LastWithoutRecoveryCode);
+        }
+        state.credentials.remove(id);
+        Ok(Deletion::Deleted)
     }
 }

@@ -550,6 +550,12 @@ pub enum RepoCommand {
         /// The repository, as `<org>/<repo>`.
         repository: RepositoryRef,
     },
+    /// List the repositories of an organisation that the caller may read, one per line: name, id,
+    /// whether it is public and the changeset its `main` points at.
+    List {
+        /// The organisation's name.
+        organisation: String,
+    },
     /// Print a repository's identity, which a job identity token's `sub` carries.
     Show {
         /// The repository, as `<org>/<repo>`.
