@@ -106,16 +106,25 @@ export function logout(locks: Locks, fetch: Fetch): Promise<void> {
 	});
 }
 
-/** Sends a request to `/web/api/<path>`; on a 401 it refreshes and, where a session is held
- * afterwards, sends it once more. A 401 it answers means the person is signed out. `init`'s
- * body is sent twice, so it is not a stream. */
-export async function callApi(
+/** Sends a request to `/web/api/<path>`, as `callRole` does. */
+export function callApi(
 	path: string,
 	init: RequestInit,
 	locks: Locks,
 	fetch: Fetch,
 ): Promise<Response> {
-	const url = `/web/api/${path}`;
+	return callRole(`/web/api/${path}`, init, locks, fetch);
+}
+
+/** Sends a request to the web role at `url`; on a 401 it refreshes and, where a session is held
+ * afterwards, sends it once more. A 401 it answers means the person is signed out. `init`'s
+ * body is sent twice, so it is not a stream. */
+export async function callRole(
+	url: string,
+	init: RequestInit,
+	locks: Locks,
+	fetch: Fetch,
+): Promise<Response> {
 	const first = await fetch(url, init);
 	if (first.status !== 401 || !(await refresh(locks, fetch))) {
 		return first;

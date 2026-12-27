@@ -1,0 +1,111 @@
+// The screens' addresses (#594): reading a path into the screen it names, and writing one.
+
+/** The screen an address names. */
+export type Route =
+	| { kind: "start" }
+	| { kind: "org"; org: string }
+	| { kind: "repo"; org: string; repo: string; at: string | null }
+	| {
+			kind: "files";
+			org: string;
+			repo: string;
+			path: string;
+			at: string | null;
+	  }
+	| { kind: "missing" };
+
+/** First segments that are the app's own paths, which no organisation's screen takes. */
+const RESERVED = new Set(["assets", "auth", "web", "v1"]);
+
+/** The screen `path` and `query` name. */
+export function parseRoute(path: string, query: string): Route {
+	const segments: string[] = [];
+	for (const raw of path.split("/")) {
+		if (raw === "") {
+			continue;
+		}
+		const segment = decodeSegment(raw);
+		if (segment === null) {
+			return { kind: "missing" };
+		}
+		segments.push(segment);
+	}
+	const at = new URLSearchParams(query).get("at");
+	const [org, repo, screen, ...rest] = segments;
+	if (org === undefined) {
+		return { kind: "start" };
+	}
+	if (RESERVED.has(org)) {
+		return { kind: "missing" };
+	}
+	if (repo === undefined) {
+		return { kind: "org", org };
+	}
+	if (screen === undefined) {
+		return { kind: "repo", org, repo, at };
+	}
+	if (screen === "files" && rest.length > 0) {
+		return { kind: "files", org, repo, path: rest.join("/"), at };
+	}
+	return { kind: "missing" };
+}
+
+/** What the browser names the page of `route`, `org` the organisation `/` shows. */
+export function screenTitle(route: Route, org: string | null): string {
+	if (route.kind === "missing") {
+		return "없는 주소 · codehub";
+	}
+	if (!("repo" in route)) {
+		return org ? `${org} · codehub` : "codehub";
+	}
+	const at = route.at ? ` @ ${route.at.slice(0, 7)}` : "";
+	const path = route.kind === "files" ? `${route.path} · ` : "";
+	return `${path}${route.org}/${route.repo}${at} · codehub`;
+}
+
+/** A path's segment decoded, or null where it is not percent-encoded text or names no one
+ * segment of a repository path. */
+function decodeSegment(raw: string): string | null {
+	try {
+		const segment = decodeURIComponent(raw);
+		return segment === "." || segment === ".." || segment.includes("/")
+			? null
+			: segment;
+	} catch {
+		return null;
+	}
+}
+
+/** A repository path with each segment percent-encoded. */
+export function encodePath(path: string): string {
+	return path.split("/").map(encodeURIComponent).join("/");
+}
+
+/** The address of an organisation's repository list. */
+export function orgHref(org: string): string {
+	return `/${encodeURIComponent(org)}`;
+}
+
+/** The address of a repository's screen, at `at` where given. */
+export function repoHref(
+	org: string,
+	repo: string,
+	at?: string | null,
+): string {
+	return `${orgHref(org)}/${encodeURIComponent(repo)}${atQuery(at)}`;
+}
+
+/** The address of a file or folder of a repository, at `at` where given. */
+export function fileHref(
+	org: string,
+	repo: string,
+	path: string,
+	at?: string | null,
+): string {
+	return `${repoHref(org, repo)}/files/${encodePath(path)}${atQuery(at)}`;
+}
+
+/** `?at=` of `at`, or nothing. */
+export function atQuery(at: string | null | undefined): string {
+	return at ? `?at=${encodeURIComponent(at)}` : "";
+}
