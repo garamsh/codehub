@@ -314,31 +314,42 @@ impl Writing<'_> {
     }
 
     /// Whether the caller may read each of `paths`. Codehub's own grants let whoever writes a
-    /// path read it, so nothing is asked of them; an outside is asked once, of all of them.
+    /// path read it, so nothing is asked of them; an outside is asked as it is about writing, a
+    /// few paths at a time and side by side, so that reading takes it no longer than writing.
     ///
     /// # Errors
     ///
     /// The outside's failure.
     async fn reads_all(&self, paths: &[&Path]) -> Result<bool, LandError> {
-        if paths.is_empty() || self.authorisation.decides_by_grants() {
+        if self.authorisation.decides_by_grants() {
             return Ok(true);
         }
-        let read = require_paths(
-            self.authorisation,
-            self.caller,
-            self.organisation,
-            self.name,
-            self.repository,
-            Access::Read,
-            paths.iter().copied(),
-        )
-        .await;
-        match read {
-            Ok(()) => Ok(true),
-            // A token that does not delegate reading is one more that may not read.
-            Err(AccessError::PathsDenied { .. } | AccessError::Denied(_)) => Ok(false),
-            Err(error) => Err(error.into()),
-        }
+        let questions: Vec<_> = paths
+            .chunks(ASKED_TOGETHER)
+            .map(|together| async move {
+                let read = require_paths(
+                    self.authorisation,
+                    self.caller,
+                    self.organisation,
+                    self.name,
+                    self.repository,
+                    Access::Read,
+                    together.iter().copied(),
+                )
+                .await;
+                match read {
+                    Ok(()) => Ok(true),
+                    // A token that does not delegate reading is one more that may not read.
+                    Err(AccessError::PathsDenied { .. } | AccessError::Denied(_)) => Ok(false),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect();
+        let answered: Vec<bool> = stream::iter(questions)
+            .buffer_unordered(QUESTIONS_AT_ONCE)
+            .try_collect()
+            .await?;
+        Ok(answered.into_iter().all(|read| read))
     }
 
     /// The refusal of a landing of `paths` paths whose answers, the first of them asked at `first`,
