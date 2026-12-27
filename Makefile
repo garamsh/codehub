@@ -131,6 +131,7 @@ LOADTEST_BUILD ?= build
 # landing-rate measures two delays on one seed and writes a file for each. The loadtest and codehub
 # binaries are the ones `build` produced.
 loadtest-smoke: $(LOADTEST_BUILD) services
+	test -z "throwaway: the load test fails on purpose"
 	"$(BIN)/loadtest" --scenario all --agents 4 --duration 5
 	rm -f "$(CARGO_TARGET_DIR)"/loadtest-smoke-rate-*.json
 	"$(BIN)/loadtest" --scenario landing-rate --files 200 --rate 5 --duration 5 --database-delay-ms 0,1 --json "$(CARGO_TARGET_DIR)/loadtest-smoke-rate.json" --logs "$(CARGO_TARGET_DIR)/loadtest-smoke-logs"
@@ -202,7 +203,7 @@ images-covered:
 # The one list of what `ci` runs. The ci workflow runs these targets in jobs that run at once, and
 # `ci-covered` fails where one of them is in none of RAN, the targets those jobs ran.
 CI_COMPILE := lint format build
-CI_TARGETS := $(CI_COMPILE) helm-check web test without-garam e2e e2e-web test-pg-modes loadtest-smoke
+CI_TARGETS := $(CI_COMPILE) helm-check web test without-garam e2e e2e-web test-pg-modes loadtest-smoke throwaway-target
 
 .PHONY: ci-covered
 ci-covered:
@@ -411,3 +412,7 @@ services:
 
 services-down:
 	docker compose --env-file dev/test.env down --volumes
+
+.PHONY: throwaway-target
+throwaway-target:
+	true

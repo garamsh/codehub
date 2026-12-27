@@ -1808,3 +1808,16 @@ async fn not_ready_while_draining(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod throwaway {
+    #[test]
+    fn throwaway_fails_one() {
+        panic!("throwaway");
+    }
+
+    #[test]
+    fn throwaway_fails_two() {
+        panic!("throwaway");
+    }
+}
