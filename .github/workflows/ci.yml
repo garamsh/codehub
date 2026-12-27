@@ -141,11 +141,14 @@ jobs:
       - *checkout
       - *nextest
       - *rust-cache
-      - *prepare
+      # The load harness runs binaries alone, so the test binaries are not built here.
+      - name: Build and start the services
+        run: make -j2 services bins
       - name: Run checks
         id: checks
         env:
-          TARGETS: loadtest-smoke without-garam
+          LOADTEST_BUILD: bins
+          TARGETS: loadtest-smoke
         run: *run-targets
 
   ci:

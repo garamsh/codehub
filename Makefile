@@ -21,7 +21,7 @@ lint:
 format:
 	cargo fmt --all --check
 
-# SHARD=<n>/<m> runs the n-th of m parts of the workspace tests (nextest's count partition), and the
+# SHARD=<n>/<m> runs the n-th of m parts of the workspace tests (nextest's slice partition), and the
 # doc tests go with the first part; empty, the whole set runs.
 SHARD ?=
 
@@ -35,7 +35,7 @@ TEST_FILTER = $(if $(strip $(PACKAGES)),-E '$(subst $(SPACE), | ,$(foreach p,$(P
 # dev/test.env. A run that selects no test fails. The services stay up afterwards;
 # `make services-down` stops them.
 test: services
-	cargo nextest run --workspace --locked --no-tests=fail $(if $(SHARD),--partition count:$(SHARD)) $(TEST_FILTER) $(TEST_ARGS)
+	cargo nextest run --workspace --locked --no-tests=fail $(if $(SHARD),--partition slice:$(SHARD)) $(TEST_FILTER) $(TEST_ARGS)
 ifeq ($(filter-out 1/%,$(SHARD)),)
 	cargo test --doc --workspace --locked
 endif
@@ -122,11 +122,15 @@ test-pg-modes: build services
 		cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::pg_modes) and not test(pg_modes_failover)' && \
 		cargo nextest run --workspace --profile e2e --locked --no-tests=fail -E 'binary_id(e2e::pg_modes) and test(pg_modes_failover)'"
 
+# `loadtest-smoke` runs binaries alone, so a job that runs nothing else builds them with
+# LOADTEST_BUILD=bins, which leaves the test binaries out.
+LOADTEST_BUILD ?= build
+
 # The load harness against two codehub replicas and the check services: a smoke run of every
 # scenario in the debug build, which fails on an unexpected status or a replica that dies;
 # landing-rate measures two delays on one seed and writes a file for each. The loadtest and codehub
 # binaries are the ones `build` produced.
-loadtest-smoke: build services
+loadtest-smoke: $(LOADTEST_BUILD) services
 	"$(BIN)/loadtest" --scenario all --agents 4 --duration 5
 	rm -f "$(CARGO_TARGET_DIR)"/loadtest-smoke-rate-*.json
 	"$(BIN)/loadtest" --scenario landing-rate --files 200 --rate 5 --duration 5 --database-delay-ms 0,1 --json "$(CARGO_TARGET_DIR)/loadtest-smoke-rate.json" --logs "$(CARGO_TARGET_DIR)/loadtest-smoke-logs"
@@ -158,6 +162,10 @@ loadtest-rate: services
 
 build:
 	cargo build --workspace --all-targets --locked
+
+.PHONY: bins
+bins:
+	cargo build --workspace --locked
 
 # Builds the images IMAGES names (deploy/), all three by default, then runs each image's binary with
 # --help and checks that the image's user is not root. The ch image holds no libc, so its --help runs, of ch
@@ -332,7 +340,7 @@ checks-selected:
 	$(info checks-selected: left to the run on main: $(or $(strip $(if $(filter changed,$(CHECK_SET)),$(filter-out $(NEEDED),$(CI_TARGETS)) images e2e-garam tests-of-other-packages)),nothing))
 	$(file >>$(OUTPUT),set=$(CHECK_SET))
 	$(file >>$(OUTPUT),needed=$(strip $(NEEDED)))
-	$(file >>$(OUTPUT),lint=$(strip $(filter lint format web helm-check,$(NEEDED))))
+	$(file >>$(OUTPUT),lint=$(strip $(filter lint format web helm-check without-garam,$(NEEDED))))
 	$(file >>$(OUTPUT),packages=$(if $(filter changed,$(CHECK_SET)),$(CHANGED_PACKAGES)))
 	$(file >>$(OUTPUT),tests=$(if $(filter test,$(NEEDED)),true,false))
 	$(file >>$(OUTPUT),shards=$(if $(filter whole,$(CHECK_SET)),[1$(COMMA)2],[1]))
