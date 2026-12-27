@@ -57,12 +57,13 @@ How the server is run in production: what bounds a process under load, what it r
 
 ### The checks of a change
 
-- **Three workflows check a change:** `ci` (the targets of `make ci`), `images` (`make images`) and `garam-e2e` (`make e2e-garam`), each on a pull request and on a push to `main` or a `goal/**` branch; a new run of a pull request cancels the one before it.
-- **`ci` is jobs that run at once:** `lint`, the two shards of `test`, `e2e` and `loadtest`, each building what it needs and naming the Makefile targets it runs. The last job, also named `ci`, is the check a merge looks at: it fails unless every job succeeded, every target `make ci` runs was run by one of them, and the shards ran as many tests as nextest lists without a partition.
+- **Three workflows check a change:** `ci` (the targets of `make ci`), `images` (`make images`) and `garam-e2e` (`make e2e-garam`), each on a pull request and on a push to `main` or a `goal/**` branch; a new run of a pull request cancels the one before it, and a run of a push is not cancelled once under way, the newest one waiting replacing any other that waits, so merges made meanwhile are checked together.
+- **A pull request owes the whole set or the checks of what it changed** (`make checks-selected`, `checks-selected.yml`): the whole set where a changed path is in one of the Makefile's `WHOLE_` rules or in no rule, or it carries the label `full-checks`; otherwise format, lint, the web app's and the chart's checks where those changed, and the tests of the changed packages and their dependents. A push owes the whole set.
+- **A release publishes only a commit whose push runs of all three succeeded** (`release.yml`).
+- **`ci` is jobs that run at once:** `lint`, the two shards of `test`, `e2e` and `loadtest`, each building what it needs and naming the Makefile targets it runs. The last job, also named `ci`, is the check a merge looks at: it fails where a job failed or was cancelled, where a target this run owes was run by none, or where the shards ran other than as many tests as nextest lists without a partition.
 - **The jobs share one cache of the Rust dependencies,** which `lint` alone saves, on `main` alone; `garam-e2e` restores it too.
 - **A draft pull request runs none of them:** each job is skipped, and marking the pull request ready runs them. GitHub reports a skipped job as successful and does not merge a draft.
-- **`ci` runs on every pull request that is ready.** `images` and `garam-e2e` do not start for one that changes only paths their run does not read, which each workflow lists under `paths-ignore`; a path not listed runs them, and a push is not filtered.
-- **Neither `images` nor `garam-e2e` can be a required status check as they stand:** GitHub leaves the check of a workflow skipped by a path filter pending, which would block the merge.
+- **`ci` runs on every pull request that is ready.** The jobs of `images` and `garam-e2e` are skipped where the pull request owes less than the whole set.
 - **Dependabot groups the minor and patch versions of each ecosystem** into one pull request and leaves a major version its own (`.github/dependabot.yml`).
 
 ## Built

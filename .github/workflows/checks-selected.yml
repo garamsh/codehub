@@ -1,0 +1,57 @@
+# Which checks the calling workflow's run owes: `make checks-selected`, whose rules the Makefile
+# holds. Called by ci.yml, images.yml and garam-e2e.yml; action pins take the form ci.yml states.
+name: checks-selected
+
+on:
+  workflow_call:
+    outputs:
+      set:
+        description: whole or changed
+        value: ${{ jobs.select.outputs.set }}
+      needed:
+        description: the targets of make ci this run owes
+        value: ${{ jobs.select.outputs.needed }}
+      lint:
+        description: those of them the lint job runs
+        value: ${{ jobs.select.outputs.lint }}
+      packages:
+        description: in the changed set, the packages whose tests run, with their dependents'
+        value: ${{ jobs.select.outputs.packages }}
+      tests:
+        description: true where the workspace tests run
+        value: ${{ jobs.select.outputs.tests }}
+      shards:
+        description: the test shards, as a JSON list
+        value: ${{ jobs.select.outputs.shards }}
+      total:
+        description: how many test shards there are
+        value: ${{ jobs.select.outputs.total }}
+
+permissions: read-all
+
+jobs:
+  select:
+    # A draft pull request takes no runner: the job is skipped, and every job that needs it with it.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Mover: the .github/ owner in CODEOWNERS (@sauce-git) moves this label when a newer versioned label is published.
+    runs-on: ubuntu-24.04
+    outputs:
+      set: ${{ steps.select.outputs.set }}
+      needed: ${{ steps.select.outputs.needed }}
+      lint: ${{ steps.select.outputs.lint }}
+      packages: ${{ steps.select.outputs.packages }}
+      tests: ${{ steps.select.outputs.tests }}
+      shards: ${{ steps.select.outputs.shards }}
+      total: ${{ steps.select.outputs.total }}
+    steps:
+      # A pull request is checked out as its merge into the base, so the merge's first parent is
+      # what the pull request's changes are taken against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Select the checks
+        id: select
+        env:
+          FULL_CHECKS: ${{ contains(github.event.pull_request.labels.*.name, 'full-checks') }}
+        run: make checks-selected CHANGED_BASE=HEAD^1 OUTPUT="$GITHUB_OUTPUT"

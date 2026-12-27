@@ -25,12 +25,17 @@ format:
 # doc tests go with the first part; empty, the whole set runs.
 SHARD ?=
 
+# PACKAGES narrows `test` to those packages and every package that depends on them; empty, every
+# package is tested.
+PACKAGES ?=
+TEST_FILTER = $(if $(strip $(PACKAGES)),-E '$(subst $(SPACE), | ,$(foreach p,$(PACKAGES),rdeps($(p))))')
+
 # Starts the check services (compose.yaml) and runs the workspace tests, without the e2e
 # package (the default nextest profile leaves it out), with the CODEHUB_TEST_* variables of
 # dev/test.env. A run that selects no test fails. The services stay up afterwards;
 # `make services-down` stops them.
 test: services
-	cargo nextest run --workspace --locked --no-tests=fail $(if $(SHARD),--partition count:$(SHARD)) $(TEST_ARGS)
+	cargo nextest run --workspace --locked --no-tests=fail $(if $(SHARD),--partition count:$(SHARD)) $(TEST_FILTER) $(TEST_ARGS)
 ifeq ($(filter-out 1/%,$(SHARD)),)
 	cargo test --doc --workspace --locked
 endif
@@ -43,12 +48,16 @@ test-count:
 	@grep -o -m1 'tests="[0-9]*"' "$(CARGO_TARGET_DIR)/nextest/default/junit.xml" | tr -dc '0-9\n'
 
 test-listed:
-	@cargo nextest list --workspace --locked --message-format json | jq '[."rust-suites"[].testcases[] | select(."filter-match".status == "matches")] | length'
+	@cargo nextest list --workspace --locked --message-format json $(TEST_FILTER) | jq '[."rust-suites"[].testcases[] | select(."filter-match".status == "matches")] | length'
 
 shards-add-up:
+ifeq ($(filter test,$(CI_TARGETS)),)
+	@echo "shards-add-up: no test was asked for"
+else
 	ran=0; for count in $(COUNTS); do ran=$$((ran + count)); done; \
 	echo "shards-add-up: the shards ran $$ran tests ($(COUNTS)); nextest lists $(LISTED)"; \
 	test "$$ran" -eq "$(LISTED)"
+endif
 
 # Builds the workspace without its default features, which only codehub's garam feature is
 # (ADR 0106), warnings denied, and runs codehub's own unit tests, among them the one that the grn
@@ -236,11 +245,15 @@ ci-compile:
 # packages that differ from origin/main (committed, staged, unstaged and untracked files) and of
 # every package that depends on them. A change to a workspace-wide file runs every test. The e2e
 # package (left out by the default nextest profile) and the doc tests are left to `ci`.
-CHANGED_FILES := $(shell { git diff --name-only origin/main; git ls-files --others --exclude-standard; } | sort -u)
+# The files that differ from CHANGED_BASE, untracked ones included. A moved file counts at both
+# paths (--no-renames), so a move cannot hide where it came from.
+CHANGED_BASE ?= origin/main
+CHANGED_FILES := $(shell { git diff --no-renames --name-only $(CHANGED_BASE); git ls-files --others --exclude-standard; } | sort -u)
 CHANGED_PACKAGES := $(shell printf '%s\n' $(CHANGED_FILES) | sed -n -e 's|^crates/\([^/]*\)/.*|\1|p' -e 's|^\(loadtest\)/.*|\1|p' -e 's|^\(replay\)/.*|\1|p' | sort -u)
 CHANGED_WIDE := $(filter Cargo.toml Cargo.lock clippy.toml rust-toolchain.toml Makefile .config/% dev/test.env,$(CHANGED_FILES))
 EMPTY :=
 SPACE := $(EMPTY) $(EMPTY)
+COMMA := ,
 
 .PHONY: check-changed
 check-changed: lint services
@@ -253,6 +266,78 @@ else ifneq ($(CHANGED_PACKAGES),)
 else
 	@echo "check-changed: no package changed against origin/main; no test selected"
 endif
+
+# Which checks a pull request owes before it merges (docs/convention/ci.md, "What runs before and
+# after a merge"), and the one list of paths that decides it. A changed file is named by the first
+# rule below that matches it. The set is `whole` where any file is named by a WHOLE_ rule or by
+# none, where no file changed, on every event but a pull request, and where FULL_CHECKS is true
+# (the label full-checks). Otherwise it is `changed`: format, lint, `web` for PART_WEB, `helm-check`
+# for PART_CHART and the tests of the changed packages and their dependents; the rest of CI_TARGETS,
+# the images and garam-e2e are left to the run on main. A path joins a PART_ rule only where what it
+# can break is caught by those or can wait for that run.
+#
+# Sign-in, permissions and secrets.
+WHOLE_SIGN_IN := crates/login% crates/adapter-authzen/% crates/adapter-garam/% \
+	crates/adapter-introspection/% crates/adapter-jwt/% crates/adapter-oidc/% crates/adapter-openbao/% \
+	crates/adapter-distribution-token/% crates/authzen-client/% crates/jwt-signer/% \
+	crates/oauth-client/% crates/spiffe-tls/% crates/codehub/src/web/% \
+	crates/app/src/use_case/organisation/% crates/app/src/domain/organisation/%
+# What deletes or moves data.
+WHOLE_DATA := crates/ledger/% crates/git-object/% crates/chunking/% crates/app/src/use_case/ledger/% \
+	crates/app/src/use_case/store/% crates/app/src/use_case/workspaces/% crates/codehub/src/bundle.rs \
+	crates/adapter-oci-layout/% crates/adapter-s3/% crates/adapter-filesystem/% crates/adapter-zot/%
+# Hard to change once released: the schema, the public API and the stored formats.
+WHOLE_RELEASED := crates/adapter-postgres/migrations/% crates/api-spec/% crates/adapter-http/% \
+	crates/app/src/domain/% crates/adapter-toml/% crates/adapter-git/%
+# Isolation of jobs.
+WHOLE_ISOLATION := crates/driver-% crates/job-agent/% crates/runner/% crates/codehub-runner/% \
+	crates/layout-rule/% crates/object-cache/%
+# What every check rests on.
+WHOLE_BASE := %Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml .config/% Makefile .github/% \
+	compose%.yaml dev/% crates/test-support/%
+# Prose a test reads.
+WHOLE_READ_BY_TESTS := docs/guide/deployment.md
+
+# Tools nothing serves from, and the read-only uses of the index that check no permission, whose
+# data can be computed again (browsing.rs checks which paths a caller may read, so it is not here).
+PART_TESTS := crates/actions-to-checks/% crates/adapter-github-actions/% crates/otlp-export/% replay/% \
+	crates/app/src/use_case/index/ancestry.rs crates/app/src/use_case/index/blame.rs \
+	crates/app/src/use_case/index/history.rs crates/app/src/use_case/index/list_files.rs \
+	crates/app/src/use_case/index/read_file.rs crates/adapter-postgres/src/index/%
+# The web app's screens; signing in is the web role's, in Rust.
+PART_WEB := web/src/% web/index.html
+PART_CHART := deploy/helm/%
+PART_PROSE := docs/% %.md
+
+WHOLE_RULES := SIGN_IN DATA RELEASED ISOLATION BASE READ_BY_TESTS
+PART_RULES := TESTS WEB CHART PROSE
+rule-of = $(firstword $(foreach r,$(WHOLE_RULES),$(if $(filter $(WHOLE_$(r)),$(1)),WHOLE_$(r))) \
+	$(foreach r,$(PART_RULES),$(if $(filter $(PART_$(r)),$(1)),PART_$(r))) NO_RULE)
+# Each changed file as <rule>:<path>.
+CHOSEN = $(foreach f,$(CHANGED_FILES),$(call rule-of,$(f)):$(f))
+CHECK_SET = $(strip $(if $(filter-out pull_request,$(GITHUB_EVENT_NAME))$(filter true,$(FULL_CHECKS))$(filter-out PART_%,$(CHOSEN)),whole,$(if $(CHANGED_FILES),changed,whole)))
+NEEDED = $(if $(filter whole,$(CHECK_SET)),$(CI_TARGETS),lint format \
+	$(if $(filter PART_WEB:%,$(CHOSEN)),web) $(if $(filter PART_CHART:%,$(CHOSEN)),helm-check) \
+	$(if $(CHANGED_PACKAGES),test))
+# Where the outputs of `checks-selected` go: a workflow passes $$GITHUB_OUTPUT.
+OUTPUT ?= /dev/null
+unexport CHANGED_FILES CHOSEN NEEDED
+
+# Prints what was chosen and why, and writes it for the jobs of a workflow to OUTPUT.
+.PHONY: checks-selected
+checks-selected:
+	$(foreach c,$(CHOSEN),$(info checks-selected: $(subst :, names ,$(c))))
+	$(info checks-selected: event "$(GITHUB_EVENT_NAME)", label full-checks "$(FULL_CHECKS)": the $(CHECK_SET) set)
+	$(info checks-selected: runs before the merge: $(strip $(NEEDED))$(if $(filter changed,$(CHECK_SET)), ; packages tested with their dependents: $(or $(CHANGED_PACKAGES),none)))
+	$(info checks-selected: left to the run on main: $(or $(strip $(if $(filter changed,$(CHECK_SET)),$(filter-out $(NEEDED),$(CI_TARGETS)) images e2e-garam tests-of-other-packages)),nothing))
+	$(file >>$(OUTPUT),set=$(CHECK_SET))
+	$(file >>$(OUTPUT),needed=$(strip $(NEEDED)))
+	$(file >>$(OUTPUT),lint=$(strip $(filter lint format web helm-check,$(NEEDED))))
+	$(file >>$(OUTPUT),packages=$(if $(filter changed,$(CHECK_SET)),$(CHANGED_PACKAGES)))
+	$(file >>$(OUTPUT),tests=$(if $(filter test,$(NEEDED)),true,false))
+	$(file >>$(OUTPUT),shards=$(if $(filter whole,$(CHECK_SET)),[1$(COMMA)2],[1]))
+	$(file >>$(OUTPUT),total=$(if $(filter whole,$(CHECK_SET)),2,1))
+	@:
 
 # Mutation testing of the domain ring and the use cases of landing, write-back, merge and
 # compare-and-swap (.cargo/mutants.toml names the files). A mutant the tests of `app` do not
