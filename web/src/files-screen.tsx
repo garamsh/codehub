@@ -20,6 +20,8 @@ export function FilesScreen({
 	blame,
 	now,
 	copy,
+	hash,
+	mark,
 }: {
 	api: Api;
 	fetch: Fetch;
@@ -30,6 +32,8 @@ export function FilesScreen({
 	blame: boolean;
 	now: number;
 	copy: (text: string) => Promise<void>;
+	hash: string;
+	mark: (hash: string) => void;
 }) {
 	const loaded = useLoad(`files:${org}/${repo}/${path}@${at}`, async () => {
 		const id =
@@ -90,6 +94,8 @@ export function FilesScreen({
 						blame={blame}
 						copy={copy}
 						now={now}
+						hash={hash}
+						mark={mark}
 					/>
 				</main>
 			)}

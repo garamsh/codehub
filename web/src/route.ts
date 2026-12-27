@@ -54,6 +54,14 @@ export function parseRoute(path: string, query: string): Route {
 	return { kind: "missing" };
 }
 
+/** What tells one screen from another: the address without the view, which the screen of the
+ * same file changes in place. */
+export function screenKey(path: string, query: string): string {
+	const parameters = new URLSearchParams(query);
+	parameters.delete("view");
+	return `${path}?${parameters}`;
+}
+
 /** What the browser names the page of `route`, `org` the organisation `/` shows. */
 export function screenTitle(route: Route, org: string | null): string {
 	if (route.kind === "missing") {
@@ -63,7 +71,8 @@ export function screenTitle(route: Route, org: string | null): string {
 		return org ? `${org} · codehub` : "codehub";
 	}
 	const at = route.at ? ` @ ${route.at.slice(0, 7)}` : "";
-	const path = route.kind === "files" ? `${route.path} · ` : "";
+	const view = route.kind === "files" && route.blame ? "수정 이력 · " : "";
+	const path = route.kind === "files" ? `${view}${route.path} · ` : "";
 	return `${path}${route.org}/${route.repo}${at} · codehub`;
 }
 

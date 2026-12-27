@@ -304,6 +304,18 @@
 	padding-right: 18px;
 }
 
+.lines li.selected {
+	background: var(--accent);
+}
+
+.lines li.selected .no {
+	color: var(--foreground);
+}
+
+.lines a.no:hover {
+	color: var(--foreground);
+}
+
 .lines .comment {
 	color: var(--code-comment);
 }
@@ -348,6 +360,7 @@
 }
 
 .who .face {
+	line-height: 1;
 	width: 18px;
 	height: 18px;
 	font-size: 11px;

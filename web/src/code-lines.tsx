@@ -1,8 +1,11 @@
+import { useEffect, useRef } from "react";
+
 import { ago } from "./ago";
 import { authorName } from "./author";
 import type { BlameLine, Changeset } from "./data";
 import { Face } from "./face";
 import type { Token } from "./highlight";
+import type { Selection } from "./selection";
 
 /** Who changed each line, with the changesets read so far. */
 export interface Blamed {
@@ -15,20 +18,52 @@ export function CodeLines({
 	lines,
 	blamed,
 	now,
+	selection,
+	onSelect,
 }: {
 	lines: Token[][];
 	blamed: Blamed | null;
 	now: number;
+	selection: Selection | null;
+	/** A line's number was clicked; `extend` where a range was asked for. */
+	onSelect: (line: number, extend: boolean) => void;
 }) {
+	const first = useRef<HTMLLIElement>(null);
+	// An address opened with lines goes to them; a place already scrolled to is kept.
+	useEffect(() => {
+		const line = first.current;
+		if (line && line.closest("[data-scroll]")?.scrollTop === 0) {
+			line.scrollIntoView({ block: "center" });
+		}
+	}, []);
 	return (
 		<ol className={blamed ? "lines blamed" : "lines"}>
 			{lines.map((tokens, at) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: a line is named by its number.
-				<li key={at}>
+				<li
+					// biome-ignore lint/suspicious/noArrayIndexKey: a line is named by its number.
+					key={at}
+					ref={selection?.[0] === at + 1 ? first : undefined}
+					className={
+						selection && at + 1 >= selection[0] && at + 1 <= selection[1]
+							? "selected"
+							: undefined
+					}
+				>
 					{blamed && <Who blamed={blamed} at={at} now={now} />}
-					<span className="no" aria-hidden="true">
+					{/* Out of the Tab order, which thousands of lines would fill. */}
+					<a
+						className="no"
+						href={`#L${at + 1}`}
+						tabIndex={-1}
+						onClick={(event) => {
+							if (!event.ctrlKey && !event.metaKey) {
+								event.preventDefault();
+								onSelect(at + 1, event.shiftKey);
+							}
+						}}
+					>
 						{at + 1}
-					</span>
+					</a>
 					<code>
 						{tokens.map((token, index) =>
 							token.kind === "plain" ? (

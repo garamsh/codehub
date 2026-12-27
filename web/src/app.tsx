@@ -4,9 +4,10 @@ import type { Api } from "./api";
 import { organisations } from "./data";
 import { FilesScreen } from "./files-screen";
 import { HomeScreen } from "./home-screen";
+import type { Position } from "./navigation";
 import { Problem } from "./problem";
 import { RepoScreen } from "./repo-screen";
-import { parseRoute, type Route, screenTitle } from "./route";
+import { parseRoute, type Route, screenKey, screenTitle } from "./route";
 import {
 	callRole,
 	type Fetch,
@@ -31,13 +32,17 @@ export interface Place {
 	/** The path and query of the address shown, read at each use. */
 	path: string;
 	query: string;
+	/** The address's `#…`, read at each use. */
+	hash: string;
+	/** Replaces the address's `#…`, adding no history entry. */
+	mark(hash: string): void;
 	/** Leaves the app for `url`. */
 	assign(url: string): void;
 	/** Opens a screen of the app at `url`, as a link to it does. */
 	go(url: string): void;
 	/** Tells `listener` of each move between screens, with where to scroll. */
-	moves(listener: (scroll: number) => void): () => void;
-	scroll(y: number): void;
+	moves(listener: (to: Position) => void): () => void;
+	scroll(to: Position): void;
 	title(text: string): void;
 	keys(listener: (event: KeyboardEvent) => void): () => void;
 	copy(text: string): Promise<void>;
@@ -61,13 +66,13 @@ export function App({
 	place: Place;
 }) {
 	const [state, setState] = useState<State>({ kind: "loading" });
-	const [move, setMove] = useState<{ scroll: number } | null>(null);
+	const [move, setMove] = useState<{ to: Position } | null>(null);
 
-	useEffect(() => place.moves((scroll) => setMove({ scroll })), [place]);
+	useEffect(() => place.moves((to) => setMove({ to })), [place]);
 	// After the screen moved to is drawn from what is kept.
 	useLayoutEffect(() => {
 		if (move) {
-			place.scroll(move.scroll);
+			place.scroll(move.to);
 		}
 	}, [move, place]);
 
@@ -129,7 +134,7 @@ export function App({
 			return (
 				// Each address draws its screen anew, as a page load would; what was read is
 				// kept, so it shows at once.
-				<Fragment key={place.path + place.query}>
+				<Fragment key={screenKey(place.path, place.query)}>
 					<Screens
 						session={state.session}
 						fetch={fetch}
@@ -261,6 +266,8 @@ function Screen({
 					fetch={fetch}
 					blame={route.blame}
 					copy={place.copy}
+					hash={place.hash}
+					mark={place.mark}
 					org={route.org}
 					repo={route.repo}
 					path={route.path}

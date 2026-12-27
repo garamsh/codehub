@@ -12,9 +12,15 @@ import { Face } from "./face";
 import { highlight } from "./highlight";
 import { Icon } from "./icons";
 import { blameHref, fileHref, repoHref } from "./route";
+import {
+	parseSelection,
+	type Selection,
+	selected,
+	selectionHash,
+} from "./selection";
 import type { Fetch } from "./session";
 import { Dot, statusOf } from "./status";
-import { useLoad } from "./use-load";
+import { keep, recall, useLoad } from "./use-load";
 import "./file.css";
 
 /** The file a view shows, at the changeset `id`. */
@@ -33,9 +39,15 @@ export function FileView({
 	blame: blamed,
 	copy,
 	now,
+	hash,
+	mark,
 	...file
 }: Shown & {
 	fetch: Fetch;
+	/** The address's `#…` as the file opened. */
+	hash: string;
+	/** Replaces the address's `#…`, adding no history entry. */
+	mark: (hash: string) => void;
 	/** Whether each line shows the change that brought it. */
 	blame: boolean;
 	copy: (text: string) => Promise<void>;
@@ -44,9 +56,19 @@ export function FileView({
 	const { api, org, repo, path, id, at } = file;
 	const key = `${org}/${repo}/${path}@${id}`;
 	const url = contentUrl(org, repo, path, id);
-	const content = useLoad(key, () => readText(fetch, url, FILE_LIMIT));
+	const content = useLoad(`file:${key}`, () =>
+		readText(fetch, url, FILE_LIMIT),
+	);
+	const [selection, setSelection] = useState(() => parseSelection(hash));
+	const select = (line: number, extend: boolean) => {
+		const next = selected(selection, line, extend);
+		setSelection(next);
+		mark(selectionHash(next));
+	};
+	// The other view of the file keeps the selected lines.
+	const marked = selectionHash(selection);
 	const last = useLoad(
-		key,
+		`last:${key}`,
 		async () =>
 			(
 				await pathChangesets(
@@ -81,13 +103,13 @@ export function FileView({
 								<nav className="segments" aria-label="보기">
 									<a
 										aria-current={blamed ? undefined : "page"}
-										href={fileHref(org, repo, path, at)}
+										href={fileHref(org, repo, path, at) + marked}
 									>
 										코드
 									</a>
 									<a
 										aria-current={blamed ? "page" : undefined}
-										href={blameHref(org, repo, path, at)}
+										href={blameHref(org, repo, path, at) + marked}
 										title="Blame"
 									>
 										수정 이력
@@ -117,12 +139,29 @@ export function FileView({
 						</span>
 					</div>
 					{lines ? (
-						// biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard scrolls the code by focusing it.
-						<section className="scroll" tabIndex={0} aria-label="내용">
+						<section
+							className="scroll"
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard scrolls the code by focusing it.
+							tabIndex={0}
+							aria-label="내용"
+							data-scroll
+						>
 							{blamed ? (
-								<BlamedLines {...file} lines={lines} now={now} />
+								<BlamedLines
+									{...file}
+									lines={lines}
+									now={now}
+									selection={selection}
+									onSelect={select}
+								/>
 							) : (
-								<CodeLines lines={lines} blamed={null} now={now} />
+								<CodeLines
+									lines={lines}
+									blamed={null}
+									now={now}
+									selection={selection}
+									onSelect={select}
+								/>
 							)}
 						</section>
 					) : (
@@ -157,19 +196,36 @@ function BlamedLines({
 	repo,
 	path,
 	id,
-}: Shown & { lines: ReturnType<typeof highlight>; now: number }) {
-	const [blamed, setBlamed] = useState<Blamed | null>(null);
+	selection,
+	onSelect,
+}: Shown & {
+	lines: ReturnType<typeof highlight>;
+	now: number;
+	selection: Selection | null;
+	onSelect: (line: number, extend: boolean) => void;
+}) {
+	const key = `blame:${org}/${repo}/${path}@${id}`;
+	const [blamed, setBlamed] = useState<Blamed | null>(() => {
+		const read = recall<Blamed>(key);
+		return read.kind === "ready" ? read.value : null;
+	});
 	useEffect(() => {
+		// What a changeset's lines came from does not change, so it is asked once.
+		if (recall(key).kind === "ready") {
+			return;
+		}
 		let current = true;
 		const show = (value: Blamed) => current && setBlamed(value);
 		blame(api, org, repo, id, path).then(
 			async (found) => {
 				if (found) {
 					show({ lines: found, changesets: new Map() });
-					show({
+					const whole = {
 						lines: found,
 						changesets: await blameChangesets(api, org, repo, id, path, found),
-					});
+					};
+					keep(key, whole);
+					show(whole);
 				}
 			},
 			// The code stays, without who changed it.
@@ -178,8 +234,16 @@ function BlamedLines({
 		return () => {
 			current = false;
 		};
-	}, [api, org, repo, path, id]);
-	return <CodeLines lines={lines} blamed={blamed} now={now} />;
+	}, [api, org, repo, path, id, key]);
+	return (
+		<CodeLines
+			lines={lines}
+			blamed={blamed}
+			now={now}
+			selection={selection}
+			onSelect={onSelect}
+		/>
+	);
 }
 
 /** The repository, each folder and the file, each leading to its screen. */

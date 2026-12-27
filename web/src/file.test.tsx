@@ -20,6 +20,8 @@ describe("a file's lines", () => {
 				])}
 				blamed={null}
 				now={0}
+				selection={null}
+				onSelect={() => {}}
 			/>,
 		);
 		expect(html).not.toMatch(/<(script|img|b)[ >]/);
@@ -61,6 +63,8 @@ describe("a file's lines", () => {
 				lines={highlight("a.txt", ["x", "y"])}
 				blamed={{ lines: [line, line], changesets: new Map() }}
 				now={60}
+				selection={null}
+				onSelect={() => {}}
 			/>,
 		);
 		expect(html.match(/1분 전/g)).toHaveLength(1);

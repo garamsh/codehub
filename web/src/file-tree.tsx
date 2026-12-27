@@ -23,7 +23,7 @@ interface Tree {
 export function FileTree(tree: Tree) {
 	const { api, org, repo, at } = tree;
 	return (
-		<nav className="tree" aria-label="파일">
+		<nav className="tree" aria-label="파일" data-scroll>
 			<Search
 				className="find tree-find"
 				placeholder="파일 찾기"
@@ -44,8 +44,9 @@ function Folder({
 	path: string;
 	level: number;
 }) {
-	const loaded = useLoad(`tree:${tree.org}/${tree.repo}@${tree.id}/${path}`, () =>
-		folder(tree.api, tree.org, tree.repo, tree.id, path),
+	const loaded = useLoad(
+		`tree:${tree.org}/${tree.repo}@${tree.id}/${path}`,
+		() => folder(tree.api, tree.org, tree.repo, tree.id, path),
 	);
 	if (loaded.kind !== "ready") {
 		return null;

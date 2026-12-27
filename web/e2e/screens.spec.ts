@@ -281,3 +281,55 @@ test("passes the accessibility check on a file and overflows at no width", async
 		}
 	}
 });
+
+test("keeps the selected lines in the address and comes back to them", async ({
+	page,
+}) => {
+	const text = Array.from({ length: 400 }, (_, at) => `// ${at + 1}`).join(
+		"\n",
+	);
+	await answerApi(page, {
+		code: true,
+		files: { [CODE_PATH]: { body: text } },
+	});
+	let reads = 0;
+	page.on("request", (request) => {
+		if (request.url().includes("/web/content/")) {
+			reads += 1;
+		}
+	});
+	await open(page, FILE);
+	const code = page.getByRole("region", { name: "내용" });
+	const entries = await page.evaluate(() => history.length);
+	const line = (at: number) =>
+		code.getByRole("link", { name: `${at}`, exact: true });
+	await line(200).click();
+	await line(202).click({ modifiers: ["Shift"] });
+	await expect(page).toHaveURL(/#L200-L202$/);
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	expect(await page.evaluate(() => history.length)).toBe(entries);
+
+	// The other view keeps the lines and asks for the text no more.
+	const read = reads;
+	await page.getByRole("link", { name: "수정 이력" }).click();
+	await expect(page).toHaveURL(/\?view=blame#L200-L202$/);
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	expect(reads).toBe(read);
+
+	await page.reload();
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	await expect(code.locator("li.selected").first()).toBeInViewport();
+
+	// Back to the file: where it was scrolled to, not where the lines are.
+	await code.evaluate((box) => {
+		box.scrollTop = 40;
+	});
+	await page
+		.getByRole("navigation", { name: "경로" })
+		.getByRole("link", { name: "src" })
+		.click();
+	await expect(code).toHaveCount(0);
+	await page.goBack();
+	await expect(code.locator("li.selected")).toHaveCount(3);
+	await expect.poll(() => code.evaluate((box) => box.scrollTop)).toBe(40);
+});
