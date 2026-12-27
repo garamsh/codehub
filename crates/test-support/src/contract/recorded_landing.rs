@@ -596,7 +596,7 @@ async fn stage_all<H: Deployment>(
 /// A landing whose paths would take the outside longer than its answers are good for one after
 /// another lands, since they are asked about side by side, and never about more than a few at once.
 pub async fn many_paths_are_asked_about_side_by_side<H: Deployment>() {
-    const PATHS: usize = 128;
+    const PATHS: usize = 256;
     const SLOW: u32 = 50;
     const LIMIT: Duration = Duration::from_secs(4);
     let harness = H::start().await;
