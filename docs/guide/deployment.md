@@ -519,12 +519,12 @@ These are tested or reference implementations, not requirements; any service mee
 With `--web-client-auth private-key-jwt` the `web` role serves the public keys of its assertions at `GET /auth/jwks.json`, with the cache header of `/.well-known/jwks.json`, `Cache-Control: public, max-age=300`; a public client answers 404. The set is the role's alone: the AuthZEN client's keys stay at `/.well-known/jwks.json`. Each key's `kid` is its RFC 7638 thumbprint, or `CODEHUB_WEB_CLIENT_KEY_ID` where given.
 
 - **An issuer that reads keys by URL:** register `<CODEHUB_WEB_PUBLIC_URL>/auth/jwks.json` as the client's `jwks_uri`, with the client authentication method `private_key_jwt`.
-- **An issuer that does not:** register the public key itself, taken from that document or, for a key file, from `openssl pkey -in <key file> -pubout`, under the `kid` the document names.
+- **An issuer that does not:** register the public key itself, taken from that document or, for a key file, from `openssl pkey -in <key file> -pubout`, under the `kid` the document names. To fix a key file's `kid` before the role holds the key, give it as `CODEHUB_WEB_CLIENT_KEY_ID` (`web.clientKeyId`) and register that name.
 
-Rotating the key:
+Rotating the key, with more than 10 minutes between two rotations: the set holds the newest two versions, so a second rotation sooner signs with one an issuer may not have read.
 
-- **`transit`:** rotate the Transit key. The new version is in the document within 5 minutes and signs 10 minutes after it was made, so an issuer reading `jwks_uri` needs nothing done. A key registered by hand is added at the issuer, beside the old one, within those 10 minutes; remove the old one once the new one signs.
-- **`file`, registered by hand:** add the new public key at the issuer beside the old one, replace the Secret, restart the role, then remove the old one.
+- **`transit`:** rotate the Transit key. The new version is in the document within 5 minutes and signs 10 minutes after it was made, so an issuer reading `jwks_uri` needs nothing done. For a key registered by hand, turn Transit's automatic rotation of this key off (`auto_rotate_period` 0): each new version is added at the issuer, beside the old one, within those 10 minutes; remove the old one once the new one signs.
+- **`file`, registered by hand:** add the new public key at the issuer beside the old one, replace the Secret, restart the role, then remove the old one. Where `CODEHUB_WEB_CLIENT_KEY_ID` is given, give the new key a new one with the same restart: left as it is, the old key and the new one have the same `kid`.
 - **`file`, by `jwks_uri`:** the role publishes only the key it signs with, so the new key is published no earlier than it signs, and pods of both keys serve the URL during a rollout. Sign-in and refresh are refused while the issuer holds only the other key, sessions kept. To rotate without that, use `transit`.
 
 ## PostgreSQL
