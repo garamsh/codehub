@@ -164,6 +164,7 @@ fn landed(events: &[Event]) -> Vec<(&str, &str, bool, &[String])> {
             )),
             Event::Start { .. }
             | Event::Refused { .. }
+            | Event::Absent { .. }
             | Event::Unavailable { .. }
             | Event::Checked { .. } => None,
         })
@@ -270,6 +271,7 @@ async fn tells_a_folder_that_differs_and_refuses_a_base_that_is_not_the_commits(
             Event::Refused { paths, held_by, .. } => Some((paths.as_slice(), held_by.as_slice())),
             Event::Start { .. }
             | Event::Landed { .. }
+            | Event::Absent { .. }
             | Event::Unavailable { .. }
             | Event::Checked { .. } => None,
         })
@@ -358,6 +360,7 @@ async fn waits_for_each_landings_checks_and_records_the_revert_that_follows() {
             Event::Start { .. }
             | Event::Landed { .. }
             | Event::Refused { .. }
+            | Event::Absent { .. }
             | Event::Unavailable { .. } => None,
         })
         .collect();

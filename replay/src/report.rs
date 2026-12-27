@@ -97,6 +97,8 @@ struct Totals<'a> {
     concluded: Vec<u64>,
     waiting: Vec<u64>,
     machine: Vec<u64>,
+    servers: BTreeSet<&'a str>,
+    planned: Vec<u64>,
     unseen: usize,
     unended: usize,
     codehub_broken: Option<u64>,
@@ -108,6 +110,10 @@ struct Totals<'a> {
     unavailable: BTreeMap<String, usize>,
     only_apart: usize,
     none_apart: usize,
+    passed: usize,
+    not_passed: usize,
+    nothing_to_run: usize,
+    absent: BTreeMap<&'a str, String>,
 }
 
 impl<'a> Totals<'a> {
@@ -116,9 +122,15 @@ impl<'a> Totals<'a> {
         let mut paths_of: BTreeMap<&str, &[String]> = BTreeMap::new();
         // The paths on which codehub's main has left Git's behind for a reason already counted.
         let mut off: BTreeSet<&str> = BTreeSet::new();
+        // The checks that had no target to run at their commit.
+        let mut nothing: BTreeSet<(&str, &str)> = BTreeSet::new();
         for event in events {
             match event {
-                Event::Start { from, .. } => seed = from,
+                Event::Start { from, server, .. } => {
+                    seed = from;
+                    self.servers
+                        .insert(server.as_deref().unwrap_or("not recorded"));
+                }
                 Event::Landed {
                     commit,
                     asked_ms,
@@ -173,12 +185,27 @@ impl<'a> Totals<'a> {
                             .push(format!("{line}, held by {}", held_by.join(", ")));
                     }
                 }
+                Event::Absent { commit, checks } => {
+                    let told: Vec<String> = checks
+                        .iter()
+                        .map(|check| {
+                            if check.none {
+                                nothing.insert((commit, &check.name));
+                                format!("{} nothing to run", check.name)
+                            } else {
+                                format!("{} without {}", check.name, check.targets.join(", "))
+                            }
+                        })
+                        .collect();
+                    self.absent.insert(commit, told.join("; "));
+                }
                 Event::Unavailable { at_ms, .. } => {
                     *self.unavailable.entry(hour(*at_ms)).or_default() += 1;
                 }
                 Event::Checked {
                     commit,
                     after_ms,
+                    planned_after_ms,
                     checks,
                     reverted,
                 } => {
@@ -192,7 +219,18 @@ impl<'a> Totals<'a> {
                         );
                         self.seeds.push(format!("{commit}: {machine}"));
                     } else {
+                        for check in checks {
+                            if nothing.contains(&(commit.as_str(), check.name.as_str())) {
+                                self.nothing_to_run += 1;
+                            } else if matches!(check.state.as_str(), "passed" | "cached") {
+                                self.passed += 1;
+                            } else {
+                                self.not_passed += 1;
+                            }
+                        }
                         self.concluded.extend(after_ms.map(|after| after / 1000));
+                        self.planned
+                            .extend(planned_after_ms.map(|after| after / 1000));
                         self.machine.extend(machine);
                         self.waiting.extend(
                             checks
@@ -264,6 +302,12 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
         all.refused.len(),
         all.reverted.len(),
     );
+    let servers: Vec<&str> = all.servers.iter().copied().collect();
+    let _ = writeln!(
+        text,
+        "The codehub replayed into was built from: {}.\n",
+        servers.join(", ")
+    );
     text.push_str("| Compared (median / 95th percentile) | GitHub | codehub |\n|---|---|---|\n");
     for (compared, github, codehub) in [
         (
@@ -272,6 +316,11 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
             spread(&all.asked_to_main),
         ),
         ("Check conclusion", spread(&checks), spread(&all.concluded)),
+        (
+            "Landing to its checks planned",
+            String::new(),
+            spread(&all.planned),
+        ),
         (
             "Waiting for a runner",
             spread(&waiting),
@@ -327,6 +376,12 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
          This counts paths; it is no measured time.",
         all.landed, all.only_apart, all.none_apart
     );
+    let _ = writeln!(
+        text,
+        "- Checks after the seeds: {} passed, run or taken from the cache, {} did not, and {} \
+         had no target at their commit, which is no pass.",
+        all.passed, all.not_passed, all.nothing_to_run
+    );
     if all.unseen > 0 || all.unended > 0 {
         let _ = writeln!(
             text,
@@ -347,6 +402,13 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
         ("Reverted", all.reverted),
         ("Held by an earlier refusal or revert", all.held),
         ("codehub unavailable", unavailable),
+        (
+            "Targets a commit did not have yet",
+            all.absent
+                .iter()
+                .map(|(commit, told)| format!("{commit}: {told}"))
+                .collect(),
+        ),
     ] {
         if !lines.is_empty() {
             let _ = writeln!(text, "\n{title}:\n");
@@ -361,6 +423,7 @@ pub fn report(batches: &[Vec<Event>], facts: &BTreeMap<String, Facts>) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::targets::Absent;
 
     fn landed(commit: &str, path: &str, differs: &[&str], seconds: u64) -> Event {
         Event::Landed {
@@ -378,6 +441,7 @@ mod tests {
         Event::Checked {
             commit: commit.to_owned(),
             after_ms: Some((waited + ran) * 1000),
+            planned_after_ms: Some(1000),
             checks: vec![CheckRun {
                 name: "test".to_owned(),
                 state: if reverted { "failed" } else { "passed" }.to_owned(),
@@ -394,6 +458,7 @@ mod tests {
         Event::Start {
             from: from.to_owned(),
             extra: Vec::new(),
+            server: Some("abc123".to_owned()),
         }
     }
 
@@ -425,6 +490,15 @@ mod tests {
             // Held: main holds what was there before "b".
             landed("c", "d", &["crates/login/a"], 5),
             checked("c", 4, 96, false),
+            Event::Absent {
+                commit: "g".to_owned(),
+                checks: vec![Absent {
+                    name: "test".to_owned(),
+                    targets: vec!["test".to_owned()],
+                    none: true,
+                }],
+            },
+            checked("g", 1, 1, false),
         ];
         let second = vec![
             start("s2"),
@@ -447,10 +521,12 @@ mod tests {
             "2 batches, 4 commits after their seeds: 3 landed, 1 of them with the same folder, \
              1 refused, 1 reverted.",
             // The seeds' 70 s and 900 s are in no column.
+            "The codehub replayed into was built from: abc123.",
             "| Asking to `main` | 100 s / 200 s (n=2) | 5 s / 7 s (n=3) |",
-            "| Check conclusion | 100 s / 200 s (n=2) | 40 s / 100 s (n=2) |",
-            "| Waiting for a runner |  | 2 s / 4 s (n=2) |",
-            "| Machine time of checks | 300 s on average (n=2) | 67 s on average (n=2) |",
+            "| Check conclusion | 100 s / 200 s (n=2) | 40 s / 100 s (n=3) |",
+            "| Landing to its checks planned |  | 1 s / 1 s (n=3) |",
+            "| Waiting for a runner |  | 2 s / 4 s (n=3) |",
+            "| Machine time of checks | 300 s on average (n=2) | 45 s on average (n=3) |",
             "| Reverts of an innocent change | 0 | 1 |",
             "| Hours `main` was broken | 1.50 h | 0.01 h |",
             "| Landings refused or wrong that were right on GitHub | 0 | 2 |",
@@ -458,6 +534,9 @@ mod tests {
             "- b: test failed (exit 1): a test broke",
             "- c: crates/login/a, the folder differs there",
             "- e: y",
+            "- Checks after the seeds: 1 passed, run or taken from the cache, 1 did not, and 1 \
+             had no target",
+            "- g: test nothing to run",
         ] {
             assert!(text.contains(line), "no line {line:?} in\n{text}");
         }
