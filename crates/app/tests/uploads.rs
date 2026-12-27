@@ -403,3 +403,8 @@ async fn content_larger_than_one_acceptance_takes_is_refused_at_its_grant() {
 async fn a_repositorys_grants_and_holds_are_its_own() {
     uploads::a_repositorys_grants_and_holds_are_its_own::<Harness>().await;
 }
+
+#[tokio::test]
+async fn each_holders_lookups_answer_from_its_own_rows_alone() {
+    uploads::each_holders_lookups_answer_from_its_own_rows_alone::<Harness>().await;
+}
