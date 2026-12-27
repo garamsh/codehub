@@ -66,3 +66,18 @@ async fn a_file_refused_for_its_stated_size_is_registered_anew_at_its_true_size(
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_landing_of_a_named_file_reads_none_of_its_chunks() {
+    large_files::a_landing_of_a_named_file_reads_none_of_its_chunks::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_file_named_with_nothing_kept_is_read_once() {
+    large_files::a_file_named_with_nothing_kept_is_read_once::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_merged_file_stored_in_chunks_is_not_read_again() {
+    large_files::a_merged_file_stored_in_chunks_is_not_read_again::<Harness>().await;
+}

@@ -81,7 +81,7 @@ const TABLES: [(&str, &str); 45] = [
 /// the commits and folders the store writes, which are the store's from then on (ADR 0113);
 /// #509 ends the owed-checks row the landing writes in its own transaction (ADR 0076); #516 gives
 /// the ledger a copy of the permissions, which until then a landing reads where they are.
-const CROSSINGS: [(&str, &str, &str); 63] = [
+const CROSSINGS: [(&str, &str, &str); 64] = [
     ("checks/backlog.rs", "directory_outbox", "#497"),
     ("checks/backlog.rs", "repositories", "#497"),
     ("checks/job_queue.rs", "repositories", "#497"),
@@ -175,6 +175,11 @@ const CROSSINGS: [(&str, &str, &str); 63] = [
         "#497",
     ),
     ("organisation/directory_purge.rs", "runs", "#497"),
+    (
+        "organisation/directory_purge.rs",
+        "store.chunk_list_sha256",
+        "#497",
+    ),
     ("organisation/directory_purge.rs", "tree_roots", "#497"),
     ("organisation/directory_purge.rs", "trees", "#497"),
     ("organisation/directory_purge.rs", "upload_grants", "#497"),
