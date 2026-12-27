@@ -19,6 +19,10 @@ use crate::{Algorithm, JwkSet, MAX_AGE, Signer, SigningError, compact, signing_i
 /// How often a signer reads its key's versions again.
 const REFRESH: Duration = Duration::from_secs(300);
 
+/// How long a failed read of a key's versions is remembered, so that callers in that time are
+/// answered without asking OpenBao again while it does not answer.
+const FAILURE_MEMORY: Duration = Duration::from_secs(5);
+
 /// How old a version is before it signs: the longest a verifier can hold a key set read before
 /// it was published, which is the signer's refresh and the set's `max-age` together.
 const PUBLICATION_DELAY: Duration = REFRESH.saturating_add(MAX_AGE);
@@ -283,11 +287,20 @@ pub struct TransitSigner {
     transit: Arc<Transit>,
     key: String,
     refresh: Duration,
-    versions: Mutex<Option<Versions>>,
+    failure_memory: Duration,
+    versions: Mutex<Held>,
+}
+
+/// What the signer holds of its key.
+#[derive(Default)]
+struct Held {
+    /// The versions of the last read that succeeded.
+    last: Option<Versions>,
+    /// When the last read failed and why, none once a read succeeds.
+    failed: Option<(Instant, SigningError)>,
 }
 
 /// The newest two versions of the key, the newest first, as last read.
-#[derive(Clone)]
 struct Versions {
     read: Instant,
     versions: Vec<Version>,
@@ -308,30 +321,50 @@ impl TransitSigner {
             transit,
             key: key.into(),
             refresh: REFRESH,
-            versions: Mutex::new(None),
+            failure_memory: FAILURE_MEMORY,
+            versions: Mutex::default(),
         }
     }
 
     /// The key's versions, read again once the last read is older than the refresh; where the
-    /// read fails, the last versions read.
+    /// read fails, the last versions read, and no read is tried while the failure is remembered.
     async fn versions(&self) -> Result<Vec<Version>, SigningError> {
         let mut held = self.versions.lock().await;
-        if let Some(versions) = held
+        if let Some(last) = held
+            .last
             .as_ref()
-            .filter(|held| held.read.elapsed() < self.refresh)
+            .filter(|last| last.read.elapsed() < self.refresh)
         {
-            return Ok(versions.versions.clone());
+            return Ok(last.versions.clone());
         }
-        match self.read().await {
-            Ok(versions) => {
-                *held = Some(Versions {
-                    read: Instant::now(),
-                    versions: versions.clone(),
-                });
-                Ok(versions)
-            }
-            Err(error) => held.as_ref().map(|held| held.versions.clone()).ok_or(error),
-        }
+        let remembered = held
+            .failed
+            .as_ref()
+            .filter(|(failed, _)| failed.elapsed() < self.failure_memory)
+            .map(|(_, error)| error.clone());
+        let error = match remembered {
+            Some(error) => error,
+            None => match self.read().await {
+                Ok(versions) => {
+                    *held = Held {
+                        last: Some(Versions {
+                            read: Instant::now(),
+                            versions: versions.clone(),
+                        }),
+                        failed: None,
+                    };
+                    return Ok(versions);
+                }
+                Err(error) => {
+                    held.failed = Some((Instant::now(), error.clone()));
+                    error
+                }
+            },
+        };
+        held.last
+            .as_ref()
+            .map(|last| last.versions.clone())
+            .ok_or(error)
     }
 
     async fn read(&self) -> Result<Vec<Version>, SigningError> {
