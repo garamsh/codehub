@@ -78,9 +78,14 @@ impl Check {
     }
 }
 
-#[derive(Deserialize)]
-struct Checks {
-    checks: Vec<Check>,
+/// The checks of a changeset as codehub answers them.
+#[derive(Default, Deserialize)]
+pub struct Checks {
+    /// The checks so far.
+    pub checks: Vec<Check>,
+    /// Whether they are all the changeset gets. False until codehub has planned them, the list
+    /// then saying nothing yet; none from a server that plans them as it lands.
+    pub planned: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -121,11 +126,24 @@ struct HistoryVersion {
     message: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Problem {
     detail: String,
     #[serde(default)]
     paths: Vec<String>,
+    /// What a landing that was not made was answered with (ADR 0115, "Answers").
+    #[serde(default)]
+    answer: Option<String>,
+}
+
+impl Problem {
+    /// Whether asking again may change the answer `status` came with. A 401 is asked again
+    /// because the token is read anew for each try; of the 409s, a landing answered `changed` or
+    /// `expired`, which codehub asks to have asked again.
+    fn asks_again(&self, status: u16) -> bool {
+        matches!(status, 401 | 408 | 429 | 500..=599)
+            || (status == 409 && matches!(self.answer.as_deref(), Some("changed" | "expired")))
+    }
 }
 
 /// The repository the replay writes.
@@ -163,7 +181,7 @@ impl Codehub {
 pub struct Caller<'a>(Session<'a>);
 
 /// Sorts an answer: what asking again may change is [`Stop::Unavailable`], any other failure a
-/// [`Refusal`]. A 401 is asked again because the token is read anew for each try.
+/// [`Refusal`].
 async fn sort(answer: Option<Response>, what: &str) -> Answer<Response> {
     let Some(answer) = answer else {
         return Err(Stop::Unavailable(format!("{what}: no answer")));
@@ -172,15 +190,12 @@ async fn sort(answer: Option<Response>, what: &str) -> Answer<Response> {
     if succeeded(status) {
         return Ok(Ok(answer));
     }
-    let (detail, paths) = answer.json::<Problem>().await.map_or_else(
-        |_| (String::new(), Vec::new()),
-        |problem| (problem.detail, problem.paths),
-    );
-    if matches!(status, 401 | 408 | 429 | 500..=599)
-        || (status == 409 && detail.starts_with("main moved"))
-    {
+    let problem = answer.json::<Problem>().await.unwrap_or_default();
+    if problem.asks_again(status) {
+        let detail = problem.detail;
         return Err(Stop::Unavailable(format!("{what}: {status} {detail}")));
     }
+    let Problem { detail, paths, .. } = problem;
     Ok(Err(Refusal {
         status,
         detail: format!("{what}: {status} {detail}"),
@@ -411,9 +426,29 @@ impl Caller<'_> {
     /// # Errors
     ///
     /// Fails where codehub cannot answer now; a refusal is the inner error.
-    pub async fn checks(&self, changeset: &str) -> Answer<Vec<Check>> {
+    pub async fn checks(&self, changeset: &str) -> Answer<Checks> {
         let request = self.get(&format!("changesets/{changeset}/checks"));
-        let checks: Result<Checks, Refusal> = self.read(request, "reading the checks").await?;
-        Ok(checks.map(|checks| checks.checks))
+        self.read(request, "reading the checks").await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_again_for_what_a_landing_answers_may_change() {
+        let again = |status: u16, body: &str| {
+            serde_json::from_str::<Problem>(body)
+                .unwrap()
+                .asks_again(status)
+        };
+        for answer in ["changed", "expired"] {
+            let body = format!(r#"{{"detail":"land again","answer":"{answer}"}}"#);
+            assert!(again(409, &body), "{answer}");
+        }
+        assert!(!again(409, r#"{"detail":"conflicts","answer":"conflict"}"#));
+        assert!(!again(409, r#"{"detail":"main moved"}"#));
+        assert!(again(503, r#"{"detail":"busy","answer":"busy"}"#));
     }
 }

@@ -63,7 +63,8 @@ How the server is run in production: what bounds a process under load, what it r
 - **`ci` is jobs that run at once:** `lint`, the two shards of `test`, `e2e` and `loadtest`, each building what it needs and naming the Makefile targets it runs. The last job, also named `ci`, is the check a merge looks at: it fails where a job failed or was cancelled, where a target this run owes was run by none, or where the shards ran other than as many tests as nextest lists without a partition.
 - **The jobs share one cache of the Rust dependencies,** which `lint` alone saves, on `main` alone; `garam-e2e` restores it too.
 - **A draft pull request runs none of them:** each job is skipped, and marking the pull request ready runs them. GitHub reports a skipped job as successful and does not merge a draft.
-- **`ci` runs on every pull request that is ready.** The jobs of `images` and `garam-e2e` are skipped where the pull request owes less than the whole set.
+- **`ci` and `images` run on every pull request that is ready.** Where the pull request owes less than the whole set, the jobs that build the images and `garam-e2e`'s are skipped.
+- **`images` builds each image in a job of its own,** and the last job, also named `images`, fails unless every job this run owes succeeded and, in the whole set, every image of `make images` was built by one of them.
 - **Dependabot groups the minor and patch versions of each ecosystem** into one pull request and leaves a major version its own (`.github/dependabot.yml`).
 
 ## Built

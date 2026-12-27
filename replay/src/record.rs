@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::Stop;
+use crate::targets::Absent;
 
 /// One event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,9 @@ pub enum Event {
         from: String,
         /// The paths of `--extra`.
         extra: Vec<String>,
+        /// The commit the codehub replayed into was built from; none where not told.
+        #[serde(default)]
+        server: Option<String>,
     },
     /// A commit landed.
     Landed {
@@ -51,6 +55,14 @@ pub enum Event {
         /// The earlier commits not landed that change one of those paths.
         held_by: Vec<String>,
     },
+    /// The targets the checks of a commit's landing could not run, the commit lacking them;
+    /// written before its landing.
+    Absent {
+        /// The commit.
+        commit: String,
+        /// The checks that lacked one.
+        checks: Vec<Absent>,
+    },
     /// codehub did not answer, or answered that it could not.
     Unavailable {
         /// When.
@@ -65,6 +77,10 @@ pub enum Event {
         /// How long after the landing they were first seen all ended; none where the replay
         /// stopped waiting first.
         after_ms: Option<u64>,
+        /// How long after the landing codehub first said it had planned them; none from a server
+        /// that does not say.
+        #[serde(default)]
+        planned_after_ms: Option<u64>,
         /// The checks, as last read.
         checks: Vec<CheckRun>,
         /// Whether a failing check reverted the landing.
@@ -162,7 +178,10 @@ impl Record {
                 Event::Landed { commit, .. } | Event::Refused { commit, .. } => {
                     Some(commit.as_str())
                 }
-                Event::Start { .. } | Event::Unavailable { .. } | Event::Checked { .. } => None,
+                Event::Start { .. }
+                | Event::Absent { .. }
+                | Event::Unavailable { .. }
+                | Event::Checked { .. } => None,
             })
             .collect()
     }
