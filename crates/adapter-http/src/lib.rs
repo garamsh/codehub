@@ -184,7 +184,7 @@ routes! {
     "/v1/orgs/{org}/teams/{team}" =>
         put(members::create_team), delete(members::delete_team);
     "/v1/orgs/{org}/teams/{team}/members" =>
-        put(members::add_team_member), delete(members::remove_team_member);
+        get(members::list_team_members), put(members::add_team_member), delete(members::remove_team_member);
     "/v1/orgs/{org}/repos/{repo}/teams/{team}/grants" =>
         put(members::add_team_grant), delete(members::remove_team_grant);
     "/v1/orgs/{org}/repos/{repo}/public" =>
@@ -224,7 +224,7 @@ routes! {
     "/v1/orgs/{org}/repos/{repo}/refs/release/{*name}" =>
         put(releases::put), delete(releases::delete);
     "/v1/orgs/{org}/repos/{repo}/proposals" => get(proposals::list);
-    "/v1/orgs/{org}/repos/{repo}/proposals/{name}/checks/plan" => get(checks::proposal_plan);
+    "/v1/orgs/{org}/repos/{repo}/proposals/plan" => get(checks::proposal_plan);
     "/v1/orgs/{org}/repos/{repo}/refs/proposal/{*name}" =>
         put(proposals::put), delete(proposals::delete);
     "/v1/orgs/{org}/repos/{repo}/drafts/{draft}/checks/plan" => get(checks::plan);

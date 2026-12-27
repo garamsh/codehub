@@ -129,21 +129,12 @@ impl MembersService {
     }
 }
 
-#[async_trait::async_trait]
-impl Members for MembersService {
-    async fn members(
+impl MembersService {
+    /// `page` of members and their roles, each with the identities it is verified as.
+    async fn listed_members(
         &self,
-        caller: &Caller,
-        organisation: &OrganisationName,
-        page: PageRequest<PrincipalId>,
+        page: Page<(PrincipalId, Role), PrincipalId>,
     ) -> Result<Page<ListedMember, PrincipalId>, MembersError> {
-        self.require_admin(caller, organisation).await?;
-        self.require_live(organisation).await?;
-        let found = self
-            .membership
-            .members_of(organisation, page.after, page.limit.get() + 1)
-            .await?;
-        let page = Page::of(found, page.limit, |(principal, _)| *principal);
         let ids: Vec<PrincipalId> = page.entries.iter().map(|(id, _)| *id).collect();
         let identities = self.principals.identities_among(&ids).await?;
         Ok(Page {
@@ -159,6 +150,42 @@ impl Members for MembersService {
                 .collect(),
             next: page.next,
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl Members for MembersService {
+    async fn members(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        page: PageRequest<PrincipalId>,
+    ) -> Result<Page<ListedMember, PrincipalId>, MembersError> {
+        self.require_admin(caller, organisation).await?;
+        self.require_live(organisation).await?;
+        let found = self
+            .membership
+            .members_of(organisation, page.after, page.limit.get() + 1)
+            .await?;
+        self.listed_members(Page::of(found, page.limit, |(principal, _)| *principal))
+            .await
+    }
+
+    async fn team_members(
+        &self,
+        caller: &Caller,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        page: PageRequest<PrincipalId>,
+    ) -> Result<Page<ListedMember, PrincipalId>, MembersError> {
+        self.require_admin(caller, organisation).await?;
+        self.require_live(organisation).await?;
+        let found = self
+            .membership
+            .team_members_of(organisation, team, page.after, page.limit.get() + 1)
+            .await?;
+        self.listed_members(Page::of(found, page.limit, |(principal, _)| *principal))
+            .await
     }
 
     async fn teams(

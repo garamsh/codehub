@@ -64,7 +64,7 @@ export function HistoryScreen({
 	}
 	return (
 		<>
-			<RepoTabs org={org} repo={repo} current="history" />
+			<RepoTabs api={api} org={org} repo={repo} current="history" />
 			<main className="history">
 				<h1 className={path ? undefined : "visually-hidden"}>
 					{path || "기록"}

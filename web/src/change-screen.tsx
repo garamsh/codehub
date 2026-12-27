@@ -1,8 +1,10 @@
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { ago } from "./ago";
 import type { Api } from "./api";
 import { AuthorName } from "./author-name";
+import { when } from "./changes-screen";
+import { Counts } from "./counts";
 import { changedFiles, changeset, type FileChange } from "./data";
 import { DiffLines } from "./diff-lines";
 import { Face } from "./face";
@@ -15,7 +17,15 @@ import { recall, useLoad } from "./use-load";
 import "./file.css";
 import "./change.css";
 
-/** One changeset: its message, who made it, and each file it changed. */
+/** What an open proposal adds to the screen of its changeset. */
+export interface Proposed {
+	/** The address of the screen showing the file at `path`. */
+	href: (path: string) => string;
+	conflicts: ReactNode;
+	aside: ReactNode;
+}
+
+/** One changeset, landed or proposed: its message, who made it, and each file it changed. */
 export function ChangeScreen({
 	api,
 	org,
@@ -23,6 +33,7 @@ export function ChangeScreen({
 	id,
 	file,
 	now,
+	proposal,
 }: {
 	api: Api;
 	org: string;
@@ -30,7 +41,10 @@ export function ChangeScreen({
 	id: string;
 	file: string | null;
 	now: number;
+	/** Given where the changeset is an open proposal. */
+	proposal?: Proposed;
 }) {
+	const tab = proposal ? "changes" : "history";
 	// One read for the changeset, whichever of its files is shown.
 	const loaded = useLoad(`change:${org}/${repo}@${id}`, async () => {
 		const [change, files] = await Promise.all([
@@ -43,7 +57,7 @@ export function ChangeScreen({
 		return <Problem error={loaded.error} />;
 	}
 	if (loaded.kind !== "ready") {
-		return <RepoTabs org={org} repo={repo} current="history" />;
+		return <RepoTabs api={api} org={org} repo={repo} current={tab} />;
 	}
 	const { change, files } = loaded.value;
 	const shown =
@@ -53,7 +67,7 @@ export function ChangeScreen({
 	const status = statusOf(change.checks);
 	return (
 		<>
-			<RepoTabs org={org} repo={repo} current="history" />
+			<RepoTabs api={api} org={org} repo={repo} current={tab} />
 			<main className="changeset">
 				<header>
 					<h1>{title}</h1>
@@ -61,7 +75,11 @@ export function ChangeScreen({
 						<Face by={change} />
 						<AuthorName by={change} />
 						{change.timestamp !== null && (
-							<span>{ago(change.timestamp, now)}</span>
+							<span>
+								{proposal
+									? when(change.timestamp, now, "올림")
+									: ago(change.timestamp, now)}
+							</span>
 						)}
 						<span>파일 {files.length}개</span>
 						<Counts
@@ -74,6 +92,7 @@ export function ChangeScreen({
 								<span>{status.label}</span>
 							</>
 						)}
+						{proposal?.conflicts}
 					</div>
 				</header>
 				<div className="parts">
@@ -86,7 +105,11 @@ export function ChangeScreen({
 										aria-current={
 											each.path === shown?.path ? "page" : undefined
 										}
-										href={changeHref(org, repo, id, each.path)}
+										href={
+											proposal
+												? proposal.href(each.path)
+												: changeHref(org, repo, id, each.path)
+										}
 										title={each.path}
 									>
 										<Icon name="file" size={15} />
@@ -115,31 +138,20 @@ export function ChangeScreen({
 							{files.length > 0 ? "없는 파일입니다." : "바뀐 파일이 없습니다."}
 						</p>
 					)}
-					{description && (
+					{(description || proposal) && (
 						<aside>
-							<h2>설명</h2>
-							<p>{description}</p>
+							{description && (
+								<section>
+									<h2>설명</h2>
+									<p>{description}</p>
+								</section>
+							)}
+							{proposal?.aside}
 						</aside>
 					)}
 				</div>
 			</main>
 		</>
-	);
-}
-
-/** The lines added and removed, where the server counts them. */
-function Counts({
-	added,
-	removed,
-}: {
-	added: number | null;
-	removed: number | null;
-}) {
-	return (
-		<span className="counts">
-			{added !== null && <span className="added">+{added}</span>}
-			{removed !== null && <span className="removed">-{removed}</span>}
-		</span>
 	);
 }
 

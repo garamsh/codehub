@@ -256,6 +256,10 @@ pub trait Deployment: Sized + Send + Sync {
     /// The job secrets.
     fn job_secrets(&self) -> &Arc<Self::Secrets>;
 
+    /// Forgets the SHA-256 kept of every file of `repository`, as for files that were named
+    /// before any was kept.
+    fn forget_file_sha256(&self, repository: RepositoryId) -> impl Future<Output = ()> + Send;
+
     /// Where the job secrets are kept, sealed by the in-memory sealer.
     fn vault(&self) -> JobSecretVault {
         let store: Arc<dyn JobSecrets> = self.job_secrets().clone();

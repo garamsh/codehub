@@ -568,6 +568,48 @@ impl Membership for PostgresMembership {
             .collect()
     }
 
+    async fn team_members_of(
+        &self,
+        organisation: &OrganisationName,
+        team: &TeamName,
+        after: Option<PrincipalId>,
+        count: usize,
+    ) -> Result<Vec<(PrincipalId, Role)>, MembershipError> {
+        // One statement, so that a team deleted meanwhile is not answered as an empty one: a
+        // team with nobody to list is one row of nulls, and no team is no row.
+        let found = self
+            .statements
+            .query_as::<(Option<String>, Option<String>)>(
+                "select page.principal::text, page.role from teams t left join lateral \
+                 (select m.principal, m.role from team_members i join members m \
+                 on m.organisation = i.organisation and m.principal = i.principal \
+                 where i.organisation = t.organisation and i.team = t.name \
+                 and ($3::uuid is null or i.principal > $3::uuid) \
+                 order by i.principal limit $4) page on true \
+                 where t.organisation = $1 and t.name = $2 order by page.principal",
+            )
+            .bind(organisation.as_str())
+            .bind(team.as_str())
+            .bind(after.map(conversion::principal_column))
+            .bind(i64::try_from(count).map_err(backend)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?;
+        if found.is_empty() {
+            return Err(MembershipError::NoSuchTeam(team.clone()));
+        }
+        found
+            .into_iter()
+            .filter_map(|(principal, role)| principal.zip(role))
+            .map(|(principal, role)| {
+                Ok((
+                    conversion::principal(&principal).map_err(MembershipError::Backend)?,
+                    conversion::role(&role).map_err(MembershipError::Backend)?,
+                ))
+            })
+            .collect()
+    }
+
     async fn teams_of(
         &self,
         organisation: &OrganisationName,

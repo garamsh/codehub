@@ -3,9 +3,10 @@
 //! named.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
+use adapter_memory::MemoryObjectStore;
 use app::domain::ledger::changeset::Change;
 use app::domain::organisation::principal::Caller;
 use app::domain::organisation::repository::RepositoryId;
@@ -16,11 +17,13 @@ use app::domain::store::upload::{HeldBy, UploadId};
 use app::port::driven::organisation::membership::{Access, Role};
 use app::port::driven::store::content_holds::{ContentHolds, Registered, UploadGrant};
 use app::port::driven::store::incoming_uploads::{IncomingUploads, IncomingUploadsError};
-use app::port::driven::store::object_store::{Grant, Holder, ObjectStore};
+use app::port::driven::store::object_store::{
+    Grant, Holder, ObjectStore, ObjectStoreError, Written,
+};
 use app::port::driving::organisation::members::Members;
 use app::port::driving::store::upload::{ACCEPT_BYTES, Registering, UploadAnswer};
 use app::port::driving::workspaces::source_control::{
-    SourceControl, SourceControlError, WorkspaceError,
+    Landing, SourceControl, SourceControlError, WorkspaceError,
 };
 use app::use_case::organisation::administration::Administration;
 use app::use_case::organisation::members::{MembersAdapters, MembersService};
@@ -745,4 +748,306 @@ pub async fn a_file_refused_for_its_stated_size_is_registered_anew_at_its_true_s
     assert!(naming(&deployment, 3).step().await.unwrap());
     let (_, answer) = register(&repo, &ada, "long", "big.bin", &longer, longer.size(), 4).await;
     assert!(matches!(answer, Registered::Refused(_)), "{answer:?}");
+}
+
+/// An object store that answers as the memory store does and records what is read from it.
+struct ReadObjects {
+    inner: Arc<MemoryObjectStore>,
+    read: Mutex<BTreeSet<Address>>,
+    /// The one object that cannot be read, where there is one.
+    unreadable: Mutex<Option<Address>>,
+    /// The one object answered with bytes that are not its own, where there is one.
+    corrupt: Mutex<Option<Address>>,
+}
+
+impl ReadObjects {
+    /// Those of `chunks` read since the last call.
+    fn take(&self, chunks: &[&[Vec<u8>]]) -> usize {
+        let read = std::mem::take(&mut *self.read.lock().unwrap());
+        chunks
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|chunk| read.contains(&Address::of(chunk)))
+            .count()
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for ReadObjects {
+    async fn written(
+        &self,
+        repository: RepositoryId,
+        after: Option<Address>,
+        limit: usize,
+    ) -> Result<Vec<Written>, ObjectStoreError> {
+        self.inner.written(repository, after, limit).await
+    }
+
+    async fn remove(
+        &self,
+        repository: RepositoryId,
+        addresses: &[Address],
+    ) -> Result<(), ObjectStoreError> {
+        ObjectStore::remove(&*self.inner, repository, addresses).await
+    }
+
+    async fn put(
+        &self,
+        repository: RepositoryId,
+        bytes: Vec<u8>,
+    ) -> Result<Address, ObjectStoreError> {
+        self.inner.put(repository, bytes).await
+    }
+
+    async fn get(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+    ) -> Result<Vec<u8>, ObjectStoreError> {
+        if *self.unreadable.lock().unwrap() == Some(address) {
+            return Err(ObjectStoreError::Backend("cannot be read".to_owned()));
+        }
+        self.read.lock().unwrap().insert(address);
+        let mut bytes = self.inner.get(repository, address).await?;
+        if *self.corrupt.lock().unwrap() == Some(address) {
+            bytes[0] ^= 1;
+        }
+        Ok(bytes)
+    }
+
+    async fn size(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+    ) -> Result<u64, ObjectStoreError> {
+        self.inner.size(repository, address).await
+    }
+
+    async fn exists(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+    ) -> Result<bool, ObjectStoreError> {
+        self.inner.exists(repository, address).await
+    }
+
+    async fn download_grant(
+        &self,
+        repository: RepositoryId,
+        address: Address,
+        holder: Holder,
+    ) -> Result<Grant, ObjectStoreError> {
+        self.inner.download_grant(repository, address, holder).await
+    }
+
+    async fn remove_batch(&self, repository: RepositoryId) -> Result<u64, ObjectStoreError> {
+        ObjectStore::remove_batch(&*self.inner, repository).await
+    }
+}
+
+/// Source control whose reads of the object store are recorded.
+fn reading<D: Deployment>(deployment: &D) -> (Arc<ReadObjects>, impl SourceControl + use<D>) {
+    let objects = Arc::new(ReadObjects {
+        inner: Arc::clone(deployment.objects()),
+        read: Mutex::default(),
+        unreadable: Mutex::default(),
+        corrupt: Mutex::default(),
+    });
+    let mut assembly = deployment.assembly();
+    assembly.objects = objects.clone();
+    (objects, assembly.source_control())
+}
+
+/// Has the `worker` name the file of `seed` and stages it at `path` in `caller`'s draft `name`;
+/// answers its chunks.
+async fn stage_named<D: Deployment>(
+    repo: &Repo<'_, D>,
+    caller: &Caller,
+    name: &str,
+    path: &str,
+    seed: u8,
+) -> Vec<Vec<u8>> {
+    let work = draft_of(caller, name);
+    let (bytes, list) = chunks(seed);
+    for content in bytes.iter().chain([&list.encode()]) {
+        repo.harness
+            .objects()
+            .put(repo.id, content.clone())
+            .await
+            .unwrap();
+        repo.hold(&work, Address::of(content)).await;
+    }
+    register(repo, caller, name, path, &list, list.size(), 1).await;
+    assert!(naming(repo.harness, 2).step().await.unwrap());
+    stage(repo, caller, name, path, &list).await.unwrap();
+    bytes
+}
+
+async fn land_through(
+    source_control: &impl SourceControl,
+    caller: &Caller,
+    repository: RepositoryId,
+    name: &str,
+) -> Result<(), SourceControlError> {
+    let landing = Landing {
+        message: name.to_owned(),
+        timestamp: 0,
+    };
+    source_control
+        .land(caller, repository, &draft(name), landing, None)
+        .await
+        .map(drop)
+}
+
+/// A landing that writes a named file, and one that replaces it, read none of either's chunks
+/// (ADR 0126): the SHA-256 the `worker` computed is what they go by.
+pub async fn a_landing_of_a_named_file_reads_none_of_its_chunks<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let (objects, source_control) = reading(&deployment);
+
+    let first = stage_named(&repo, &ada, "first", "big.bin", 1).await;
+    objects.take(&[]);
+    land_through(&source_control, &ada, repo.id, "first")
+        .await
+        .unwrap();
+    assert_eq!(objects.take(&[&first]), 0);
+
+    let second = stage_named(&repo, &ada, "second", "big.bin", 2).await;
+    objects.take(&[]);
+    land_through(&source_control, &ada, repo.id, "second")
+        .await
+        .unwrap();
+    assert_eq!(objects.take(&[&first, &second]), 0);
+}
+
+/// Files named before their SHA-256 was kept are each read once by the landing that needs them,
+/// and what was read is kept though the landing then fails.
+pub async fn a_file_named_with_nothing_kept_is_read_once<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let (objects, source_control) = reading(&deployment);
+
+    // Two files, `a` read ahead of `b`.
+    let a = stage_named(&repo, &ada, "both", "a.bin", 1).await;
+    let b = stage_named(&repo, &ada, "both", "b.bin", 2).await;
+    deployment.forget_file_sha256(repo.id).await;
+    objects.take(&[]);
+    *objects.unreadable.lock().unwrap() = Some(Address::of(&b[0]));
+    assert!(
+        land_through(&source_control, &ada, repo.id, "both")
+            .await
+            .is_err()
+    );
+    assert_eq!(objects.take(&[&a]), a.len());
+
+    *objects.unreadable.lock().unwrap() = None;
+    land_through(&source_control, &ada, repo.id, "both")
+        .await
+        .unwrap();
+    assert_eq!(objects.take(&[&a]), 0);
+
+    // What the landing read of `b` is kept too: replacing it reads nothing.
+    let third = stage_named(&repo, &ada, "third", "b.bin", 3).await;
+    objects.take(&[]);
+    land_through(&source_control, &ada, repo.id, "third")
+        .await
+        .unwrap();
+    assert_eq!(objects.take(&[&b, &third]), 0);
+}
+
+/// A chunk the store answers with other bytes than its own fails the landing that reads it:
+/// `main` stays, and no SHA-256 of the file is kept.
+pub async fn a_chunk_read_back_as_other_bytes_lands_nothing_and_keeps_nothing<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let (objects, source_control) = reading(&deployment);
+
+    let bytes = stage_named(&repo, &ada, "work", "big.bin", 1).await;
+    let list = Address::of(&chunks(1).1.encode());
+    deployment.forget_file_sha256(repo.id).await;
+    *objects.corrupt.lock().unwrap() = Some(Address::of(&bytes[1]));
+
+    assert!(
+        land_through(&source_control, &ada, repo.id, "work")
+            .await
+            .is_err()
+    );
+    assert_eq!(repo.main().await, None);
+    assert_eq!(
+        deployment.holds().file_sha256(repo.id, list).await.unwrap(),
+        None
+    );
+}
+
+/// Lines of 1 KiB, `mib` MiB of them, each starting with `tag`.
+fn lines(tag: &str, mib: usize) -> String {
+    (0..mib * 1024)
+        .map(|line| format!("{tag} {line:>width$}\n", width = 1022 - tag.len()))
+        .collect()
+}
+
+/// A merge that outgrows one blob is stored as chunks by the landing, which keeps the file's
+/// SHA-256: neither it nor the next landing of the path reads them back.
+pub async fn a_merged_file_stored_in_chunks_is_not_read_again<D: Deployment>() {
+    let deployment = D::start().await;
+    let ada = deployment.caller("ada").await;
+    let repo = deployment.repository(&ada, "acme").await;
+    let (objects, source_control) = reading(&deployment);
+
+    let base = lines("base", 5);
+    repo.stage(&ada, &draft("seed"), &[("log.txt", &base)])
+        .await;
+    repo.land(&ada, &draft("seed"), "seed").await.unwrap();
+    let (above, below) = (lines("above", 2), lines("below", 2));
+    let left = format!("{above}{base}");
+    let right = format!("{base}{below}");
+    repo.stage(&ada, &draft("left"), &[("log.txt", &left)])
+        .await;
+    repo.stage(&ada, &draft("right"), &[("log.txt", &right)])
+        .await;
+    repo.land(&ada, &draft("left"), "left").await.unwrap();
+    objects.take(&[]);
+    land_through(&source_control, &ada, repo.id, "right")
+        .await
+        .unwrap();
+    let read_by_the_merge = std::mem::take(&mut *objects.read.lock().unwrap());
+
+    let merged = format!("{above}{base}{below}");
+    let list = ChunkList::of(merged.as_bytes()).unwrap();
+    let mut rest = merged.as_bytes();
+    let merged_chunks: Vec<Vec<u8>> = list
+        .chunks()
+        .iter()
+        .map(|chunk| {
+            let (head, tail) = rest.split_at(chunk.length as usize);
+            rest = tail;
+            head.to_vec()
+        })
+        .collect();
+    // The merge hashes what it holds in memory, and reads none of what it stored.
+    assert!(
+        !merged_chunks
+            .iter()
+            .any(|chunk| read_by_the_merge.contains(&Address::of(chunk)))
+    );
+    // The control: the merge left these very chunks.
+    for chunk in &merged_chunks {
+        assert!(
+            ObjectStore::exists(&**deployment.objects(), repo.id, Address::of(chunk))
+                .await
+                .unwrap()
+        );
+    }
+    repo.stage(&ada, &draft("after"), &[("log.txt", "short\n")])
+        .await;
+    objects.take(&[]);
+    land_through(&source_control, &ada, repo.id, "after")
+        .await
+        .unwrap();
+    assert_eq!(objects.take(&[&merged_chunks]), 0);
 }

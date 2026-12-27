@@ -26,3 +26,8 @@ async fn only_an_admin_reads_members_teams_and_grants() {
 async fn a_deleted_organisation_lists_no_members_teams_or_grants() {
     member_listings::a_deleted_organisation_lists_no_members_teams_or_grants::<Harness>().await;
 }
+
+#[tokio::test]
+async fn an_admin_reads_the_members_of_a_team_a_page_at_a_time() {
+    member_listings::an_admin_reads_the_members_of_a_team_a_page_at_a_time::<Harness>().await;
+}

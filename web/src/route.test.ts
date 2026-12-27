@@ -3,9 +3,12 @@ import { describe, expect, test } from "vitest";
 import {
 	blameHref,
 	changeHref,
+	changesHref,
 	fileHref,
 	historyHref,
 	parseRoute,
+	proposalHref,
+	screenKey,
 	screenTitle,
 } from "./route";
 
@@ -69,7 +72,6 @@ describe("parseRoute", () => {
 			"/v1/orgs",
 			"/acme/app/nothing",
 			"/acme/app/files",
-			"/acme/app/changes",
 			"/acme/app/changes/a/b",
 			"/acme/app/files/a%2F..",
 			"/acme/app/files/%2e%2e",
@@ -105,4 +107,33 @@ describe("screenTitle", () => {
 			"없는 주소 · codehub",
 		]);
 	});
+});
+
+test("leads to the list of changes and to one proposal", () => {
+	const read = (href: string) => {
+		const url = new URL(href, "https://codehub.test");
+		return parseRoute(url.pathname, url.search);
+	};
+	expect(read(changesHref("acme", "app"))).toMatchObject({
+		kind: "changes",
+		merged: false,
+	});
+	expect(read(changesHref("acme", "app", true, "a&b"))).toMatchObject({
+		kind: "changes",
+		merged: true,
+		cursor: "a&b",
+	});
+	expect(read(proposalHref("acme", "app", "fix/it now", "a b"))).toEqual({
+		kind: "proposal",
+		org: "acme",
+		repo: "app",
+		name: "fix/it now",
+		file: "a b",
+	});
+});
+
+test("keeps a list's screen while its search and order change", () => {
+	const key = (query: string) => screenKey("/acme/app/changes", query);
+	expect(key("?q=a&by=b&sort=old")).toBe(key(""));
+	expect(key("?state=merged")).not.toBe(key(""));
 });
