@@ -80,3 +80,13 @@ async fn the_first_parent_chain_runs_from_head_back_to_base_exclusive() {
 async fn a_path_main_put_back_since_the_base_does_not_conflict() {
     landing::a_path_main_put_back_since_the_base_does_not_conflict::<Harness>().await;
 }
+
+#[tokio::test]
+async fn a_deletion_of_what_main_has_not_changes_nothing() {
+    landing::a_deletion_of_what_main_has_not_changes_nothing::<Harness>().await;
+}
+
+#[tokio::test]
+async fn an_unread_path_deleted_is_answered_alike_whatever_main_has() {
+    landing::an_unread_path_deleted_is_answered_alike_whatever_main_has::<Harness>().await;
+}

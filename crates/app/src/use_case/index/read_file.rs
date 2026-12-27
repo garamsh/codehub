@@ -50,6 +50,34 @@ pub async fn read_file(
     })
 }
 
+/// Whether the tree at `root` holds neither a file nor a directory at `path`, one under a file
+/// included.
+///
+/// # Errors
+///
+/// The failure of derived data.
+pub(crate) async fn nothing_at(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    root: Option<Address>,
+    path: &Path,
+) -> Result<bool, DerivedDataError> {
+    let Some(mut tree) = root else {
+        return Ok(true);
+    };
+    let Some((name, directories)) = path.components().split_last() else {
+        return Ok(false);
+    };
+    for directory in directories {
+        match derived.tree(repository, tree).await?.entries.get(directory) {
+            Some(Entry::Directory(subtree)) => tree = *subtree,
+            Some(Entry::File(_)) | None => return Ok(true),
+        }
+    }
+    let entries = derived.tree(repository, tree).await?;
+    Ok(!entries.entries.contains_key(name))
+}
+
 /// The file at `path` in the tree rooted at `root`, if it holds one.
 pub(crate) async fn file_at(
     derived: &dyn DerivedData,

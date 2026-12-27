@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use crate::contract::{Deployment, MAX_UPLOAD_SIZE, Repo, draft, scoped_bot};
-use app::domain::ledger::changeset::Changeset;
+use app::domain::ledger::changeset::{Change as StagedChange, Changeset};
 use app::domain::ledger::merge::FileConflict;
 use app::domain::ledger::proposal::ProposalName;
 use app::domain::organisation::name::DraftName;
@@ -23,6 +23,7 @@ use app::port::driven::ledger::changeset_log::{ChangesetLog, ChangesetLogError, 
 use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, Resource,
 };
+use app::port::driving::checks::Checks;
 use app::port::driving::organisation::AccessError;
 use app::port::driving::workspaces::source_control::{LandError, Landing, PathConflict};
 use app::port::driving::workspaces::source_control::{SourceControl, SourceControlError};
@@ -971,4 +972,166 @@ pub async fn the_first_parent_chain_runs_from_head_back_to_base_exclusive<H: Dep
         chain(Some(merged), Some(first)).await.unwrap(),
         Some(expected)
     );
+}
+
+/// Stages a deletion of each of `paths` in `caller`'s draft `name`.
+async fn delete<H: Deployment>(repo: &Repo<'_, H>, caller: &Caller, name: &str, paths: &[&str]) {
+    for path in paths {
+        repo.harness
+            .source_control()
+            .stage(
+                caller,
+                repo.id,
+                &draft(name),
+                path.parse().unwrap(),
+                StagedChange::Deletion,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// The paths the changeset `id` changes.
+async fn changed<H: Deployment>(repo: &Repo<'_, H>, id: Address) -> Vec<String> {
+    let changeset = repo.harness.log().get(repo.id, id).await.unwrap();
+    changeset.changes.keys().map(ToString::to_string).collect()
+}
+
+/// A deletion of what `main` has nothing at changes nothing: a draft of such alone is refused as
+/// an empty one is and stays open, and beside a change that change alone lands. A plan and a
+/// proposal of one derive its tree.
+pub async fn a_deletion_of_what_main_has_not_changes_nothing<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    let refused = Err(SourceControlError::Land(LandError::NothingChanged));
+
+    delete(&repo, &ada, "early", &["gone"]).await;
+    assert_eq!(repo.land(&ada, &draft("early"), "early").await, refused);
+
+    seed(&repo, &ada, &[("f", "f1\n")]).await;
+    delete(&repo, &ada, "never", &["no/such", "f/under"]).await;
+    harness
+        .assembly()
+        .checks()
+        .plan(&ada, repo.id, &draft("never"))
+        .await
+        .unwrap();
+    harness
+        .source_control()
+        .put_proposal_ref(
+            &ada,
+            repo.id,
+            &"never".parse::<ProposalName>().unwrap(),
+            &draft("never"),
+            None,
+            Landing {
+                message: "never".to_owned(),
+                timestamp: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(repo.land(&ada, &draft("never"), "never").await, refused);
+    harness
+        .source_control()
+        .workspace(&ada, repo.id, &draft("never"))
+        .await
+        .unwrap();
+
+    repo.stage(&ada, &draft("mixed"), &[("h", "h1\n")]).await;
+    delete(&repo, &ada, "mixed", &["gone"]).await;
+    let landed = repo.land(&ada, &draft("mixed"), "mixed").await.unwrap();
+    assert_eq!(changed(&repo, landed).await, ["h"]);
+
+    // Another deletes the file first, after this draft was opened.
+    delete(&repo, &ada, "late", &["f"]).await;
+    delete(&repo, &ada, "first", &["f"]).await;
+    let first = repo.land(&ada, &draft("first"), "first").await.unwrap();
+    assert_eq!(repo.land(&ada, &draft("late"), "late").await, refused);
+    assert_eq!(repo.main().await, Some(first));
+}
+
+/// A decision point that lets nobody read what is under `hidden/`, and otherwise answers as
+/// `inner` does.
+struct Unreading {
+    inner: Arc<dyn AuthorisationDecision>,
+}
+
+#[async_trait::async_trait]
+impl AuthorisationDecision for Unreading {
+    async fn decide(
+        &self,
+        subject: &Caller,
+        action: Action,
+        resource: &Resource,
+    ) -> Result<Decision, AuthorisationError> {
+        match (action, resource) {
+            (Action::Read, Resource::Contents { .. }) => Ok(Decision::Deny),
+            (Action::Read, Resource::Path { path, .. })
+                if path.to_string().starts_with("hidden/") =>
+            {
+                Ok(Decision::Deny)
+            }
+            _ => self.inner.decide(subject, action, resource).await,
+        }
+    }
+}
+
+/// Lands `caller`'s draft `name` where whoever writes under `hidden/` may not read there.
+async fn land_unread<H: Deployment>(
+    repo: &Repo<'_, H>,
+    caller: &Caller,
+    name: &str,
+) -> Result<(), SourceControlError> {
+    let assembly = repo.harness.assembly();
+    let authorisation = Arc::new(Unreading {
+        inner: assembly.authorisation,
+    });
+    SourceControlService::new(
+        SourceControlAdapters {
+            objects: assembly.objects,
+            incoming: assembly.incoming,
+            holds: assembly.holds,
+            log: assembly.log,
+            commits: assembly.commits,
+            landings: assembly.landings,
+            derived: assembly.derived,
+            drafts: assembly.drafts,
+            cache_refs: assembly.cache_refs,
+            queue: assembly.queue,
+            releases: assembly.releases,
+            directory: assembly.directory,
+            authorisation,
+            definitions: assembly.definitions,
+        },
+        assembly.max_upload_size,
+    )
+    .land(
+        caller,
+        repo.id,
+        &draft(name),
+        Landing {
+            message: name.to_owned(),
+            timestamp: 0,
+        },
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Whoever writes a path it may not read is answered the same whether `main` has a file it
+/// deletes there or none, so its answer tells nothing of what `main` holds.
+pub async fn an_unread_path_deleted_is_answered_alike_whatever_main_has<H: Deployment>() {
+    let harness = H::start().await;
+    let ada = harness.caller("ada").await;
+    let repo = harness.repository(&ada, "acme").await;
+    seed(&repo, &ada, &[("hidden/f", "f1\n")]).await;
+
+    delete(&repo, &ada, "absent", &["hidden/gone"]).await;
+    assert_eq!(land_unread(&repo, &ada, "absent").await, Ok(()));
+    delete(&repo, &ada, "present", &["hidden/f"]).await;
+    assert_eq!(land_unread(&repo, &ada, "present").await, Ok(()));
 }

@@ -15,7 +15,7 @@ use crate::port::driven::ledger::changeset_log::{ChangesetLog, Ref};
 use crate::port::driven::store::commits::Commits;
 use crate::port::driven::store::object_store::ObjectStore;
 use crate::port::driving::workspaces::source_control::{LandError, Landing, ProposalError};
-use crate::use_case::ledger::land::{added_objects, new_commit};
+use crate::use_case::ledger::land::{added_objects, drop_deletions_of_nothing, new_commit};
 
 /// The driven ports a proposal ref is made and changed over.
 pub(crate) struct Proposing<'a> {
@@ -46,12 +46,16 @@ impl Proposing<'_> {
         if expected.is_none() {
             name.check_new().map_err(ProposalError::Name)?;
         }
+        let mut changes = staged.changes;
+        drop_deletions_of_nothing(self.derived, repository, staged.base, &mut changes)
+            .await
+            .map_err(LandError::from)?;
         let changeset = Changeset {
             parents: staged.base.into_iter().collect(),
             author: author.to_string(),
             timestamp: landing.timestamp,
             message: landing.message,
-            changes: staged.changes,
+            changes,
         };
         let added = added_objects(self.objects, repository, &changeset)
             .await

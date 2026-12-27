@@ -514,6 +514,12 @@ impl LandingJudge for ChangedCheckScopes<'_> {
         self.writing.forget().await
     }
 
+    async fn tells_unchanged(&self, paths: &BTreeSet<&Path>) -> Result<bool, LandError> {
+        let paths = paths.iter().map(|path| (*path).clone());
+        let readable = self.reader.read(paths.clone(), [], None).await?;
+        Ok(paths.into_iter().all(|path| readable.path(&path)))
+    }
+
     /// Refuses with [`AccessError::PathsDenied`] the prefixes of a changed check's own inputs its
     /// author may not read, and with [`AccessError::Denied`], naming nothing, where the scope it
     /// may not read is the whole repository or comes of a check it needs.
