@@ -59,6 +59,7 @@ use crate::port::driving::workspaces::source_control::{
 };
 use crate::use_case::checks::tree_checks::{definitions_by_folder, tree_files};
 use crate::use_case::checks::visibility::Reader;
+use crate::use_case::discarding_objects::DiscardingObjects;
 use crate::use_case::environment::Pause;
 use crate::use_case::index::blame::file_blame;
 use crate::use_case::index::browsing::{
@@ -79,7 +80,6 @@ use crate::use_case::organisation::{
     allowed_paths, readable_repository, require, require_draft_paths, require_drafting,
     require_paths,
 };
-use crate::use_case::store::discarding_objects::DiscardingObjects;
 use crate::use_case::store::kept_objects::KeptObjects;
 use crate::use_case::store::large_files::{register, registered};
 use crate::use_case::store::stored_file::chunk_downloads;

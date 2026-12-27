@@ -48,9 +48,9 @@ use crate::use_case::checks::tree_checks::tree_files;
 use crate::use_case::checks::visibility::{
     Reader, holds_whole, visible_jobs, visible_plan, withhold_unread,
 };
+use crate::use_case::discarding_objects::DiscardingObjects;
 use crate::use_case::index::browsing::Readable;
 use crate::use_case::organisation::{readable_repository, require, require_paths};
-use crate::use_case::store::discarding_objects::DiscardingObjects;
 
 /// The driven ports the checks are built over.
 pub struct ChecksAdapters {
