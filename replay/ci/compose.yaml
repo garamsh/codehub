@@ -1,0 +1,11 @@
+# The services of the codehub a replay batch runs, laid over the root compose.yaml as a project of
+# its own on ports of its own: the `test` check starts and removes the check services on theirs
+# while the batch runs.
+services:
+  postgres:
+    ports: !override ["127.0.0.1:25432:5432"]
+  s3:
+    ports: !override ["127.0.0.1:29000:9000"]
+  dex:
+    ports: !override ["127.0.0.1:28080:5556"]
+    volumes: !override ["${REPLAY_DEX_CONFIG:?}:/etc/dex/config.yaml:ro"]
