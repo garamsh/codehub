@@ -335,7 +335,9 @@ WHOLE_ISOLATION := crates/driver-% crates/job-agent/% crates/runner/% crates/cod
 # What every check rests on: the build, the workflows, the services, what the end-to-end runs drive
 # the programs with, and what the images and the web app are built from, none of which the changed
 # set builds or runs as the whole set does.
-WHOLE_BASE := %Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml .config/% Makefile .github/% \
+WHOLE_BASE := %Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml .config/% Makefile \
+	$(addprefix .github/,CODEOWNERS dependabot.yml PULL_REQUEST_TEMPLATE.md ISSUE_TEMPLATE/%) \
+	$(addprefix .github/workflows/,ci.yml images.yml garam-e2e.yml checks-selected.yml release.yml) \
 	compose%.yaml dev/% .cargo/% .gitignore e2e/src/% e2e/examples/% crates/adapter-postgres/build.rs \
 	deploy/%.Dockerfile .dockerignore \
 	web/package.json web/package-lock.json web/.node-version
@@ -362,9 +364,12 @@ PART_TESTS := crates/app/tests/% crates/adapter-postgres/tests/% crates/codehub/
 PART_WEB := web/%
 PART_CHART := deploy/helm/%
 PART_PROSE := docs/% %.md
+# The workflows that gate no merge and that no job of the whole set reads. No check reads them, so
+# whoever changes one runs actionlint (docs/convention/ci.md).
+PART_MANUAL := $(addprefix .github/workflows/,loadtest.yml replay.yml kind-faults.yml mutants.yml)
 
 WHOLE_RULES := SIGN_IN DATA RELEASED ISOLATION BASE
-PART_RULES := TESTS WEB CHART PROSE
+PART_RULES := TESTS WEB CHART PROSE MANUAL
 rule-of = $(firstword $(foreach r,$(WHOLE_RULES),$(if $(filter $(WHOLE_$(r)),$(1)),WHOLE_$(r))) \
 	$(foreach r,$(PART_RULES),$(if $(filter $(PART_$(r)),$(1)),PART_$(r))) NO_RULE)
 # Each changed file as <rule>:<path>.
@@ -373,6 +378,11 @@ CHECK_SET = $(strip $(if $(filter-out pull_request,$(GITHUB_EVENT_NAME))$(filter
 NEEDED = $(if $(filter whole,$(CHECK_SET)),$(CI_TARGETS),lint format \
 	$(if $(filter PART_WEB:%,$(CHOSEN)),web) $(if $(filter PART_CHART:%,$(CHOSEN)),helm-check) \
 	$(if $(CHANGED_PACKAGES),test))
+# The test shards: three in the whole set, one in the changed set, which takes fewer runners. A
+# change to one of WIDE_PACKAGES, whose dependents hold four in five of the tests, takes three too:
+# one shard of them runs past 7 minutes.
+WIDE_PACKAGES := app adapter-memory test-support
+SHARD_TOTAL = $(if $(filter whole,$(CHECK_SET))$(filter $(WIDE_PACKAGES),$(CHANGED_PACKAGES)),3,1)
 # Where the outputs of `checks-selected` go: a workflow passes $$GITHUB_OUTPUT.
 OUTPUT ?= /dev/null
 unexport CHANGED_FILES CHOSEN NEEDED
@@ -389,8 +399,8 @@ checks-selected:
 	$(file >>$(OUTPUT),lint=$(strip $(filter lint format web helm-check without-garam,$(NEEDED))))
 	$(file >>$(OUTPUT),packages=$(if $(filter changed,$(CHECK_SET)),$(CHANGED_PACKAGES)))
 	$(file >>$(OUTPUT),tests=$(if $(filter test,$(NEEDED)),true,false))
-	$(file >>$(OUTPUT),shards=[1$(COMMA)2$(COMMA)3])
-	$(file >>$(OUTPUT),total=3)
+	$(file >>$(OUTPUT),shards=$(if $(filter 3,$(SHARD_TOTAL)),[1$(COMMA)2$(COMMA)3],[1]))
+	$(file >>$(OUTPUT),total=$(SHARD_TOTAL))
 	@:
 
 # Mutation testing of the domain ring and the use cases of landing, write-back, merge and
