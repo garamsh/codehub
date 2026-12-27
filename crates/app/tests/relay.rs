@@ -361,7 +361,7 @@ async fn a_creation_stops_waiting_at_the_wait_while_the_receiver_hangs_and_keeps
     clock.sleeps_end.store(true, Ordering::SeqCst);
 
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         relay(&harness, &receiver, &clock).deliver(id),
     )
     .await

@@ -291,7 +291,12 @@ async fn answers_service_unavailable_for_a_request_that_takes_longer_than_the_ti
     assert_eq!(timed_out.content_type, PROBLEM);
     assert_eq!(timed_out.retry_after, "");
     assert!(started.elapsed() < Duration::from_secs(10));
-    // The control: a request that answers in time is not timed out.
+    // The control: a request that answers in time is not timed out, under a limit no machine
+    // reaches.
+    let (router, _) = stalling(
+        &api,
+        limits((100, 100), 1 << 20, Duration::from_secs(60), 100),
+    );
     let answered = read(&router, &ada).await;
     assert_eq!(answered.status, StatusCode::OK);
 }

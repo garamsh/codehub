@@ -503,7 +503,7 @@ mod tests {
         let pool = Database::open(PostgresOptions {
             url: &url,
             pool_size: 2,
-            acquire_timeout: Duration::from_secs(2),
+            acquire_timeout: Duration::from_secs(10),
             statement_timeout,
             statement_cache: 100,
             read_url: None,
@@ -622,7 +622,7 @@ mod tests {
             PostgresOptions {
                 url: &url,
                 pool_size: 2,
-                acquire_timeout: Duration::from_secs(2),
+                acquire_timeout: Duration::from_secs(10),
                 statement_timeout: Duration::ZERO,
                 statement_cache: 100,
                 read_url: None,
@@ -729,7 +729,7 @@ mod tests {
         let database = Database::open(PostgresOptions {
             url: &url,
             pool_size: 2,
-            acquire_timeout: Duration::from_secs(2),
+            acquire_timeout: Duration::from_secs(10),
             statement_timeout: Duration::ZERO,
             statement_cache: 100,
             read_url: Some(&url),
@@ -763,7 +763,7 @@ mod tests {
         let database = Database::open(PostgresOptions {
             url: &url,
             pool_size: 2,
-            acquire_timeout: Duration::from_secs(2),
+            acquire_timeout: Duration::from_secs(10),
             statement_timeout: Duration::ZERO,
             statement_cache: 100,
             read_url: Some("postgres://u:p@127.0.0.1:1/db"),

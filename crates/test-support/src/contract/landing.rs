@@ -496,17 +496,21 @@ pub async fn a_conflict_that_appears_on_a_retry_is_answered_naming_the_path<H: D
     );
 }
 
-/// How long the first landing waits for a second to read `main`.
-const OVERLAP_WAIT: Duration = Duration::from_secs(1);
+/// How long the first landing waits for a second one that must come, which only a hang reaches.
+const OVERLAP_BOUND: Duration = Duration::from_secs(30);
+
+/// How long the first landing gives a second one that must not come to show itself.
+const OVERLAP_ABSENCE: Duration = Duration::from_secs(1);
 
 /// Landings that hold the first between its read of `main` and its move until a second has read
-/// `main` too, or `OVERLAP_WAIT` has passed. They count the landings in that window, and the most
+/// `main` too, or `wait` has passed. They count the landings in that window, and the most
 /// there were at once.
 struct CountsLandingsInFlight {
     inner: Arc<dyn Landings>,
     in_flight: AtomicU32,
     most: AtomicU32,
     held: AtomicBool,
+    wait: Duration,
 }
 
 #[async_trait::async_trait]
@@ -521,7 +525,7 @@ impl Landings for CountsLandingsInFlight {
     async fn land(&self, attempt: Attempt, landing: &Recording) -> Result<Outcome, LedgerError> {
         if !self.held.swap(true, Ordering::SeqCst) {
             let start = Instant::now();
-            while self.most.load(Ordering::SeqCst) < 2 && start.elapsed() < OVERLAP_WAIT {
+            while self.most.load(Ordering::SeqCst) < 2 && start.elapsed() < self.wait {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
@@ -545,12 +549,14 @@ async fn most_landing_at_once<H: Deployment>(
     harness: &H,
     caller: &Caller,
     landings: [(RepositoryId, &DraftName); 2],
+    wait: Duration,
 ) -> u32 {
     let counted = Arc::new(CountsLandingsInFlight {
         inner: harness.landings(),
         in_flight: AtomicU32::new(0),
         most: AtomicU32::new(0),
         held: AtomicBool::new(false),
+        wait,
     });
     let service = SourceControlService::new(
         SourceControlAdapters {
@@ -601,8 +607,10 @@ pub async fn two_landings_on_one_repository_at_once_do_not_rebase_and_swap_toget
     other.stage(&ada, &left, &[("a", "a1\n")]).await;
 
     // Control: landings on two repositories do overlap, so the count can see an overlap.
-    let apart = most_landing_at_once(&harness, &ada, [(repo.id, &left), (other.id, &left)]).await;
-    let same = most_landing_at_once(&harness, &ada, [(repo.id, &right), (repo.id, &third)]).await;
+    let apart = [(repo.id, &left), (other.id, &left)];
+    let apart = most_landing_at_once(&harness, &ada, apart, OVERLAP_BOUND).await;
+    let same = [(repo.id, &right), (repo.id, &third)];
+    let same = most_landing_at_once(&harness, &ada, same, OVERLAP_ABSENCE).await;
 
     assert_eq!(apart, 2);
     assert_eq!(same, 1);

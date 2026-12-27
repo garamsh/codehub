@@ -294,12 +294,20 @@ async fn removing_a_started_environment_no_wait_took_kills_its_program_and_its_d
     let work = scratch();
     let driver = HostDriver::new(work.clone());
     let marker = work.join("marker");
-    let script = format!("sleep 1; touch {}", marker.display());
+    // The program marks only once told to, which is after it was removed, so that it cannot
+    // mark before the removal on a slow machine.
+    let go = work.join("go");
+    let script = format!(
+        "while [ ! -e {} ]; do sleep 0.05; done; touch {}",
+        go.display(),
+        marker.display()
+    );
     let environment = environment(&script, &[], Vec::new());
     driver.start(&environment).await.unwrap();
     assert_eq!(left(&work).len(), 1, "its directory is made");
     driver.remove(&environment.name).await.unwrap();
     assert!(left(&work).is_empty());
+    std::fs::write(&go, "").unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!marker.exists(), "the program was killed");
     // The environment is gone: it is not waited for, and removing it again succeeds.

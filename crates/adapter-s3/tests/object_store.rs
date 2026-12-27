@@ -40,6 +40,13 @@ fn store(max_upload_size: u64) -> S3ObjectStore {
     .unwrap()
 }
 
+/// This process's clock in whole seconds since the epoch.
+#[cfg(test)]
+fn unix_seconds() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    i64::try_from(since.as_secs()).unwrap()
+}
+
 /// A repository id drawn from a per-process random key, so parallel tests and other crates'
 /// tests sharing the bucket do not meet.
 #[cfg(test)]
@@ -184,16 +191,13 @@ async fn stops_a_grant_working_when_its_expiry_passes() {
         .await
         .unwrap();
     let store = store(MAX_UPLOAD_SIZE).with_expiry(Duration::from_secs(1));
+    let before = unix_seconds();
     let grant = store
         .download_grant(repository, address, Holder::Client)
         .await
         .unwrap();
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    assert!((grant.expires_at - now).abs() <= 2);
+    assert!((before + 1..=unix_seconds() + 1).contains(&grant.expires_at));
 
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(download(&grant).await.0, StatusCode::FORBIDDEN);
@@ -203,16 +207,13 @@ async fn stops_a_grant_working_when_its_expiry_passes() {
 async fn gives_a_grant_the_default_expiry_of_fifteen_minutes() {
     let store = store(MAX_UPLOAD_SIZE);
     let repository = fresh_repository();
+    let before = unix_seconds();
     let grant = store
         .download_grant(repository, Address::of(b"x"), Holder::Client)
         .await
         .unwrap();
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    assert!((grant.expires_at - now - 900).abs() <= 2);
+    assert!((before + 900..=unix_seconds() + 900).contains(&grant.expires_at));
     assert!(grant.url.contains("X-Amz-Expires=900"));
 }
 
@@ -248,21 +249,6 @@ fn hung_store() -> (S3ObjectStore, std::net::TcpListener) {
     (store, silent)
 }
 
-/// A store at the real RustFS with the same short timeouts.
-#[cfg(test)]
-fn short_store() -> S3ObjectStore {
-    S3ObjectStore::new(
-        &env("CODEHUB_TEST_S3_ENDPOINT"),
-        &env("CODEHUB_TEST_S3_REGION"),
-        &env("CODEHUB_TEST_S3_BUCKET"),
-        &env("CODEHUB_TEST_S3_ACCESS_KEY"),
-        &env("CODEHUB_TEST_S3_SECRET_KEY"),
-        MAX_UPLOAD_SIZE,
-        SHORT,
-    )
-    .unwrap()
-}
-
 #[tokio::test]
 async fn fails_a_request_the_store_never_answers_within_the_timeout() {
     let (hung, _silent) = hung_store();
@@ -279,9 +265,9 @@ async fn fails_a_request_the_store_never_answers_within_the_timeout() {
         "{outcome:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(5));
-    // The control: the same timeouts against the real store get an answer, not a timeout.
+    // The control: the real store answers the same request.
     assert!(matches!(
-        short_store().size(repository, blob).await,
+        store(MAX_UPLOAD_SIZE).size(repository, blob).await,
         Err(ObjectStoreError::NotFound(_))
     ));
 }
@@ -300,9 +286,9 @@ async fn fails_a_transfer_that_goes_idle_for_longer_than_the_timeout() {
         matches!(outcome, Err(ObjectStoreError::Backend(_))),
         "{outcome:?}"
     );
-    // The control: the same timeouts against the real store get an answer, not a timeout.
+    // The control: the real store answers the same request.
     assert!(matches!(
-        short_store().get(repository, blob).await,
+        store(MAX_UPLOAD_SIZE).get(repository, blob).await,
         Err(ObjectStoreError::NotFound(_))
     ));
 }

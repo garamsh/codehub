@@ -735,12 +735,32 @@ async fn a_program_out_of_memory_ends_with_the_reason() {
     driver.remove(&environment.name).await.unwrap();
 }
 
+/// Waits until the fake holds a Pod that `shows` holds of.
+#[cfg(test)]
+async fn until_the_pod(fake: &Fake, shows: impl Fn(&Value) -> bool) {
+    tokio::time::timeout(BOUND, async {
+        while !fake.objects.lock().unwrap().pods.values().any(&shows) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the Pod never showed it");
+}
+
 #[tokio::test]
 #[cfg(test)]
 async fn an_image_that_cannot_be_pulled_for_now_keeps_the_start_waiting() {
     let (fake, driver) = setup().await;
     let environment = environment("bad-image");
-    let waited = tokio::time::timeout(Duration::from_secs(2), driver.start(&environment)).await;
+    let mut start = std::pin::pin!(driver.start(&environment));
+    let shown = until_the_pod(&fake, |pod| {
+        pod["status"]["containerStatuses"][0]["state"]["waiting"]["reason"] == "ImagePullBackOff"
+    });
+    tokio::select! {
+        started = &mut start => panic!("the start did not wait: {started:?}"),
+        () = shown => {}
+    }
+    let waited = tokio::time::timeout(Duration::from_secs(2), start).await;
     assert!(waited.is_err(), "the start is still waiting: {waited:?}");
     let pod = {
         let objects = fake.objects.lock().unwrap();
@@ -759,7 +779,15 @@ async fn an_image_that_cannot_be_pulled_for_now_keeps_the_start_waiting() {
 async fn an_unschedulable_pod_keeps_the_start_waiting_and_its_removal_deletes_both() {
     let (fake, driver) = setup().await;
     let environment = environment("unschedulable");
-    let waited = tokio::time::timeout(Duration::from_secs(2), driver.start(&environment)).await;
+    let mut start = std::pin::pin!(driver.start(&environment));
+    let shown = until_the_pod(&fake, |pod| {
+        pod["status"]["conditions"][0]["reason"] == "Unschedulable"
+    });
+    tokio::select! {
+        started = &mut start => panic!("the start did not wait: {started:?}"),
+        () = shown => {}
+    }
+    let waited = tokio::time::timeout(Duration::from_secs(2), start).await;
     assert!(waited.is_err(), "the start is still waiting: {waited:?}");
     // It was a Pod that waited, not a Sandbox never made.
     let pod = {
@@ -868,16 +896,21 @@ async fn the_sweep_removes_what_no_runner_holds_and_leaves_other_pools_and_live_
         drain_timeout: Duration::from_secs(1),
         start_timeout: Duration::from_secs(60),
     };
-    // The sweep runs at start; the runner is shut down a second later.
-    runner::core::run(
-        server,
-        Arc::new(driver),
-        &agent,
-        options,
-        tokio::time::sleep(Duration::from_secs(1)),
-    )
-    .await
-    .unwrap();
+    // The sweep runs at start; the runner is shut down a second after it has removed the one it
+    // takes, in which a removal it must not make would show.
+    let swept = async {
+        tokio::time::timeout(BOUND, async {
+            while fake.objects.lock().unwrap().sandboxes.len() > 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sweep removed nothing");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    runner::core::run(server, Arc::new(driver), &agent, options, swept)
+        .await
+        .unwrap();
     let objects = fake.objects.lock().unwrap();
     let names: Vec<&str> = objects.sandboxes.keys().map(String::as_str).collect();
     assert_eq!(
