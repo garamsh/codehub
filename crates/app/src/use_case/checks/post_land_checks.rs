@@ -748,6 +748,11 @@ impl LandingJudge for RevertedChecks<'_> {
         })
     }
 
+    /// A revert lands whatever `main` holds.
+    fn tells_unchanged(&self) -> bool {
+        false
+    }
+
     async fn forget(&self) -> Result<(), LandError> {
         let here = self.directory.names_of(self.repository).await;
         match here.map_err(AccessError::from)? {

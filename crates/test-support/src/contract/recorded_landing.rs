@@ -21,6 +21,7 @@ use app::domain::store::address::Address;
 use app::domain::store::file::{File, FileKind};
 use app::domain::store::path::Path;
 use app::domain::workspaces::draft::{DraftId, Edit};
+use app::port::driven::ledger::changeset_log::ChangesetLog as _;
 use app::port::driven::organisation::authorisation_decision::{
     Action, AuthorisationDecision, AuthorisationError, Decision, OUTSIDE_LIMIT, Resource,
 };
@@ -361,8 +362,9 @@ pub async fn an_answer_does_not_age_while_large_files_are_read<H: Deployment>() 
     let landed = land_as(&service, &repo, &ada, "work", None).await;
 
     assert_eq!(landed.map(|landed| landed.position), Ok(2));
-    // Reading the repository, then the path before the gate and in it.
-    assert_eq!(outside.asked.load(Ordering::SeqCst), 1 + 1 + 1);
+    // Reading the repository, then writing and reading the path before the gate, and writing it
+    // in the gate.
+    assert_eq!(outside.asked.load(Ordering::SeqCst), 1 + 2 + 1);
 }
 
 /// An answer past half its limit is asked for again before the commit is written, so that it does
@@ -382,7 +384,8 @@ pub async fn an_answer_past_half_its_limit_is_asked_for_again<H: Deployment>() {
 
     land_as(&service, &repo, &ada, "work", None).await.unwrap();
 
-    assert_eq!(outside.asked.load(Ordering::SeqCst), 1 + 1 + 1);
+    // As above: one for reading the repository, two before the gate and one in it.
+    assert_eq!(outside.asked.load(Ordering::SeqCst), 1 + 2 + 1);
 }
 
 /// One answer that does not come ends the landing at the limit, though it is the only one asked
@@ -628,10 +631,19 @@ pub async fn a_draft_that_changes_nothing_is_refused_unless_its_attempt_landed<H
     assert_eq!(repo.main().await, Some(landed.changeset));
     assert_eq!(moves(&repo).await.len(), 1);
 
-    // The control: a path `main` has the same already is one the draft changes.
+    // A file put as `main` has it already changes nothing either.
     repo.stage(&ada, &work, &[("a", "a1\n")]).await;
     let same = land_as(&service, &repo, &ada, "work", Some(attempt(2))).await;
-    assert_eq!(same.unwrap().position, 2);
+    assert_eq!(same, Err(LandError::NothingChanged));
+
+    // The control: beside one that differs it lands, and only that one is changed.
+    repo.stage(&ada, &work, &[("b", "b1\n")]).await;
+    let beside = land_as(&service, &repo, &ada, "work", Some(attempt(2))).await;
+    let beside = beside.unwrap();
+    assert_eq!(beside.position, 2);
+    let changeset = harness.log().get(repo.id, beside.changeset).await.unwrap();
+    let changed: Vec<String> = changeset.changes.keys().map(ToString::to_string).collect();
+    assert_eq!(changed, ["b"]);
 }
 
 /// A permission taken away once the landing was judged refuses it, and nothing lands.
@@ -731,8 +743,11 @@ pub async fn an_outsides_answers_are_recorded_and_grow_old<H: Deployment>() {
     let service = over(&harness, old.clone(), outside.clone());
     land_as(&service, &repo, &ada, "more", None).await.unwrap();
     assert_eq!(old.asked.load(Ordering::SeqCst), 2);
-    // Reading the repository, then the 17 paths, then 16 of them.
-    assert_eq!(outside.asked.load(Ordering::SeqCst) - before, 1 + 17 + 16);
+    // Reading the repository, then writing and reading the 17 paths, then writing 16 of them.
+    assert_eq!(
+        outside.asked.load(Ordering::SeqCst) - before,
+        1 + 17 + 17 + 16
+    );
 }
 
 /// A question is told in the database's time as asked when it was, and no later, whether it was
@@ -815,9 +830,9 @@ pub async fn many_paths_are_asked_about_side_by_side<H: Deployment>() {
     assert_eq!(landed.map(|landed| landed.position), Ok(1));
     let most = outside.most.load(Ordering::SeqCst);
     assert!((2..=8).contains(&most), "{most}");
-    // Reading the repository, then each path once.
+    // Reading the repository, then each path once to write and once to read.
     let asked = outside.asked.load(Ordering::SeqCst);
-    assert_eq!(asked, 1 + u32::try_from(PATHS).unwrap());
+    assert_eq!(asked, 1 + 2 * u32::try_from(PATHS).unwrap());
 }
 
 /// Where the outside does not answer for every path within the limit the landing is refused within
@@ -846,7 +861,7 @@ pub async fn an_outside_too_slow_for_its_limit_refuses_within_one_round<H: Deplo
     let refused = tokio::time::timeout(ends, landing).await.unwrap();
     assert_eq!(refused, Err(LandError::AnswersTooOld));
     let asked = outside.asked.load(Ordering::SeqCst);
-    assert!(asked <= 1 + paths, "{asked}");
+    assert!(asked <= 1 + 2 * paths, "{asked}");
 
     // The outside is quick before the gate. As `main` is moved the answers have grown too old, and
     // it is slow from then on.
@@ -883,8 +898,9 @@ pub async fn an_outside_too_slow_for_its_limit_refuses_within_one_round<H: Deplo
     assert_eq!(landed.map(|landed| landed.position), Ok(1));
     assert!(waited < round * 2, "{waited:?}");
     let asked = outside.asked.load(Ordering::SeqCst);
-    // Each path before the gate and once in it, and the other landing's own.
-    assert!(asked <= 2 * (1 + paths) + 3, "{asked}");
+    // Each path written and read before the gate and written once in it, one for reading the
+    // repository, and the other landing's own.
+    assert!(asked <= 1 + 3 * paths + 4, "{asked}");
 }
 
 /// An attempt asked again of an outside that does not answer for who may read the repository may

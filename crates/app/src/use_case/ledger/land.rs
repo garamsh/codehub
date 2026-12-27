@@ -42,7 +42,7 @@ use crate::port::driving::workspaces::source_control::{
     LandError, Landed, LandedWorkspace, Landing, PathConflict,
 };
 use crate::use_case::index::ancestry;
-use crate::use_case::index::read_file::file_at;
+use crate::use_case::index::read_file::{file_at, nothing_at};
 use crate::use_case::ledger::landing_attempts::LandingAttempts;
 use crate::use_case::ledger::overlap::{Meeting, meetings};
 
@@ -221,6 +221,11 @@ pub(crate) trait LandingJudge: Sync {
     /// The [`LandError`] of a repository that is no longer there, and
     /// [`LandError::AnswersTooOld`] where asking again would find the same.
     fn forget(&self) -> impl Future<Output = Result<(), LandError>> + Send;
+
+    /// Whether a landing that leaves `main` as it is may be refused for that, which says what
+    /// `main` holds at the draft's paths: only to one who may read each of them. Decided before
+    /// the gate and whatever `main` holds, so that neither the asking nor its failure says more.
+    fn tells_unchanged(&self) -> bool;
 
     /// Whether `changes`, the delta rebased onto `main`, may land on `main`; the attempt moves
     /// `main` from there alone, so what is judged is what lands.
@@ -473,18 +478,21 @@ async fn attempt(
     for (list, sha256) in &rebased.chunked {
         holds.keep_file_sha256(repository, *list, *sha256).await?;
     }
+    let root = match main {
+        Some(main) => Some(derived.root(repository, main).await?),
+        None => None,
+    };
+    let mut changes = rebased.changes;
+    // After the judging, which is so the same whatever `main` holds at these paths.
+    drop_files_held(derived, repository, root, &mut changes).await?;
     let changeset = Changeset {
         parents: main.into_iter().collect(),
         author: request.author.clone(),
         timestamp: landing.timestamp,
         message: landing.message.clone(),
-        changes: rebased.changes,
+        changes,
     };
 
-    let root = match main {
-        Some(main) => Some(derived.root(repository, main).await?),
-        None => None,
-    };
     let edits = edits(ports, repository, root, &changeset, whole)
         .instrument(tracing::info_span!("landing.edits"))
         .await?;
@@ -498,6 +506,11 @@ async fn attempt(
         .allow(&grounds, read, &staged.changes.keys().collect())
         .instrument(tracing::info_span!("landing.allow"))
         .await?;
+    // Only after the permissions are judged, and told to who may read the paths alone: to another
+    // the answer is the same whatever `main` holds there.
+    if changeset.changes.is_empty() && judge.tells_unchanged() {
+        return Err(nothing_to_land(derived, repository, main, staged).await?);
+    }
     let mut record = records::Landing {
         work,
         grounds,
@@ -556,6 +569,53 @@ async fn attempt(
     Err(LandError::Expired)
 }
 
+/// Why `staged`, which changes nothing on `main`, lands nothing: it changes nothing on its own
+/// base either, or `main` has had its changes since.
+async fn nothing_to_land(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    main: Option<Address>,
+    staged: &Draft,
+) -> Result<LandError, DerivedDataError> {
+    if staged.base == main {
+        return Ok(LandError::NothingChanged);
+    }
+    let mut changes = staged.changes.clone();
+    drop_deletions_of_nothing(derived, repository, staged.base, &mut changes).await?;
+    let root = match staged.base {
+        Some(base) => Some(derived.root(repository, base).await?),
+        None => None,
+    };
+    drop_files_held(derived, repository, root, &mut changes).await?;
+    Ok(if changes.is_empty() {
+        LandError::NothingChanged
+    } else {
+        LandError::AlreadyOnMain
+    })
+}
+
+/// Removes from `changes` each file the tree at `root` holds already at its path, with the same
+/// content and kind.
+async fn drop_files_held(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    root: Option<Address>,
+    changes: &mut BTreeMap<Path, Change>,
+) -> Result<(), DerivedDataError> {
+    let mut held = Vec::new();
+    for (path, change) in changes.iter() {
+        if let Change::File(file) = change
+            && file_at(derived, repository, root, path).await? == Some(*file)
+        {
+            held.push(path.clone());
+        }
+    }
+    for path in held {
+        changes.remove(&path);
+    }
+    Ok(())
+}
+
 /// The digest of what `changeset` changes in the tree at `root`, its parent's; none where it
 /// changes nothing (ADR 0115, "The digest of the edits").
 async fn edits(
@@ -609,10 +669,50 @@ pub(crate) struct Rebased {
     pub(crate) chunked: Vec<(Address, [u8; 32])>,
 }
 
+/// [`overlapped`], without the deletions of what `main` has nothing at, which change nothing
+/// there and derive no tree.
+pub(crate) async fn rebase(
+    objects: &dyn ObjectStore,
+    log: &dyn ChangesetLog,
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    base: Option<Address>,
+    main: Option<Address>,
+    landing: BTreeMap<Path, Change>,
+) -> Result<Rebased, LandError> {
+    let mut rebased = overlapped(objects, log, derived, repository, base, main, landing).await?;
+    drop_deletions_of_nothing(derived, repository, main, &mut rebased.changes).await?;
+    Ok(rebased)
+}
+
+/// Removes from `changes` each deletion of a path the changeset `at` has nothing at, which
+/// changes nothing there and derives no tree.
+pub(crate) async fn drop_deletions_of_nothing(
+    derived: &dyn DerivedData,
+    repository: RepositoryId,
+    at: Option<Address>,
+    changes: &mut BTreeMap<Path, Change>,
+) -> Result<(), DerivedDataError> {
+    let root = match at {
+        Some(at) => Some(derived.root(repository, at).await?),
+        None => None,
+    };
+    let mut absent = Vec::new();
+    for (path, change) in changes.iter() {
+        if *change == Change::Deletion && nothing_at(derived, repository, root, path).await? {
+            absent.push(path.clone());
+        }
+    }
+    for path in absent {
+        changes.remove(&path);
+    }
+    Ok(())
+}
+
 /// The landing's delta against `main`: unchanged where no path overlaps what `main` changed since
 /// `base`, and merged where paths overlap. What `main` changed is the difference between the
 /// folders of the two, whatever was landed and undone between them (ADR 0113).
-pub(crate) async fn rebase(
+async fn overlapped(
     objects: &dyn ObjectStore,
     log: &dyn ChangesetLog,
     derived: &dyn DerivedData,

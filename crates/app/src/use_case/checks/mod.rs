@@ -18,6 +18,7 @@ pub mod secrets;
 pub mod tree_checks;
 pub(crate) mod visibility;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::checks::job::{Job, JobId};
@@ -50,7 +51,7 @@ use crate::use_case::checks::plan::{PlanPorts, plan, plan_of};
 use crate::use_case::checks::post_land_checks::PostLandChecks;
 use crate::use_case::checks::tree_checks::tree_files;
 use crate::use_case::checks::visibility::{
-    Reader, holds_whole, visible_jobs, visible_plan, withhold_unread,
+    Reader, declaring_file, holds_whole, visible_jobs, visible_plan, withhold_unread,
 };
 use crate::use_case::discarding_objects::DiscardingObjects;
 use crate::use_case::index::browsing::Readable;
@@ -289,14 +290,40 @@ impl Checks for ChecksService {
         changesets: &[Address],
         now: i64,
     ) -> Result<Vec<ChecksSummary>, ChecksError> {
-        readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
+        let (organisation, name) =
+            readable_repository(&*self.directory, &*self.authorisation, caller, repository).await?;
         self.checks.expire(now).await?;
-        let mut summaries = Vec::with_capacity(changesets.len());
+        let mut jobs = Vec::with_capacity(changesets.len());
         for changeset in changesets {
-            let jobs = self.planning.of_changeset(repository, *changeset).await?;
-            summaries.push(ChecksSummary::of(&jobs));
+            jobs.push(self.planning.of_changeset(repository, *changeset).await?);
         }
-        Ok(summaries)
+        // A summary is of the jobs the caller is shown: those whose declaring file it may read,
+        // asked once for every changeset of the page (ADR 0112).
+        let file = self.definitions.file();
+        let declaring: BTreeSet<Path> = jobs
+            .iter()
+            .flatten()
+            .map(|job| declaring_file(&job.check.folder, file))
+            .collect();
+        let readable = Reader::new(
+            &*self.authorisation,
+            caller,
+            &organisation,
+            &name,
+            repository,
+        )
+        .read(declaring, [], None)
+        .await?;
+        Ok(jobs
+            .into_iter()
+            .map(|jobs| {
+                let shown: Vec<Job> = jobs
+                    .into_iter()
+                    .filter(|job| readable.path(&declaring_file(&job.check.folder, file)))
+                    .collect();
+                ChecksSummary::of(&shown)
+            })
+            .collect())
     }
 
     async fn reference(

@@ -62,7 +62,7 @@ impl From<ChecksSummary> for ChecksSummaryBody {
 }
 
 /// A changeset; who made it, when and why are `null` where the caller may read none of the paths
-/// it changes.
+/// it changes, and, for one that changes none, where it may not read the whole repository.
 #[derive(Serialize)]
 pub struct ChangesetBody {
     id: String,

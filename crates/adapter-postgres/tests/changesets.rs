@@ -83,13 +83,18 @@ async fn a_folder_with_nothing_readable_under_it_is_not_shown() {
 }
 
 #[tokio::test]
-async fn a_changeset_that_changes_nothing_is_told_to_a_reader() {
-    changesets::a_changeset_that_changes_nothing_is_told_to_a_reader::<Harness>().await;
+async fn a_changeset_that_changes_nothing_is_told_only_to_a_reader_of_the_whole_repository() {
+    changesets::a_changeset_that_changes_nothing_is_told_only_to_a_reader_of_the_whole_repository::<Harness>().await;
 }
 
 #[tokio::test]
 async fn a_changesets_checks_are_summarised_with_whether_it_was_reverted() {
     changesets::a_changesets_checks_are_summarised_with_whether_it_was_reverted::<Harness>().await;
+}
+
+#[tokio::test]
+async fn a_summary_is_of_the_checks_the_reader_is_shown() {
+    changesets::a_summary_is_of_the_checks_the_reader_is_shown::<Harness>().await;
 }
 
 #[tokio::test]

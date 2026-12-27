@@ -635,6 +635,9 @@ impl From<LandError> for Problem {
                 StatusCode::CONFLICT,
                 "the attempt id was used for another landing",
             ),
+            LandError::AlreadyOnMain => {
+                Self::new(StatusCode::CONFLICT, "main already has these changes")
+            }
             LandError::NothingChanged => {
                 Self::new(StatusCode::CONFLICT, "the draft changes nothing")
             }
@@ -1030,6 +1033,7 @@ mod tests {
         for error in [
             LandError::AttemptReused,
             LandError::NothingChanged,
+            LandError::AlreadyOnMain,
             LandError::BaseNotOnMain,
         ] {
             let problem = Problem::from(error);
