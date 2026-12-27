@@ -10,12 +10,18 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::stats::{Status, succeeded};
-
 /// The longest one request may take, answer included. It is above the server's own bound on a
 /// request (60 s), so the server answers first and the harness never waits on a connection that
 /// is gone, such as one to a pod that was deleted.
 const REQUEST_BOUND: Duration = Duration::from_secs(90);
+
+/// The status an operation ended with; 0 where no answer came at all.
+pub type Status = u16;
+
+/// Whether `status` is a success.
+pub const fn succeeded(status: Status) -> bool {
+    matches!(status, 200..=299)
+}
 
 /// A client whose every request is bounded; every request of the harness goes through one.
 pub fn client() -> Client {
@@ -35,6 +41,12 @@ fn bounded(bound: Duration) -> Client {
 pub struct Api {
     http: Client,
     requests: AtomicU64,
+}
+
+impl Default for Api {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Api {
@@ -70,14 +82,16 @@ impl Api {
     }
 }
 
+/// A header a presigned URL is used with.
 #[derive(Deserialize)]
-struct Header {
+pub struct Header {
     name: String,
     value: String,
 }
 
+/// A presigned URL of the object store, as the API hands it out.
 #[derive(Deserialize)]
-struct Grant {
+pub struct Grant {
     url: String,
     method: String,
     headers: Vec<Header>,
@@ -166,21 +180,32 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn repository_url(&self, tail: &str) -> String {
+    /// The URL of `tail` below the repository's.
+    pub fn repository_url(&self, tail: &str) -> String {
         format!(
             "{}/v1/orgs/{}/repos/{}/{tail}",
             self.base, self.organisation, self.repository
         )
     }
 
+    /// A request of `method` to `url`, for a call this type has no method of its own for; it goes
+    /// out through [`Session::send`].
+    pub fn request(&self, method: reqwest::Method, url: &str) -> RequestBuilder {
+        self.api.http.request(method, url)
+    }
+
     /// Sends a request to the API; `None` where it got no answer.
-    async fn send(&self, request: RequestBuilder) -> Option<Response> {
+    pub async fn send(&self, request: RequestBuilder) -> Option<Response> {
         self.api.requests.fetch_add(1, Ordering::Relaxed);
         request.bearer_auth(&self.token).send().await.ok()
     }
 
     /// Moves bytes the way `grant` says, with no token; `body` is what an upload sends.
-    async fn transfer(&self, grant: &Grant, body: Vec<u8>) -> Result<Vec<u8>, Status> {
+    ///
+    /// # Errors
+    ///
+    /// The status of the store's answer where it is not a success, and 0 where none came.
+    pub async fn transfer(&self, grant: &Grant, body: Vec<u8>) -> Result<Vec<u8>, Status> {
         let put = grant.method == "PUT";
         let mut request = self.api.http.request(
             if put {

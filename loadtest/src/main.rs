@@ -3,7 +3,6 @@
 //! printed. It exits non-zero
 //! where a replica dies or an operation answers a status the scenario does not expect.
 
-mod api;
 mod cpu;
 mod host;
 mod proxy;
@@ -19,6 +18,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
+use loadtest::api;
 use serde::Serialize;
 
 use crate::host::Host;
