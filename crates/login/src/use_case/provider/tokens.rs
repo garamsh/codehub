@@ -74,6 +74,24 @@ impl Tokens for Provider {
             }
         }
     }
+
+    async fn revoke(&self, client_id: Option<&str>, token: Option<&str>) -> Result<(), TokenError> {
+        let client = self.client(client_id)?;
+        let token = token.ok_or(TokenError::InvalidRequest("token is required"))?;
+        let kept = self
+            .store
+            .refresh_token(&SecretHash::of(token))
+            .await
+            .map_err(TokenError::Store)?;
+        match kept {
+            Some((_, grant)) if grant.client_id == *client.id() => self
+                .store
+                .revoke_grant(&grant.id)
+                .await
+                .map_err(TokenError::Store),
+            Some(_) | None => Ok(()),
+        }
+    }
 }
 
 impl Provider {

@@ -58,6 +58,9 @@ pub const TOKEN_PATH: &str = "/oauth/token";
 /// The device authorization endpoint (RFC 8628, section 3.1).
 pub const DEVICE_AUTHORIZATION_PATH: &str = "/oauth/device_authorization";
 
+/// The revocation endpoint (RFC 7009, section 2), where issue #630 puts it.
+pub const REVOCATION_PATH: &str = "/revoke";
+
 /// The introspection endpoint (RFC 7662, section 2).
 pub const INTROSPECTION_PATH: &str = "/oauth/introspect";
 
@@ -81,7 +84,7 @@ pub struct LoginRoutes {
     pub authorization: Arc<dyn AuthorizationFlow>,
     /// The device flow.
     pub device: Arc<dyn DeviceFlow>,
-    /// The token endpoint's use case.
+    /// The token and revocation endpoints' use case.
     pub tokens: Arc<dyn Tokens>,
     /// Introspection.
     pub introspection: Arc<dyn Introspection>,
@@ -116,6 +119,7 @@ pub fn router(routes: LoginRoutes) -> Router {
         .route(JWKS_PATH, get(discovery::keys))
         .route(TOKEN_PATH, post(token::exchange))
         .route(DEVICE_AUTHORIZATION_PATH, post(device::start))
+        .route(REVOCATION_PATH, post(token::revoke))
         .route(INTROSPECTION_PATH, post(introspection::introspect))
         .layer(DefaultBodyLimit::max(BODY_LIMIT));
     let pages = Router::new()
