@@ -18,14 +18,15 @@ export function HomeScreen({
 	api,
 	org,
 	now,
-	assign,
+	go,
 }: {
 	api: Api;
 	org: string;
 	now: number;
-	assign: (url: string) => void;
+	/** Opens the screen of a repository just created. */
+	go: (url: string) => void;
 }) {
-	const repos = useLoad(org, () => repositories(api, org));
+	const repos = useLoad(`repos:${org}`, () => repositories(api, org));
 	const [adding, setAdding] = useState(false);
 	if (repos.kind === "failed") {
 		return <Problem error={repos.error} />;
@@ -47,7 +48,7 @@ export function HomeScreen({
 					<NewRepository
 						api={api}
 						org={org}
-						onCreated={(name) => assign(repoHref(org, name))}
+						onCreated={(name) => go(repoHref(org, name))}
 						onClose={() => setAdding(false)}
 					/>
 				)}
@@ -84,7 +85,7 @@ function RepoRow({
 	repo: ListedRepo;
 	now: number;
 }) {
-	const latest = useLoad(`${org}/${repo.name}/${repo.main}`, async () =>
+	const latest = useLoad(`latest:${org}/${repo.name}/${repo.main}`, async () =>
 		repo.main ? changeset(api, org, repo.name, repo.main) : null,
 	);
 	const change = latest.kind === "ready" ? latest.value : null;

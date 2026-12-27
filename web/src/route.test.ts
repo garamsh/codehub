@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { fileHref, parseRoute } from "./route";
+import { fileHref, parseRoute, screenTitle } from "./route";
 
 describe("parseRoute", () => {
 	test("reads the screens' addresses", () => {
@@ -42,5 +42,26 @@ describe("parseRoute", () => {
 		]) {
 			expect(parseRoute(path, ""), path).toEqual({ kind: "missing" });
 		}
+	});
+});
+
+describe("screenTitle", () => {
+	test("differs with the screen, the path and the changeset", () => {
+		const titles = [
+			["/garam", ""],
+			["/garam/codehub", ""],
+			["/garam/codehub", "?at=0123456789"],
+			["/garam/codehub/files/src", ""],
+			["/garam/codehub/nothing", ""],
+		].map(([path, query]) =>
+			screenTitle(parseRoute(path ?? "", query ?? ""), "garam"),
+		);
+		expect(titles).toEqual([
+			"garam · codehub",
+			"garam/codehub · codehub",
+			"garam/codehub @ 0123456 · codehub",
+			"src · garam/codehub · codehub",
+			"없는 주소 · codehub",
+		]);
 	});
 });

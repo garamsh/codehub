@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import type { Api } from "./api";
 import { organisations } from "./data";
@@ -6,7 +6,7 @@ import { FolderScreen } from "./folder-screen";
 import { HomeScreen } from "./home-screen";
 import { Problem } from "./problem";
 import { RepoScreen } from "./repo-screen";
-import { parseRoute, type Route } from "./route";
+import { parseRoute, type Route, screenTitle } from "./route";
 import {
 	callRole,
 	type Fetch,
@@ -19,7 +19,7 @@ import {
 	signInUrl,
 } from "./session";
 import { TopBar } from "./top-bar";
-import { useLoad } from "./use-load";
+import { forget, useLoad } from "./use-load";
 
 /** How long to wait before trying a refresh again that the role could not make, in
  * milliseconds. */
@@ -28,9 +28,17 @@ const RETRY_WAIT = 10_000;
 /** Where the app runs: the page's address, how it leaves for another, and the browser's keys
  * and clipboard. */
 export interface Place {
+	/** The path and query of the address shown, read at each use. */
 	path: string;
 	query: string;
+	/** Leaves the app for `url`. */
 	assign(url: string): void;
+	/** Opens a screen of the app at `url`, as a link to it does. */
+	go(url: string): void;
+	/** Tells `listener` of each move between screens, with where to scroll. */
+	moves(listener: (scroll: number) => void): () => void;
+	scroll(y: number): void;
+	title(text: string): void;
 	keys(listener: (event: KeyboardEvent) => void): () => void;
 	copy(text: string): Promise<void>;
 }
@@ -53,6 +61,15 @@ export function App({
 	place: Place;
 }) {
 	const [state, setState] = useState<State>({ kind: "loading" });
+	const [move, setMove] = useState<{ scroll: number } | null>(null);
+
+	useEffect(() => place.moves((scroll) => setMove({ scroll })), [place]);
+	// After the screen moved to is drawn from what is kept.
+	useLayoutEffect(() => {
+		if (move) {
+			place.scroll(move.scroll);
+		}
+	}, [move, place]);
 
 	useEffect(() => {
 		readSession(fetch).then(
@@ -110,16 +127,21 @@ export function App({
 			);
 		case "signed-in":
 			return (
-				<Screens
-					session={state.session}
-					fetch={fetch}
-					locks={locks}
-					place={place}
-					onLogout={async () => {
-						await logout(locks, fetch);
-						setState({ kind: "signed-out" });
-					}}
-				/>
+				// Each address draws its screen anew, as a page load would; what was read is
+				// kept, so it shows at once.
+				<Fragment key={place.path + place.query}>
+					<Screens
+						session={state.session}
+						fetch={fetch}
+						locks={locks}
+						place={place}
+						onLogout={async () => {
+							await logout(locks, fetch);
+							forget();
+							setState({ kind: "signed-out" });
+						}}
+					/>
+				</Fragment>
 			);
 	}
 }
@@ -142,6 +164,9 @@ function Screens({
 	const [api, content] = useMemo((): [Api, Fetch] => {
 		const send: Fetch = async (url, init) => {
 			const answer = await callRole(url, init ?? {}, locks, fetch);
+			if ([401, 403, 404].includes(answer.status)) {
+				forget();
+			}
 			if (answer.status === 401) {
 				place.assign(signInUrl(place.path + place.query));
 			}
@@ -150,11 +175,13 @@ function Screens({
 		return [(path, init) => send(`/web/api/${path}`, init), send];
 	}, [fetch, locks, place]);
 	const route = parseRoute(place.path, place.query);
-	const first = useLoad(route.kind, async () =>
+	const first = useLoad(`start:${route.kind}`, async () =>
 		route.kind === "start" ? ((await organisations(api))[0] ?? null) : null,
 	);
 	const org =
 		"org" in route ? route.org : first.kind === "ready" ? first.value : null;
+	const title = screenTitle(route, org);
+	useEffect(() => place.title(title), [place, title]);
 	return (
 		<>
 			<TopBar
@@ -204,13 +231,7 @@ function Screen({
 		case "org":
 			if (org) {
 				return (
-					<HomeScreen
-						key={org}
-						api={api}
-						org={org}
-						now={now}
-						assign={place.assign}
-					/>
+					<HomeScreen key={org} api={api} org={org} now={now} go={place.go} />
 				);
 			}
 			if (failure) {

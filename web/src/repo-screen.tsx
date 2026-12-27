@@ -50,16 +50,19 @@ export function RepoScreen({
 	now: number;
 	copy: (text: string) => Promise<void>;
 }) {
-	const loaded = useLoad(`${org}/${name}@${at}`, async (): Promise<Loaded> => {
-		const repo = await repository(api, org, name);
-		const all = await refs(api, org, name);
-		const id = at ?? all.find((ref) => ref.name === "main")?.changeset;
-		return {
-			repo,
-			refs: all,
-			head: id ? await changeset(api, org, name, id) : null,
-		};
-	});
+	const loaded = useLoad(
+		`repo:${org}/${name}@${at}`,
+		async (): Promise<Loaded> => {
+			const repo = await repository(api, org, name);
+			const all = await refs(api, org, name);
+			const id = at ?? all.find((ref) => ref.name === "main")?.changeset;
+			return {
+				repo,
+				refs: all,
+				head: id ? await changeset(api, org, name, id) : null,
+			};
+		},
+	);
 	if (loaded.kind === "failed") {
 		return <Problem error={loaded.error} />;
 	}
@@ -130,7 +133,7 @@ function Files({
 	head: Changeset;
 	now: number;
 }) {
-	const entries = useLoad(`${org}/${repo}@${head.id}`, () =>
+	const entries = useLoad(`root:${org}/${repo}@${head.id}`, () =>
 		folder(api, org, repo, head.id, ""),
 	);
 	const status = statusOf(head.checks);

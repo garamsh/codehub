@@ -50,6 +50,19 @@ export function parseRoute(path: string, query: string): Route {
 	return { kind: "missing" };
 }
 
+/** What the browser names the page of `route`, `org` the organisation `/` shows. */
+export function screenTitle(route: Route, org: string | null): string {
+	if (route.kind === "missing") {
+		return "없는 주소 · codehub";
+	}
+	if (!("repo" in route)) {
+		return org ? `${org} · codehub` : "codehub";
+	}
+	const at = route.at ? ` @ ${route.at.slice(0, 7)}` : "";
+	const path = route.kind === "files" ? `${route.path} · ` : "";
+	return `${path}${route.org}/${route.repo}${at} · codehub`;
+}
+
 /** A path's segment decoded, or null where it is not percent-encoded text or names no one
  * segment of a repository path. */
 function decodeSegment(raw: string): string | null {

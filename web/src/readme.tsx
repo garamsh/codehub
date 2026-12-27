@@ -23,7 +23,9 @@ export function Readme({
 }) {
 	const path = folder ? `${folder}/${name}` : name;
 	const url = contentUrl(org, repo, path, at);
-	const content = useLoad(url, () => readText(fetch, url, README_LIMIT));
+	const content = useLoad(`readme:${url}`, () =>
+		readText(fetch, url, README_LIMIT),
+	);
 	if (content.kind !== "ready" || content.value.kind === "failed") {
 		return null;
 	}

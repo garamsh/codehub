@@ -22,7 +22,7 @@ export function FolderScreen({
 	at: string | null;
 	now: number;
 }) {
-	const loaded = useLoad(`${org}/${repo}/${path}@${at}`, async () => {
+	const loaded = useLoad(`folder:${org}/${repo}/${path}@${at}`, async () => {
 		const id =
 			at ??
 			(await refs(api, org, repo)).find((ref) => ref.name === "main")

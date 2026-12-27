@@ -113,6 +113,69 @@ test("lists a folder of 5000 names, reached and used with the keyboard", async (
 	await expect(page).toHaveURL(/\/codehub\/files\/Makefile$/);
 });
 
+test("moves between screens by their addresses, back and by reload", async ({
+	page,
+	context,
+}) => {
+	await answerApi(page);
+	await page.setViewportSize({ width: 1280, height: 400 });
+	await open(page, `/${ORG}`);
+	await page.evaluate(() => Object.assign(window, { loaded: "once" }));
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "codehub", exact: true })
+		.click();
+	await expect(page).toHaveURL(/\/codehub$/);
+	await expect(page).toHaveTitle("가람/codehub · codehub");
+	await expect(page.getByRole("link", { name: "compose.yaml" })).toBeVisible();
+
+	await page.evaluate(() => window.scrollTo(0, 200));
+	// Sent to the link where it is, so that it is not scrolled into view first.
+	await page
+		.getByRole("link", { name: "docs", exact: true })
+		.dispatchEvent("click");
+	await expect(page).toHaveTitle("docs · 가람/codehub · codehub");
+	expect(await page.evaluate(() => scrollY)).toBe(0);
+
+	// Back draws what was read before the server answers again.
+	const api = "**/web/api/**";
+	const hold = () => {};
+	await page.route(api, hold);
+	await page.goBack();
+	await expect(page.getByRole("link", { name: "compose.yaml" })).toBeVisible();
+	expect(await page.evaluate(() => scrollY)).toBe(200);
+	expect(await page.evaluate(() => "loaded" in window)).toBe(true);
+	await page.unroute(api, hold);
+
+	// A new tab is the browser's, and leaves this one where it is.
+	const opened = context.waitForEvent("page");
+	await page
+		.getByRole("link", { name: "docs", exact: true })
+		.click({ modifiers: ["ControlOrMeta"] });
+	await (await opened).close();
+	await expect(page).toHaveURL(/\/codehub$/);
+
+	await page.goForward();
+	await page.reload();
+	await expect(page).toHaveURL(/\/codehub\/files\/docs$/);
+	await expect(page).toHaveTitle("docs · 가람/codehub · codehub");
+
+	// What the server then refuses is not drawn from memory.
+	await page.goBack();
+	await expect(page.getByRole("link", { name: "compose.yaml" })).toBeVisible();
+	await page.route(api, (route) =>
+		route.fulfill({ status: 403, json: { detail: "forbidden" } }),
+	);
+	await page
+		.getByRole("link", { name: "docs", exact: true })
+		.dispatchEvent("click");
+	await expect(page.getByText("볼 권한이 없습니다.")).toBeVisible();
+	await page.route(api, hold);
+	await page.goBack();
+	await expect(page).toHaveURL(/\/codehub$/);
+	await expect(page.getByRole("link", { name: "compose.yaml" })).toHaveCount(0);
+});
+
 test("goes to sign in once the session is gone", async ({ page, context }) => {
 	await answerApi(page);
 	await open(page, `/${ORG}`);

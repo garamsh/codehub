@@ -133,7 +133,7 @@ export function TopBar({
 
 /** The other organisations, read when the menu opens. */
 function Organisations({ api }: { api: Api }) {
-	const orgs = useLoad("orgs", () => organisations(api));
+	const orgs = useLoad("orgs:", () => organisations(api));
 	if (orgs.kind !== "ready") {
 		return null;
 	}
@@ -150,7 +150,7 @@ function Organisations({ api }: { api: Api }) {
 
 /** The repositories of the organisation, read when the menu opens. */
 function Repos({ api, org }: { api: Api; org: string }) {
-	const repos = useLoad(org, () => repositories(api, org));
+	const repos = useLoad(`repos:${org}`, () => repositories(api, org));
 	if (repos.kind !== "ready") {
 		return null;
 	}

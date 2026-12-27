@@ -47,7 +47,7 @@ export function RepoInfo({
 	now: number;
 }) {
 	const releases = refs.filter((ref) => ref.name.startsWith(RELEASE));
-	const dated = useLoad(`${org}/${repo.name}/releases`, async () => {
+	const dated = useLoad(`releases:${org}/${repo.name}`, async () => {
 		const all = await Promise.all(
 			releases.map(async (ref) => ({
 				name: ref.name.slice(RELEASE.length),
@@ -59,7 +59,7 @@ export function RepoInfo({
 			.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0))
 			.slice(0, RELEASES);
 	});
-	const recent = useLoad(`${org}/${repo.name}/recent`, async () =>
+	const recent = useLoad(`recent:${org}/${repo.name}`, async () =>
 		people(await recentChangesets(api, org, repo.name, RECENT)),
 	);
 	return (
